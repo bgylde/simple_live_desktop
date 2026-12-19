@@ -1,6 +1,7 @@
 //! Simple Live / UWP 关注和历史 JSON。网络、账户和原数据库均不参与交换。
 use crate::{List, Store, validate};
 mod keywords;
+mod tags;
 use anyhow::{Result, ensure};
 use chrono::{DateTime, Datelike, NaiveDateTime};
 pub(crate) use keywords::set_words;
@@ -10,7 +11,7 @@ use serde::de::{Deserializer, SeqAccess, Visitor};
 use serde_json::{Value, json, value::RawValue};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashSet,
+    collections::HashMap,
     fmt,
     fs::{self, File},
     io::{BufWriter, Read, Write},
@@ -77,6 +78,27 @@ pub struct Preview {
     revision: Revision,
     changes: Vec<Change>,
     keywords: Option<keywords::Plan>,
+    tags: Option<tags::Plan>,
+    overlay_removals: Option<usize>,
+    keep: Vec<(String, String)>,
+}
+
+impl Preview {
+    /// 整表覆盖会移除的本地键数（联合覆盖含标签）。空来源、无法识别或重复键的数据不能覆盖。
+    pub fn overlay_removals(&self) -> Option<usize> {
+        let rows = self.overlay_removals?;
+        let removed_tags = self
+            .tags
+            .as_ref()
+            .filter(|p| !p.standalone && !p.groups.is_empty())
+            .map_or(0, |p| p.removals);
+        Some(rows + removed_tags)
+    }
+
+    /// 联合预览和独立标签预览都包含空标签。
+    pub fn tag_count(&self) -> Option<usize> {
+        self.tags.as_ref().map(|plan| plan.groups.len())
+    }
 }
 
 enum Source {
@@ -113,6 +135,8 @@ struct Fields {
     anchor: String,
     avatar: String,
     watched_at: Option<String>,
+    added_at: Option<String>,
+    tag: Option<String>,
 }
 
 struct Change {
@@ -161,6 +185,23 @@ fn valid_time(value: &str) -> bool {
     };
     NaiveDateTime::parse_from_str(stamp, format)
         .is_ok_and(|t| t.year() > 0 && t.format(format).to_string() == stamp)
+}
+
+// Dart 无时区的 DateTime 字符串按本地时间理解。SQLite 只换算整秒，
+// 避免不同记录在毫秒取整时丢失微秒精度。
+fn moment(db: &Connection, value: &str) -> Result<(i64, u32)> {
+    if let Ok(stamp) = DateTime::parse_from_rfc3339(value) {
+        return Ok((stamp.timestamp(), stamp.timestamp_subsec_nanos()));
+    }
+    ensure!(valid_time(value), "历史时间无效");
+    let seconds = db
+        .prepare_cached("SELECT unixepoch(?, 'utc')")?
+        .query_row([&value[..19]], |r| r.get(0))?;
+    let nanos = match value.get(20..) {
+        Some(digits) => digits.parse::<u32>()? * 10_u32.pow((9 - digits.len()) as u32),
+        None => 0,
+    };
+    Ok((seconds, nanos))
 }
 
 fn photo(raw: &str) -> &str {
@@ -215,6 +256,26 @@ fn parse(item: &Value, history: bool) -> Option<Change> {
         }
         None
     };
+    let added_at = if !history && !item["addTime"].is_null() {
+        Some(
+            item["addTime"]
+                .as_str()
+                .filter(|v| valid_time(v))?
+                .to_owned(),
+        )
+    } else {
+        None
+    };
+    let tag = if !history && !item["tag"].is_null() {
+        Some(
+            item["tag"]
+                .as_str()
+                .filter(|v| simple_live_exchange::valid_tag_name(v))?
+                .to_owned(),
+        )
+    } else {
+        None
+    };
     Some(Change {
         site: site.to_owned(),
         room_id,
@@ -222,6 +283,8 @@ fn parse(item: &Value, history: bool) -> Option<Change> {
             anchor: field(&item["userName"], 512)?.to_owned(),
             avatar: photo(field(&item["face"], 4096)?).to_owned(),
             watched_at,
+            added_at,
+            tag,
         },
         old: None,
     })
@@ -229,9 +292,11 @@ fn parse(item: &Value, history: bool) -> Option<Change> {
 
 fn current(db: &Connection, change: &Change) -> Result<Option<Fields>> {
     let sql = if change.fields.watched_at.is_some() {
-        "SELECT anchor,avatar,watched_at FROM history WHERE site=? AND room_id=?"
+        "SELECT anchor,avatar,watched_at,NULL,NULL FROM history WHERE site=? AND room_id=?"
     } else {
-        "SELECT anchor,avatar,NULL FROM favorites WHERE site=? AND room_id=?"
+        "SELECT anchor,avatar,NULL,added_at,coalesce(m.tag,'全部') FROM favorites
+         LEFT JOIN favorite_members m ON m.user_id=site||'_'||room_id
+         WHERE site=? AND room_id=?"
     };
     Ok(db
         .prepare_cached(sql)?
@@ -240,13 +305,15 @@ fn current(db: &Connection, change: &Change) -> Result<Option<Fields>> {
                 anchor: row.get(0)?,
                 avatar: row.get(1)?,
                 watched_at: row.get(2)?,
+                added_at: row.get(3)?,
+                tag: row.get(4)?,
             })
         })
         .optional()?)
 }
 
 impl Store {
-    /// 导出到新 JSON 文件。使用与 UWP 相同的字段，addTime 为导出时的本地时间。
+    /// 导出到新 JSON 文件。保留 Simple Live 的原始关注时间和标签。
     pub fn export_favorites(&self, path: &Path) -> Result<usize> {
         self.export_rows(path, false)
     }
@@ -281,9 +348,8 @@ impl Store {
             "SELECT site,room_id,anchor,avatar,watched_at FROM history
              ORDER BY (imported_by IS NULL) DESC, watched_at DESC,seq DESC"
         } else {
-            "SELECT site,room_id,anchor,avatar,
-             strftime('%Y-%m-%d %H:%M:%S','now','localtime') || '.' ||
-             CAST(strftime('%m','now','localtime') AS INTEGER) FROM favorites ORDER BY seq DESC"
+            "SELECT site,room_id,anchor,avatar,added_at,coalesce(m.tag,'全部') FROM favorites f
+             LEFT JOIN favorite_members m ON m.user_id=site||'_'||room_id ORDER BY f.seq DESC"
         };
         let mut stmt = self.db.prepare(sql)?;
         let mut rows = stmt.query([])?;
@@ -301,6 +367,9 @@ impl Store {
                 "userName":anchor, "face":photo(&avatar)
             });
             item[if history { "updateTime" } else { "addTime" }] = time.into();
+            if !history {
+                item["tag"] = row.get::<_, String>(5)?.into();
+            }
             ensure!(
                 parse(&item, history).is_some(),
                 "发现无法无损交换的房间标识、名称或时间"
@@ -319,7 +388,7 @@ impl Store {
         Ok(count)
     }
 
-    /// 同文件的重复键使用第一条有效记录。未知站点、坏时间、重复项和内容相同的记录均计入 skipped。
+    /// 重复关注使用第一条有效记录，历史保留时间较新的记录。未知站点、坏时间、重复项和内容相同的记录均计入 skipped。
     pub fn preview_exchange(&self, path: &Path, history: bool) -> Result<Preview> {
         let data = read_file(path)?;
         let source = Source::File {
@@ -349,25 +418,62 @@ impl Store {
             revision: revision(&tx)?,
             changes: Vec::new(),
             keywords: None,
+            tags: None,
+            keep: Vec::new(),
+            overlay_removals: None,
         };
-        let mut seen = HashSet::new();
+        let mut indices = HashMap::new();
+        let mut unique: Vec<Change> = Vec::new();
+        let mut complete = !items.is_empty();
         for raw in items {
             let change = (raw.get().len() <= MAX_ROW_BYTES)
                 .then(|| serde_json::from_str::<Value>(raw.get()).ok())
                 .flatten()
-                .and_then(|item| parse(&item, history));
-            let Some(mut change) = change else {
+                .and_then(|item| {
+                    // 允许宽松导入早期 UWP 文件。完整覆盖必须能核对所有来源字段。
+                    let list = if history {
+                        List::History
+                    } else {
+                        List::Favorites
+                    };
+                    complete &= simple_live_exchange::valid_room_item(&item, list);
+                    parse(&item, history)
+                });
+            let Some(change) = change else {
                 preview.upload_removals = None;
+                complete = false;
                 continue;
             };
-            if !seen.insert((change.site.clone(), change.room_id.clone())) {
-                continue;
+            let key = (change.site.clone(), change.room_id.clone());
+            if let Some(&index) = indices.get(&key) {
+                complete = false;
+                let previous: &mut Change = &mut unique[index];
+                if let (Some(new), Some(old)) =
+                    (&change.fields.watched_at, &previous.fields.watched_at)
+                    && moment(&tx, new)? > moment(&tx, old)?
+                {
+                    *previous = change;
+                }
+            } else {
+                indices.insert(key, unique.len());
+                unique.push(change);
             }
+        }
+        let mut matched = 0;
+        for mut change in unique {
             change.old = current(&tx, &change)?;
-            if change.old.is_some()
-                && let Some(removed) = &mut preview.upload_removals
-            {
-                *removed -= 1;
+            if let Some(old) = &change.old {
+                matched += 1;
+                if let Some(removed) = &mut preview.upload_removals {
+                    *removed -= 1;
+                }
+                // 旧 UWP 关注文件没有标签。更新昵称时不要连带清空本地分组。
+                if change.fields.tag.is_none() {
+                    change.fields.tag.clone_from(&old.tag);
+                }
+                if change.fields.added_at.is_none() {
+                    change.fields.added_at.clone_from(&old.added_at);
+                }
             }
             match &change.old {
                 Some(old) if old == &change.fields => continue,
@@ -377,9 +483,34 @@ impl Store {
             preview.skipped -= 1;
             preview.changes.push(change);
         }
+        if complete {
+            let table = if history { "history" } else { "favorites" };
+            let count: usize =
+                tx.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))?;
+            preview.overlay_removals = Some(count - matched);
+            if count > matched {
+                preview.keep = indices.into_keys().collect();
+            }
+        }
         tx.commit()?;
         Ok(preview)
     }
+}
+
+pub(crate) fn migrate(db: &Connection) -> Result<()> {
+    // 旧版没有保存关注时间，只在升级时补一次。升级写入不应使上一次撤销失效。
+    if !db.column_exists(None, "favorites", "added_at")? {
+        db.execute_batch(
+            "DROP TRIGGER IF EXISTS exchange_favorites_UPDATE;
+             ALTER TABLE favorites ADD COLUMN added_at TEXT NOT NULL DEFAULT '';
+             UPDATE favorites SET added_at=strftime('%Y-%m-%dT%H:%M:%fZ','now');",
+        )?;
+        if db.table_exists(None, "exchange_undo")? {
+            ensure_log(db)?;
+        }
+    }
+    db.execute_batch(include_str!("favorite_tags.sql"))?;
+    Ok(())
 }
 
 // 兼容已有 v1 库。仅第一次确认导入才在同一事务内建立撤销表。
@@ -389,9 +520,18 @@ fn ensure_log(db: &Connection) -> Result<()> {
         "CREATE TABLE IF NOT EXISTS exchange_undo (
             history INTEGER NOT NULL, site TEXT NOT NULL, room_id TEXT NOT NULL,
             added INTEGER NOT NULL, anchor TEXT, avatar TEXT, watched_at TEXT, imported_by INTEGER,
+            added_at TEXT, seq INTEGER, title TEXT, cover TEXT,
             PRIMARY KEY(history,site,room_id)
         ) STRICT, WITHOUT ROWID;",
     )?;
+    if !db.column_exists(None, "exchange_undo", "added_at")? {
+        db.execute_batch(
+            "ALTER TABLE exchange_undo ADD COLUMN added_at TEXT;
+             ALTER TABLE exchange_undo ADD COLUMN seq INTEGER;
+             ALTER TABLE exchange_undo ADD COLUMN title TEXT;
+             ALTER TABLE exchange_undo ADD COLUMN cover TEXT;",
+        )?;
+    }
     for (table, history) in [("favorites", 0), ("history", 1)] {
         for (event, row) in [("INSERT", "NEW"), ("UPDATE", "OLD"), ("DELETE", "OLD")] {
             db.execute_batch(&format!(
@@ -430,21 +570,25 @@ fn apply_change(db: &Connection, change: &Change, history: bool) -> Result<()> {
         ])?;
     } else {
         db.prepare_cached(
-            "INSERT INTO favorites(site,room_id,title,anchor,avatar,cover)
-             VALUES(?,?,'',?,?,'')
-             ON CONFLICT(site,room_id) DO UPDATE SET anchor=excluded.anchor,avatar=excluded.avatar",
+            "INSERT INTO favorites(site,room_id,title,anchor,avatar,cover,added_at)
+             VALUES(?,?,'',?,?,'',coalesce(?,''))
+             ON CONFLICT(site,room_id) DO UPDATE SET anchor=excluded.anchor,avatar=excluded.avatar,added_at=excluded.added_at",
         )?
         .execute(params![
             change.site,
             change.room_id,
             values.anchor,
-            values.avatar
+            values.avatar,
+            values.added_at
         ])?;
+        if let Some(tag) = &values.tag {
+            tags::assign(db, &format!("{}_{}", change.site, change.room_id), tag)?;
+        }
     }
     let old = change.old.as_ref();
     db.prepare_cached(
-        "INSERT INTO exchange_undo(history,site,room_id,added,anchor,avatar,watched_at,imported_by)
-         VALUES(?,?,?,?,?,?,?,?)",
+        "INSERT INTO exchange_undo(history,site,room_id,added,anchor,avatar,watched_at,imported_by,added_at)
+         VALUES(?,?,?,?,?,?,?,?,?)",
     )?
     .execute(params![
         history,
@@ -455,14 +599,86 @@ fn apply_change(db: &Connection, change: &Change, history: bool) -> Result<()> {
         old.map(|v| &v.avatar),
         old.and_then(|v| v.watched_at.as_deref()),
         old_batch,
+        old.and_then(|v| v.added_at.as_deref()),
     ])?;
     Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Policy {
+    Add,
+    ReplaceConflicts,
+    Merge,
+    Overlay,
+}
+
+// 先写新增，再移除旧行，避免新关注复用刚删除的 seq。快照在删除后加入撤销表，
+// 否则常规的删除触发器会立即使其失效。
+fn remove_absent(db: &Connection, preview: &Preview) -> Result<usize> {
+    if preview.keep.is_empty() {
+        return Ok(0);
+    }
+    let (table, extra) = if preview.history {
+        ("history", "watched_at, imported_by, NULL")
+    } else {
+        ("favorites", "NULL, NULL, added_at")
+    };
+    db.execute_batch("CREATE TEMP TABLE exchange_keep(site TEXT, room_id TEXT, PRIMARY KEY(site,room_id)) WITHOUT ROWID;")?;
+    {
+        let mut insert = db.prepare("INSERT INTO exchange_keep VALUES(?,?)")?;
+        for (site, room) in &preview.keep {
+            insert.execute([site, room])?;
+        }
+    }
+    db.execute_batch(&format!(
+        "CREATE TEMP TABLE exchange_removed AS
+         SELECT * FROM {table} WHERE (site,room_id) NOT IN (SELECT site,room_id FROM exchange_keep);
+         DELETE FROM {table} WHERE seq IN (SELECT seq FROM exchange_removed);"
+    ))?;
+    let removed = db.execute(&format!(
+        "INSERT INTO exchange_undo(history,site,room_id,added,anchor,avatar,watched_at,imported_by,added_at,seq,title,cover)
+         SELECT ?,site,room_id,0,anchor,avatar,{extra},seq,title,cover FROM exchange_removed"
+    ),[preview.history])?;
+    ensure!(
+        Some(removed) == preview.overlay_removals,
+        "覆盖数量已改变，请重新预览"
+    );
+    db.execute_batch("DROP TABLE exchange_removed; DROP TABLE exchange_keep;")?;
+    Ok(removed)
 }
 
 impl Store {
     /// 仅更新预览中的键。replace 为 false 时保留已存在的条目。
     /// 已确认的空批次也会结束前一次撤销资格，避免误撤销其他导入。
     pub fn apply_exchange(&mut self, preview: Preview, replace: bool) -> Result<usize> {
+        self.apply_plan(
+            preview,
+            if replace {
+                Policy::ReplaceConflicts
+            } else {
+                Policy::Add
+            },
+        )
+    }
+
+    /// Flutter 的合并保留未涉及的键和较新的本地历史。整表覆盖必须有完整、非空的来源。
+    pub fn apply_sync(&mut self, preview: Preview, overlay: bool) -> Result<usize> {
+        self.apply_plan(
+            preview,
+            if overlay {
+                Policy::Overlay
+            } else {
+                Policy::Merge
+            },
+        )
+    }
+
+    fn apply_plan(&mut self, preview: Preview, policy: Policy) -> Result<usize> {
+        let overlay = policy == Policy::Overlay;
+        ensure!(
+            !overlay || preview.overlay_removals().is_some(),
+            "来源不完整或为空，不能覆盖"
+        );
         ensure!(
             Arc::ptr_eq(&self.session, &preview.session),
             "预览与当前数据库不匹配"
@@ -482,10 +698,20 @@ impl Store {
         keywords::ensure_log(&tx)?;
         tx.execute("DELETE FROM exchange_undo", [])?;
         tx.execute("DELETE FROM keyword_undo", [])?;
+        tags::clear_log(&tx)?;
         if let Some(plan) = preview.keywords {
-            let written = keywords::apply(&tx, plan, replace)?;
+            let written =
+                keywords::apply(&tx, plan, overlay || policy == Policy::ReplaceConflicts)?;
             tx.commit()?;
             return Ok(written);
+        }
+        if !preview.history {
+            tags::snapshot(&tx)?;
+            if policy == Policy::Add
+                && let Some(plan) = &preview.tags
+            {
+                plan.add_missing_groups(&tx)?;
+            }
         }
         let mut written = 0;
         // 导出顺序最新在前，反向插入以保留关注列表和相同时间历史的显示顺序。
@@ -494,11 +720,27 @@ impl Store {
                 current(&tx, change)? == change.old,
                 "记录已改变，请重新预览"
             );
-            if change.old.is_some() && !replace {
-                continue;
+            if let Some(old) = &change.old {
+                if policy == Policy::Add {
+                    continue;
+                }
+                if policy == Policy::Merge
+                    && let (Some(before), Some(incoming)) =
+                        (&old.watched_at, &change.fields.watched_at)
+                    && moment(&tx, before)? > moment(&tx, incoming)?
+                {
+                    continue;
+                }
             }
             apply_change(&tx, change, preview.history)?;
             written += 1;
+        }
+        if overlay {
+            written += remove_absent(&tx, &preview)?;
+        }
+        if !preview.history {
+            let tags = tags::apply(&tx, preview.tags, policy)?;
+            written += tags;
         }
         tx.commit()?;
         Ok(written)
@@ -523,6 +765,7 @@ impl Store {
             tx.commit()?;
             return Ok(restored);
         }
+        let groups = tags::start_undo(&tx)?;
         let expected: usize =
             tx.query_row("SELECT count(*) FROM exchange_undo", [], |r| r.get(0))?;
         let mut restored = 0;
@@ -537,19 +780,38 @@ impl Store {
             let time = if history == 1 {
                 ", watched_at=u.watched_at, imported_by=u.imported_by"
             } else {
-                ""
+                ", added_at=coalesce(u.added_at,target.added_at)"
             };
             restored += tx.execute(
                 &format!(
                     "UPDATE {table} AS target SET anchor=u.anchor,avatar=u.avatar{time}
-                 FROM exchange_undo AS u WHERE u.history={history} AND u.added=0
+                 FROM exchange_undo AS u WHERE u.history={history} AND u.added=0 AND u.seq IS NULL
                  AND target.site=u.site AND target.room_id=u.room_id"
                 ),
                 [],
             )?;
+            // 后续手动新增记录可能占用 seq，优先原位恢复，其余由 SQLite 分配新序号。
+            let extra = if history == 1 {
+                "watched_at,imported_by"
+            } else {
+                "added_at"
+            };
+            let available = format!("AND NOT EXISTS(SELECT 1 FROM {table} WHERE seq=u.seq)");
+            for (seq, filter) in [("u.seq", available.as_str()), ("NULL", "")] {
+                restored += tx.execute(
+                    &format!("INSERT INTO {table}(seq,site,room_id,title,anchor,avatar,cover,{extra})
+                        SELECT {seq},site,room_id,title,anchor,avatar,cover,{extra} FROM exchange_undo u
+                        WHERE u.history={history} AND u.seq IS NOT NULL {filter} ORDER BY u.seq"),
+                    [],
+                )?;
+            }
         }
         ensure!(restored == expected, "撤销数据已改变，未写入");
         tx.execute("DELETE FROM exchange_undo", [])?;
+        if let Some(tag_changes) = groups {
+            tags::undo(&tx)?;
+            restored += tag_changes;
+        }
         tx.commit()?;
         Ok(restored)
     }

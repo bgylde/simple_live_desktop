@@ -156,10 +156,12 @@ impl Matches {
                 }
             }
         }
+        let mut entries = self.entries(rows);
+        entries.load_favorite_tags(&db, stop)?;
         if !valid() {
             return Err("关注已变化".into());
         }
-        Ok(self.entries(rows))
+        Ok(entries)
     }
 
     fn entries(&self, rows: Rows) -> Entries {

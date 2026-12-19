@@ -121,6 +121,8 @@ impl Home {
                 .favorites
                 .keep_checking(self.entries.library.as_ref(), list)
         {
+            // 只刷新标签时关注数量与版本可能相同，仍需更新当前卡片。
+            self.entries.favorite_tags = entries.favorite_tags;
             return;
         }
         let view = self.library_view();
@@ -254,12 +256,23 @@ impl Home {
                             let menu_target = target.clone();
                             let watched = time.as_deref().map(watch_label).map(SharedString::from);
                             let status = time.is_none().then(|| h.favorites.status(i));
+                            let tag = h.entries.favorite_tag(room);
+                            let subtitle = watched.clone().unwrap_or_else(|| match tag {
+                                Some(tag) => SharedString::from(format!("{platform} · {tag}")),
+                                None => SharedString::from(platform),
+                            });
                             let mut open = div()
                                 .id("open")
                                 .role(Role::Button)
                                 .aria_label(format!("打开 {platform} {name}"))
-                                .when_some(watched.clone(), |el, text| el.aria_description(text))
-                                .when_some(status, |el, status| el.aria_description(status.label()))
+                                .when_some(watched, |el, text| el.aria_description(text))
+                                .when_some(status, |el, status| match tag {
+                                    Some(tag) => el.aria_description(format!(
+                                        "{}，标签 {tag}",
+                                        status.label()
+                                    )),
+                                    None => el.aria_description(status.label()),
+                                })
                                 .when(selected && !h.library_menu_open(), |el| {
                                     el.aria_active_descendant().aria_keyshortcuts("Enter")
                                 })
@@ -306,9 +319,11 @@ impl Home {
                                 .gap(px(4.))
                                 .child(div().truncate().child(name.clone()))
                                 .child(
-                                    div().truncate().text_size(px(12.)).text_color(p.dim).child(
-                                        watched.unwrap_or_else(|| SharedString::from(platform)),
-                                    ),
+                                    div()
+                                        .truncate()
+                                        .text_size(px(12.))
+                                        .text_color(p.dim)
+                                        .child(subtitle),
                                 );
                             let card = div()
                                 // 排序时保留房间自身的点击状态，避免误删原位置的新条目。

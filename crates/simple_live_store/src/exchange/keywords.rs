@@ -96,7 +96,11 @@ impl Store {
         } else {
             List::Favorites
         };
-        let bytes = self.export_list(list)?;
+        let bytes = if preview.tags.as_ref().is_some_and(|p| p.standalone) {
+            self.export_tags()?
+        } else {
+            self.export_list(list)?
+        };
         ensure!(revision(&self.db)? == preview.revision, "本地列表已更改");
         Ok((bytes, preview.upload_removals))
     }
@@ -158,6 +162,9 @@ impl Store {
             session: self.session.clone(),
             revision: revision(&tx)?,
             changes: vec![],
+            keep: vec![],
+            tags: None,
+            overlay_removals: (!incoming.is_empty()).then_some(conflicts),
             keywords: Some(Plan { local, incoming }),
         };
         tx.commit()?;

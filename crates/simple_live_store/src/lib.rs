@@ -173,6 +173,7 @@ impl Store {
             );
         }
         tx.execute_batch(include_str!("favorite_version.sql"))?;
+        exchange::migrate(&tx)?;
         tx.commit()?;
         Ok(Self {
             db,

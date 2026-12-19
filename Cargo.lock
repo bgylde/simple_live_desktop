@@ -5265,11 +5265,13 @@ dependencies = [
  "player-ui",
  "qrcode",
  "reqwest",
+ "serde_json",
  "simple_live_chat",
  "simple_live_fluent",
  "simple_live_sites",
  "simple_live_store",
  "simple_live_sync",
+ "tempfile",
  "tokio",
  "url",
 ]
@@ -5278,6 +5280,7 @@ dependencies = [
 name = "simple_live_exchange"
 version = "1.0.0"
 dependencies = [
+ "serde",
  "serde_json",
 ]
 

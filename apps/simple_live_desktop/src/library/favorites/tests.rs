@@ -25,6 +25,45 @@ fn history_offline_and_covered_pages_do_not_start_probes() {
 }
 
 #[test]
+fn imported_tags_follow_the_room_on_reorder_and_live_filter() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut store = simple_live_store::Store::open(dir.path().join("tags.db"))?;
+    let data = serde_json::json!([
+        {"siteId":"huya","roomId":"8","tag":"赛事"},
+        {"siteId":"douyu","roomId":"8","tag":"音乐"},
+        {"siteId":"huya","roomId":"7","tag":"全部"}
+    ]);
+    let plan = store.preview_data(data.to_string().as_bytes(), false)?;
+    store.apply_exchange(plan, false)?;
+    let version = store.favorite_version()?;
+    store.record_watch(&store.favorites(0, 1)?[0])?;
+    let db = Arc::new(Mutex::new(store));
+    let stop = AtomicBool::new(false);
+    let load = |page| list(db.clone(), 0, page, 1, 1, &stop).unwrap();
+    let mut entries = load(Page::Favorites);
+    let rows = &mut entries.library.as_mut().unwrap().rows;
+    let mut status = vec![Status::Offline, Status::Live, Status::Offline];
+    prioritize(rows, &mut status, None);
+    let rows = &entries.library.as_ref().unwrap().rows;
+    assert_eq!(entries.favorite_tag(&rows[0].0), Some("音乐"));
+    assert_eq!(entries.favorite_tag(&rows[1].0), Some("赛事"));
+    assert_eq!(entries.favorite_tag(&rows[2].0), None);
+    assert!(load(Page::History).favorite_tags.is_empty());
+    let filtered = Matches {
+        version,
+        number: 1,
+        total: 1,
+        offsets: vec![1],
+    }
+    .read(db.clone(), &stop)
+    .unwrap();
+    assert_eq!(filtered.favorite_tags.len(), 1);
+    assert_eq!(filtered.favorite_tag(&rows[0].0), Some("音乐"));
+    assert_eq!(filtered.favorite_tag(&rows[1].0), None);
+    Ok(())
+}
+
+#[test]
 fn prioritize_live_is_stable_and_moves_the_selected_row_with_its_status() {
     let mut rows = fixture(0, 5);
     let mut labels = vec![

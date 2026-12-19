@@ -1,4 +1,4 @@
-//! UWP 同步列表的值类型和边界。弹幕引擎仅使用常量，不引入 JSON 或网络代码。
+//! Simple Live 和 UWP 同步列表的值类型和边界。弹幕引擎仅使用常量，不引入 JSON 或网络代码。
 #![forbid(unsafe_code)]
 
 pub const MAX_KEYWORDS: usize = 256;
@@ -71,7 +71,26 @@ fn exchange_time(stamp: &str) -> Option<()> {
     (minutes < 60 && hours * 60 + minutes <= 14 * 60).then_some(())
 }
 
-/// SyncVM 发出的关注或历史记录。房间转发和 WebDAV 整份替换共用此严格检查。
+#[cfg(feature = "serde_json")]
+pub fn valid_tag_name(name: &str) -> bool {
+    !name.trim().is_empty() && name.len() <= 512 && !name.chars().any(char::is_control)
+}
+
+#[cfg(feature = "serde_json")]
+fn valid_key(site: &str, room: &str) -> bool {
+    matches!(site, "bilibili" | "huya" | "douyu" | "douyin")
+        && (1..=512).contains(&room.len())
+        && room
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+}
+
+#[cfg(feature = "serde_json")]
+mod tags;
+#[cfg(feature = "serde_json")]
+pub use tags::{FollowTag, decode_tag, valid_tags};
+
+/// Simple Live 关注或历史记录。局域网和 WebDAV 整份替换共用此严格检查。
 /// 只读导入预览由存储层逐行处理，可以跳过未知记录。
 #[cfg(feature = "serde_json")]
 pub fn valid_room_item(row: &serde_json::Value, list: List) -> bool {
@@ -88,12 +107,11 @@ pub fn valid_room_item(row: &serde_json::Value, list: List) -> bool {
     ) else {
         return false;
     };
-    if obj.keys().any(|k| !fields.contains(&k.as_str()))
-        || !matches!(site, "bilibili" | "huya" | "douyu" | "douyin")
-        || !(1..=512).contains(&room.len())
-        || !room
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+    if obj
+        .keys()
+        .any(|k| !fields.contains(&k.as_str()) && !(list == List::Favorites && k == "tag"))
+        || (!row["tag"].is_null() && !row["tag"].as_str().is_some_and(valid_tag_name))
+        || !valid_key(site, room)
         || row["id"] != format!("{site}_{room}")
         || row[date].as_str().and_then(exchange_time).is_none()
     {
@@ -178,6 +196,29 @@ mod tests {
             item["updateTime"] = stamp.into();
             assert!(!valid_room_item(&item, List::History));
         }
+    }
+
+    #[test]
+    fn flutter_favorite_tag_is_optional_and_never_a_history_field() {
+        let mut item = json!({"siteId":"huya","roomId":"a_b","id":"huya_a_b",
+            "userName":"甲","face":"","addTime":"2026-06-01 12:00:00.123456","tag":"游戏"});
+        assert!(valid_room_item(&item, List::Favorites));
+        for tag in [
+            json!(""),
+            json!("a\nb"),
+            json!("a".repeat(513)),
+            json!({}),
+            json!(42),
+        ] {
+            item["tag"] = tag;
+            assert!(!valid_room_item(&item, List::Favorites));
+        }
+        item["tag"] = serde_json::Value::Null;
+        assert!(valid_room_item(&item, List::Favorites));
+        item["updateTime"] = item.as_object_mut().unwrap().remove("addTime").unwrap();
+        assert!(!valid_room_item(&item, List::History));
+        item.as_object_mut().unwrap().remove("tag");
+        assert!(valid_room_item(&item, List::History));
     }
 
     #[test]

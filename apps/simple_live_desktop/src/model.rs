@@ -1,6 +1,6 @@
 use simple_live_sites::{Category, LiveSite, Room};
 use simple_live_store::{LibraryPage, Store};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -124,6 +124,7 @@ pub struct Entries {
     #[cfg(any(windows, target_os = "macos"))]
     pub category_grid: crate::catalog::CategoryGrid,
     pub library: Option<LibraryPage>,
+    pub favorite_tags: HashMap<String, HashMap<String, String>>,
     pub more: bool,
     pub last_page: u32,
     pub batches: VecDeque<Batch>,
@@ -133,6 +134,36 @@ pub struct Entries {
 }
 
 impl Entries {
+    // 在读库任务中只取当前窗口的标签。按站点和房间号索引，不随在播排序改变归属。
+    pub fn load_favorite_tags(&mut self, db: &Store, stop: &AtomicBool) -> Result<(), String> {
+        let Some(list) = &self.library else {
+            return Ok(());
+        };
+        for (room, _) in &list.rows {
+            if stop.load(Ordering::Acquire) {
+                return Err("已取消".into());
+            }
+            if let Some(tag) = db
+                .favorite_tag(&room.site, &room.id)
+                .map_err(|_| "读取关注标签失败")?
+                && tag != "全部"
+            {
+                self.favorite_tags
+                    .entry(room.site.clone())
+                    .or_default()
+                    .insert(room.id.clone(), tag);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn favorite_tag(&self, room: &simple_live_store::Room) -> Option<&str> {
+        self.favorite_tags
+            .get(&room.site)?
+            .get(&room.id)
+            .map(String::as_str)
+    }
+
     pub fn directory(mut data: simple_live_sites::Page, number: u32) -> Result<Self, String> {
         if data.rooms.len() > MAX_SOURCE_ROWS {
             return Err("站点单页房间数异常".into());
@@ -301,7 +332,6 @@ pub fn list(
         let mut library = db
             .library_display_window(page == Page::History, n, batches, LIBRARY_PAGE_SIZE)
             .map_err(|_| "读取本地列表失败")?;
-        drop(db);
         for (room, _) in &mut library.rows {
             room.title = String::new();
             room.cover = String::new();
@@ -312,12 +342,16 @@ pub fn list(
                 .len()
                 .div_ceil(LIBRARY_PAGE_SIZE)
                 .saturating_sub(1) as u32;
-        return Ok(Entries {
+        let mut entries = Entries {
             more: (last as usize) < library.total.div_ceil(LIBRARY_PAGE_SIZE),
             last_page: last,
             library: Some(library),
             ..Default::default()
-        });
+        };
+        if page == Page::Favorites {
+            entries.load_favorite_tags(&db, stop)?;
+        }
+        return Ok(entries);
     }
     if page.local() {
         return Ok(Entries::default());

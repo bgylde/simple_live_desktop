@@ -80,10 +80,10 @@ fn syncvm_snapshots_roundtrip_without_retaining_source_buffers() {
         let actual: Value = serde_json::from_slice(&bytes).unwrap();
         let mut expected: Value = serde_json::from_str(fixture).unwrap();
         if !history {
-            // 与 UWP 一样，关注的 addTime 由导出端按当前时间生成。
+            // 旧版 UWP 没有标签。补齐 Flutter 默认分组，保留关注时间。
             for i in 0..2 {
                 assert!(valid_time(actual[i]["addTime"].as_str().unwrap()));
-                expected[i]["addTime"] = actual[i]["addTime"].clone();
+                expected[i]["tag"] = json!("全部");
             }
         }
         assert_eq!(actual, expected);
@@ -146,7 +146,8 @@ fn simple_live_roundtrip_preserves_ids_order_and_existing_files() {
     assert_eq!(rows[0]["id"], "huya_007");
     assert_eq!(rows[0]["userName"], "甲");
     assert!(valid_time(rows[0]["addTime"].as_str().unwrap()));
-    assert_eq!(rows[0].as_object().unwrap().len(), 6);
+    assert_eq!(rows[0]["tag"], "全部");
+    assert_eq!(rows[0].as_object().unwrap().len(), 7);
     assert!(db.export_history(&export).is_err());
     assert_eq!(fs::read(&export).unwrap(), bytes);
     let mut other = Store::open(tmp.path().join("other.db")).unwrap();
@@ -389,6 +390,23 @@ fn keyword_file_roundtrip_preview_undo_keep_unrelated_settings() -> Result<()> {
 }
 
 #[test]
+fn full_sized_flutter_keyword_list_survives_player_preferences_and_file_export() -> Result<()> {
+    let (dir, mut db, _) = sample("[]");
+    let words: Vec<_> = (0..simple_live_exchange::MAX_KEYWORDS)
+        .map(|n| format!("{}{:03}", "屏".repeat(61), n))
+        .collect();
+    let plan = db.preview_list(&serde_json::to_vec(&words)?, List::Keywords)?;
+    assert_eq!(db.apply_sync(plan, false)?, words.len());
+    assert_eq!(db.player_defaults()?.keywords, words);
+    let output = dir.path().join("words.json");
+    assert_eq!(db.export_list_file(&output, List::Keywords)?, words.len());
+    assert_eq!(db.preview_list_file(&output, List::Keywords)?.added, 0);
+    assert_eq!(db.undo_exchange()?, words.len());
+    assert!(current_words(&db).is_empty());
+    Ok(())
+}
+
+#[test]
 fn keyword_overflow_replace_and_undo_log_roll_back_together() -> Result<()> {
     let (_dir, mut db, _) = sample("[]");
     let full: Vec<_> = (0..simple_live_exchange::MAX_KEYWORDS)
@@ -458,5 +476,288 @@ fn keyword_and_room_import_share_one_latest_undo() -> Result<()> {
     assert_eq!(db.undo_exchange()?, 1);
     assert_eq!(db.undo_exchange()?, 0);
     assert_eq!(db.favorites(0, 20)?.len(), 2);
+    Ok(())
+}
+
+const FLUTTER_FOLLOWS: &str = r#"[
+    {"siteId":"huya","id":"huya_00_7","roomId":"00_7","userName":"甲","face":"https://img.example/a","tag":"游戏","addTime":"2026-12-17 13:14:15.126730"},
+    {"siteId":"douyu","id":"douyu_007","roomId":"007","userName":"乙","face":"","tag":"全部","addTime":"2026-01-18 12:00:00.100Z"}
+]"#;
+const FLUTTER_TAGS: &str = r#"[
+    {"id":"group-1","tag":"游戏","userId":["huya_00_7"]},
+    {"id":"group-2","tag":"空分组","userId":[]}
+]"#;
+
+#[test]
+fn flutter_files_and_text_keep_inline_tags_ids_and_original_timestamps() -> Result<()> {
+    let (dir, mut db, file) = sample(FLUTTER_FOLLOWS);
+    let plan = db.preview_list_file(&file, List::Favorites)?;
+    db.apply_exchange(plan, false)?;
+    let out = dir.path().join("SimpleLive_export.json");
+    db.export_list_file(&out, List::Favorites)?;
+    let expected = serde_json::from_str::<Value>(FLUTTER_FOLLOWS)?;
+    assert_eq!(serde_json::from_slice::<Value>(&fs::read(out)?)?, expected);
+    assert_eq!(db.favorite_tag("huya", "00_7")?.as_deref(), Some("游戏"));
+    assert!(db.favorite_tag("douyu", "007")?.is_none());
+    let plan = db.preview_list(FLUTTER_FOLLOWS.as_bytes(), List::Favorites)?;
+    assert_eq!((plan.added, plan.conflicts, plan.skipped), (0, 0, 2));
+    let legacy = br#"[{"siteId":"huya","roomId":"00_7","userName":"updated","face":""}]"#;
+    let plan = db.preview_data(legacy, false)?;
+    db.apply_exchange(plan, true)?;
+    let result = serde_json::from_slice::<Value>(&db.export_data(false)?)?;
+    assert_eq!(result[0]["tag"], "游戏");
+    assert_eq!(result[0]["addTime"], expected[0]["addTime"]);
+    db.undo_exchange()?;
+    assert_eq!(
+        serde_json::from_slice::<Value>(&db.export_data(false)?)?,
+        expected
+    );
+    Ok(())
+}
+
+#[test]
+fn flutter_follow_tag_combined_overlay_and_undo_survive_restart() -> Result<()> {
+    let (dir, mut db, _) = sample("[]");
+    let a = room("huya", "a", "旧关注");
+    let b = room("douyu", "007", "旧昵称");
+    db.set_favorite(&a, true)?;
+    db.set_favorite(&b, true)?;
+    let old = br#"[{"id":"old","tag":"old","userId":["huya_a","douyu_007"]}]"#;
+    let plan = db.preview_tags(old)?;
+    db.apply_sync(plan, false)?;
+    let old_data = db.export_data(false)?;
+    let old_tags = db.export_tags()?;
+    let plan =
+        db.preview_favorites_with_tags(FLUTTER_FOLLOWS.as_bytes(), FLUTTER_TAGS.as_bytes())?;
+    // 一个本地关注和一个旧分组会消失。
+    assert_eq!(plan.overlay_removals(), Some(2));
+    assert_eq!(plan.tag_count(), Some(2));
+    db.apply_sync(plan, true)?;
+    assert_eq!(
+        serde_json::from_slice::<Value>(&db.export_data(false)?)?,
+        serde_json::from_str::<Value>(FLUTTER_FOLLOWS)?
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&db.export_tags()?)?,
+        serde_json::from_str::<Value>(FLUTTER_TAGS)?
+    );
+    assert_eq!(
+        db.favorite_tags()?,
+        vec![
+            ("游戏".into(), vec!["huya_00_7".into()]),
+            ("空分组".into(), vec![])
+        ]
+    );
+    drop(db);
+    let mut db = Store::open(dir.path().join("client.db"))?;
+    db.undo_exchange()?;
+    assert_eq!(db.export_data(false)?, old_data);
+    assert_eq!(db.export_tags()?, old_tags);
+    assert_eq!(db.favorites(0, 10)?, [b, a]);
+    Ok(())
+}
+
+#[test]
+fn tags_received_before_follows_keep_pending_members_and_empty_tags() -> Result<()> {
+    let (_dir, mut db, _) = sample("[]");
+    let plan = db.preview_tags(FLUTTER_TAGS.as_bytes())?;
+    assert_eq!(
+        (plan.added, plan.tag_count(), plan.overlay_removals()),
+        (2, Some(2), Some(0))
+    );
+    assert_eq!(db.export_for_preview(&plan)?.0, b"[]");
+    db.apply_sync(plan, false)?;
+    let pending = db.export_tags()?;
+    let plan = db.preview_data(br#"[{"siteId":"huya","roomId":"00_7"}]"#, false)?;
+    db.apply_sync(plan, false)?;
+    assert_eq!(db.favorite_tag("huya", "00_7")?.as_deref(), Some("游戏"));
+    assert_eq!(db.export_tags()?, pending);
+    let plan = db.preview_tags(br#"[{"id":"group-3","tag":"others","userId":["huya_00_7"]}]"#)?;
+    assert_eq!(plan.overlay_removals(), Some(2));
+    db.apply_sync(plan, true)?;
+    assert_eq!(db.favorite_tag("huya", "00_7")?.as_deref(), Some("others"));
+    db.undo_exchange()?;
+    assert_eq!(db.export_tags()?, pending);
+    db.set_favorite(&room("huya", "00_7", ""), false)?;
+    assert!(db.favorite_tags()?.iter().all(|(_, ids)| ids.is_empty()));
+    Ok(())
+}
+
+#[test]
+fn add_only_keeps_existing_unassigned_favorites_and_imports_empty_tag_ids() -> Result<()> {
+    let (_dir, mut db, _) = sample("[]");
+    let local = room("huya", "00_7", "保留本地");
+    db.set_favorite(&local, true)?;
+    let plan =
+        db.preview_favorites_with_tags(FLUTTER_FOLLOWS.as_bytes(), FLUTTER_TAGS.as_bytes())?;
+    assert_eq!(db.apply_exchange(plan, false)?, 3);
+    assert_eq!(db.favorite_tag("huya", "00_7")?, None);
+    assert_eq!(db.favorites(0, 10)?[1], local);
+    let tags = serde_json::from_slice::<Value>(&db.export_tags()?)?;
+    assert_eq!(tags[0]["id"], "group-1");
+    assert_eq!(tags[1]["id"], "group-2");
+    assert_eq!(tags[0]["userId"], json!([]));
+    assert_eq!(tags[1]["userId"], json!([]));
+    db.undo_exchange()?;
+    assert_eq!(db.favorites(0, 10)?, vec![local]);
+    assert_eq!(db.export_tags()?, b"[]");
+    Ok(())
+}
+
+#[test]
+fn combined_import_is_atomic_on_member_write_failure() -> Result<()> {
+    let (_dir, mut db, _) = sample("[]");
+    let old_tags = br#"[{"id":"g","tag":"old","userId":[]}]"#;
+    let initial = db.preview_tags(old_tags)?;
+    db.apply_sync(initial, true)?;
+    let before = db.export_tags()?;
+    db.db.execute_batch(
+        "CREATE TRIGGER fail_tag BEFORE INSERT ON favorite_tags
+        WHEN new.id='group-2' BEGIN SELECT RAISE(ABORT,'fixture'); END;",
+    )?;
+    let plan =
+        db.preview_favorites_with_tags(FLUTTER_FOLLOWS.as_bytes(), FLUTTER_TAGS.as_bytes())?;
+    assert!(db.apply_sync(plan, true).is_err());
+    assert_eq!(db.export_tags()?, before);
+    assert_eq!(db.export_data(false)?, b"[]");
+    assert_eq!(db.undo_exchange()?, 1);
+    assert_eq!(db.export_tags()?, b"[]");
+    Ok(())
+}
+
+#[test]
+fn overlay_undo_never_reverts_recreated_rows_or_reuses_occupied_sequence() -> Result<()> {
+    let (_dir, mut db, _) = sample("[]");
+    let plan =
+        db.preview_favorites_with_tags(FLUTTER_FOLLOWS.as_bytes(), FLUTTER_TAGS.as_bytes())?;
+    db.apply_sync(plan, true)?;
+    let current = room("huya", "00_7", "再次关注");
+    let keep = db.export_data(false)?;
+    let rows = serde_json::from_slice::<Value>(&keep)?;
+    let keep = json!([rows[1]]);
+    let plan = db.preview_data(&serde_json::to_vec(&keep)?, false)?;
+    db.apply_sync(plan, true)?;
+    db.set_favorite(&current, true)?;
+    db.undo_exchange()?;
+    assert_eq!(db.favorites(0, 10)?[0], current);
+    assert_eq!(db.favorite_tag("huya", "00_7")?, None);
+    let plan = db.preview_data(&serde_json::to_vec(&keep)?, false)?;
+    db.apply_sync(plan, true)?;
+    db.set_favorite(&room("bilibili", "123", "新关注"), true)?;
+    db.undo_exchange()?;
+    assert_eq!(db.favorites(0, 10)?.len(), 3);
+    assert!(db.is_favorite("huya", "00_7")?);
+    Ok(())
+}
+
+#[test]
+fn flutter_history_merge_compares_instants_and_overlay_restores_removed_rows() -> Result<()> {
+    let (_dir, mut db, _) = sample(HISTORY);
+    let mut rows: Value = serde_json::from_str(HISTORY)?;
+    rows[0]["updateTime"] = json!("2026-12-17T13:14:15.123457+08:00");
+    let plan = db.preview_data(&serde_json::to_vec(&rows)?, true)?;
+    db.apply_sync(plan, false)?;
+    let original = db.export_data(true)?;
+    rows[0]["updateTime"] = json!("2026-12-17T05:14:15.123456Z");
+    let incoming = serde_json::to_vec(&json!([rows[0]]))?;
+    let plan = db.preview_data(&incoming, true)?;
+    assert_eq!(db.apply_sync(plan, false)?, 0);
+    assert_eq!(db.export_data(true)?, original);
+    let plan = db.preview_data(&incoming, true)?;
+    assert_eq!(plan.overlay_removals(), Some(1));
+    assert_eq!(db.apply_sync(plan, true)?, 2);
+    assert_eq!(db.export_data(true)?, incoming);
+    assert_eq!(db.undo_exchange()?, 2);
+    assert_eq!(db.export_data(true)?, original);
+    rows[0]["updateTime"] = json!("2026-12-17 05:14:15.123458Z");
+    let plan = db.preview_data(&serde_json::to_vec(&json!([rows[0]]))?, true)?;
+    assert_eq!(db.apply_sync(plan, false)?, 1);
+    assert_eq!(
+        db.history_entries(0, 10)?[0].watched_at,
+        "2026-12-17 05:14:15.123458Z"
+    );
+    Ok(())
+}
+
+#[test]
+fn duplicate_naive_flutter_history_prefers_newest_microsecond() -> Result<()> {
+    let (_dir, mut db, _) = sample("[]");
+    let data = br#"[
+        {"siteId":"huya","roomId":"42","updateTime":"2026-12-19 00:00:00.123456"},
+        {"siteId":"huya","roomId":"42","updateTime":"2026-12-19 00:00:00.123457"}
+    ]"#;
+    let plan = db.preview_data(data, true)?;
+    assert_eq!(plan.overlay_removals(), None);
+    db.apply_sync(plan, false)?;
+    assert_eq!(
+        db.history_entries(0, 10)?[0].watched_at,
+        "2026-12-19 00:00:00.123457"
+    );
+    Ok(())
+}
+
+#[test]
+fn malformed_and_stale_previews_never_clear_local_groups_or_lists() -> Result<()> {
+    let (_dir, mut db, _) = sample("[]");
+    let initial =
+        db.preview_favorites_with_tags(FLUTTER_FOLLOWS.as_bytes(), FLUTTER_TAGS.as_bytes())?;
+    db.apply_sync(initial, true)?;
+    let before = (db.export_data(false)?, db.export_tags()?);
+    for broken in [
+        json!([]),
+        json!([{"siteId":"huya","roomId":"a","tag":3}]),
+        json!([{"siteId":"huya","roomId":"42","addTime":"bad"}]),
+        json!([{"siteId":"huya","roomId":"a","tag":""},{"siteId":"huya","roomId":"b"}]),
+    ] {
+        let plan = db.preview_data(&serde_json::to_vec(&broken)?, false)?;
+        assert_eq!(plan.overlay_removals(), None);
+        assert!(db.apply_sync(plan, true).is_err());
+    }
+    let bad = br#"[{"id":"g","tag":"t","userId":["invalid"]}]"#;
+    assert!(
+        db.preview_favorites_with_tags(FAVORITES.as_bytes(), bad)
+            .is_err()
+    );
+    let empty = db.preview_tags(b"[]")?;
+    assert!(db.apply_sync(empty, true).is_err());
+    let stale = db.preview_tags(FLUTTER_TAGS.as_bytes())?;
+    db.set_setting("theme", "a")?;
+    assert!(db.apply_sync(stale, true).is_err());
+    assert_eq!((db.export_data(false)?, db.export_tags()?), before);
+    db.undo_exchange()?;
+    assert_eq!(db.export_tags()?, b"[]");
+    assert_eq!(db.export_data(false)?, b"[]");
+    Ok(())
+}
+
+#[test]
+fn legacy_v1_migration_preserves_values_and_existing_undo() -> Result<()> {
+    let dir = tempdir()?;
+    let file = dir.path().join("client.db");
+    let old = Connection::open(&file)?;
+    old.execute_batch(include_str!("../schema.sql"))?;
+    old.execute_batch(
+        "INSERT INTO favorites VALUES (1,'huya','7','Title','New','A','C');
+         CREATE TABLE exchange_undo (
+            history INTEGER NOT NULL, site TEXT NOT NULL, room_id TEXT NOT NULL,
+            added INTEGER NOT NULL, anchor TEXT, avatar TEXT, watched_at TEXT, imported_by INTEGER,
+            PRIMARY KEY(history,site,room_id)
+         ) STRICT, WITHOUT ROWID;
+         INSERT INTO exchange_undo VALUES(0,'huya','7',0,'Old','B',NULL,NULL);
+         CREATE TRIGGER exchange_favorites_UPDATE AFTER UPDATE ON favorites
+         BEGIN DELETE FROM exchange_undo WHERE history=0 AND site=old.site AND room_id=old.room_id; END;"
+    )?;
+    drop(old);
+    let mut db = Store::open(&file)?;
+    let now = serde_json::from_slice::<Value>(&db.export_data(false)?)?[0]["addTime"].clone();
+    assert!(valid_time(now.as_str().unwrap()));
+    assert_eq!(db.undo_exchange()?, 1);
+    drop(db);
+    let db = Store::open(file)?;
+    let migrated = serde_json::from_slice::<Value>(&db.export_data(false)?)?;
+    assert_eq!(migrated[0]["addTime"], now);
+    assert_eq!(migrated[0]["tag"], "全部");
+    assert_eq!(migrated[0]["userName"], "Old");
+    assert_eq!(migrated[0]["face"], "B");
     Ok(())
 }
