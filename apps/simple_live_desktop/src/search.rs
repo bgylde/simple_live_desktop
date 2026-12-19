@@ -48,7 +48,7 @@ impl Home {
         let placeholder = match self.remote.field {
             _ if invalid => EMPTY_QUERY,
             Some(crate::remote::Field::Url) => "https://",
-            Some(crate::remote::Field::Number) => "同步房间号",
+            Some(crate::remote::Field::Address) => "对方设备的局域网 IPv4 地址",
             None if self.form.editing() => self.form.placeholder(),
             None if matches!(self.page, crate::Page::Search(_)) && !self.expanded => {
                 "输入关键字搜索直播间"

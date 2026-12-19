@@ -10,7 +10,7 @@
 | `crates/simple_live_sites/` | 站点适配、房间解析、播放线路与账号 |
 | `crates/simple_live_chat/`、`simple_live_danmaku/` | 站点消息协议、弹幕排版与过滤 |
 | `crates/simple_live_fluent/` | 两个平台共享的控件、主题、窗口标题栏 |
-| `crates/simple_live_store/`、`simple_live_exchange/`、`simple_live_sync/` | SQLite、列表交换、旧版迁移、SignalR 和 WebDAV |
+| `crates/simple_live_store/`、`simple_live_exchange/`、`simple_live_sync/` | SQLite、列表交换、旧版迁移、局域网同步与 WebDAV 备份 |
 | `crates/player-ui/` | 播放器界面及独立诊断程序 `player-demo`，Windows 和 macOS 分别从 `room.rs` 和 `macos.rs` 进入 |
 | `crates/player-core/`、`player-net/`、`player-ffmpeg/` | 播放状态、流传输和解码 |
 | `crates/player-audio/`、`player-renderer/` | Windows 音频和 D3D11 渲染。macOS 的 Core Audio 和 Metal 逻辑在 `player-ui/src/macos/` |
@@ -36,6 +36,7 @@ cargo clippy --locked --release --workspace --all-targets --all-features -- -D w
 
 - 共享依赖及版本在根 `Cargo.toml` 维护，新增依赖时一并更新 `Cargo.lock`。保留平台条件编译，避免在界面线程进行阻塞网络请求或解码。
 - 存储变更需保留旧数据并测试迁移。兼容旧客户端时保留协议中的历史名称、字段拼写和时间格式。不要把真实用户配置当作测试夹具。
+- 同步协议对照 `dart_simple_live/simple_live_app/lib`。局域网仅在用户主动开启期间监听，接收成功不代表同意写入。WebDAV 的 ZIP 和单列表 JSON 均需先预览再条件上传。可在安装 Dart SDK 后运行 `cargo test --locked --release -p simple_live_sync dart_sdk_http_interop -- --ignored` 验证回环互通。
 - 不记录账号凭据、Cookie、二维码、带参数的媒体直链、同步口令或原始响应。外网测试使用公开房间并遵守站点的访问限制。
 - 修改 `vendor/` 时同步更新来源和修改说明。调整依赖、素材或 FFmpeg 时核对 [第三方声明](THIRD_PARTY_NOTICES.md)、随包许可及对应源码。GPL-3.0-only 的非商用倡议仅表达作者意愿。
 - 编译缓存、临时数据、截图原稿和安装包均放在 `target/`。README 使用的截图放在 `docs/images/`，确认没有私人信息。

@@ -58,6 +58,7 @@ cat > "$contents/Info.plist" <<EOF
     <key>CFBundleVersion</key><string>$version</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.entertainment</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSLocalNetworkUsageDescription</key><string>用于发现局域网内的 Simple Live 设备，收发关注、标签、历史与屏蔽词。</string>
 </dict>
 </plist>
 EOF

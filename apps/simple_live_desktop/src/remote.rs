@@ -1,28 +1,40 @@
-//! 显式连接、预览、确认。远端地址和接收到的内容只保存到当前同步页关闭为止。
+//! 只在用户主动开启时发现并接收局域网数据。离开页面即停止监听并清空未确认内容。
 use super::*;
 use actions::Action;
 use gpui::{ClipboardItem, KeyDownEvent};
 use qrcode::QrCode;
-use simple_live_store::List;
+use simple_live_store::{List, Preview, Store};
 use simple_live_sync::{
-    hub::{Event, Hub, ROOM_LIMIT},
+    backup::Backup,
+    lan::{self, Device, Incoming, Kind, Session},
     webdav,
 };
-use std::time::Instant;
+use std::{collections::VecDeque, net::Ipv4Addr};
 
+mod transfer;
 mod view;
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+const DAV_SETTING: &str = "sync.webdav.v1";
+
+fn saved_dav(store: &Store) -> Option<(String, bool)> {
+    let text = store.setting(DAV_SETTING).ok()??;
+    let (url, auth): (String, bool) = serde_json::from_str(&text).ok()?;
+    webdav::credential_target(&url).ok()?;
+    Some((url, auth))
+}
+
+#[derive(Default, Clone, Copy, Eq, PartialEq)]
 pub(super) enum Mode {
-    Room,
+    #[default]
     File,
+    Lan,
     Dav,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Field {
     Url,
-    Number,
+    Address,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -32,217 +44,202 @@ pub(super) enum Command {
     Submit,
     Cancel,
     Credential,
-    Connect(bool),
+    CopyTarget,
+    SaveDav,
+    ForgetDav,
+    Start,
+    Stop,
+    Refresh,
+    Connect(Ipv4Addr),
     Disconnect,
     Copy,
     Qr,
     Decline,
-    Inspect(List),
     Receive,
     Send(List),
+    Deliver(List, bool),
+    Inspect(List),
+    Backup,
+    Restore(List),
     Upload,
     Merge(bool),
+    Overlay,
 }
-struct RemoteFile {
+
+struct Upload {
     remote: webdav::Preview,
-    local: Vec<u8>,
-    local_count: usize,
-    remote_count: Option<usize>,
-    removals: Option<usize>,
+    bytes: Vec<u8>,
+    summary: String,
 }
+
 struct Plan {
-    incoming: Option<simple_live_store::Preview>,
-    file: Option<RemoteFile>,
-    list: List,
+    incoming: Preview,
+    kind: Kind,
     requested_replace: bool,
+    source: String,
 }
 
-impl RemoteFile {
-    fn upload_allowed(&self) -> bool {
-        self.remote.can_upload()
-            && self.local_count > 0
-            && self.remote_count.is_some()
-            && self.removals.is_some()
-    }
+struct Archive {
+    backup: Arc<Backup>,
+    counts: [Option<usize>; 3],
 }
 
-impl Plan {
-    fn can_merge(&self, replace: bool) -> bool {
-        self.incoming.as_ref().is_some_and(|preview| {
-            if replace {
-                self.file.as_ref().is_none_or(|f| f.remote_count.is_some())
-                    && exchange::can_replace(preview)
-            } else {
-                preview.added > 0 && preview.can_merge()
-            }
-        })
-    }
-}
 enum Completed {
-    Plan(Box<Plan>),
-    Payload(List, Vec<u8>),
+    Dav(Option<(String, bool)>, &'static str),
+    Listening(Session),
+    Connected(Device),
+    Preview(Option<Box<Plan>>, Option<Upload>, String),
+    Archive(Option<Archive>, Option<Upload>, String),
     Done(String),
-}
-
-impl Command {
-    fn offline_allowed(self) -> bool {
-        matches!(self, Self::Mode(Mode::File | Mode::Room))
-    }
 }
 
 #[derive(Default)]
 pub(super) struct Remote {
-    mode: Option<Mode>,
+    mode: Mode,
     pub field: Option<Field>,
     saved_input: Option<search::Search>,
-    // 编辑地址时保留用户刚才选择的创建 / 加入意图，单独设置地址不发请求。
-    launch: Option<bool>,
     url: String,
     authenticated: bool,
-    hub: Option<Hub>,
+    saved: Option<(String, bool)>,
+    session: Option<Session>,
     listener: Option<gpui::Task<()>>,
-    room: Option<String>,
+    devices: Vec<Device>,
+    peer: Option<Device>,
     qr: Option<Arc<QrCode>>,
-    started: Option<Instant>,
-    seconds: Option<u64>,
-    users: usize,
-    inbox: Option<(List, Vec<u8>, bool)>,
+    inbox: VecDeque<Incoming>,
     pending: Pending,
     note: String,
     plan: Option<Box<Plan>>,
-    participants_revision: u64,
+    upload: Option<Upload>,
+    archive: Option<Archive>,
     confirm: Option<Command>,
 }
 
-impl Remote {
-    fn mode(&self, offline: bool) -> Mode {
-        self.mode
-            .unwrap_or(if offline { Mode::File } else { Mode::Room })
-    }
-
-    fn reset_room(&mut self) {
-        self.room = None;
-        self.qr = None;
-        self.started = None;
-        self.seconds = None;
-        self.users = 0;
-        self.confirm = None;
-        self.participants_revision = self.participants_revision.wrapping_add(1);
-    }
-
-    fn leave(&mut self) {
-        self.listener = None;
-        self.hub = None;
-        self.reset_room();
-        self.inbox = None;
-    }
-
-    fn tick(&mut self, now: Instant) -> bool {
-        let left = self.started.map(|start| {
-            ROOM_LIMIT
-                .as_secs()
-                .saturating_sub(now.saturating_duration_since(start).as_secs())
-        });
-        let changed = left != self.seconds;
-        self.seconds = left;
-        changed
-    }
-
-    fn event(&mut self, event: Event) {
-        match event {
-            Event::Connected { room_id, creator } => {
-                self.room = Some(room_id);
-                self.started = creator.then(Instant::now);
-                self.tick(Instant::now());
-                self.note.clear();
-            }
-            Event::Users(n) => {
-                self.participants_revision = self.participants_revision.wrapping_add(1);
-                if matches!(self.confirm, Some(Command::Send(_))) {
-                    self.confirm = None;
-                    self.note = "房间成员已变更，请重新确认".into();
-                }
-                self.users = n;
-            }
-            Event::Incoming {
-                list,
-                overlay,
-                data,
-            } => {
-                if self.inbox.is_none() {
-                    self.inbox = Some((list, data, overlay));
-                    self.note = "收到同步请求，请预览后选择如何合并".into();
-                } else {
-                    self.note = "已有一份待预览数据，本次接收已跳过".into();
-                }
-            }
-            Event::Sent { list } => {
-                self.note = match list {
-                    List::History => "历史已发出",
-                    List::Favorites => "关注已发出",
-                    List::Keywords => "屏蔽词已发出",
-                }
-                .into()
-            }
-            Event::Failed(e) => self.note = e.into(),
-            Event::Closed(e) => {
-                self.note = e.into();
-                self.hub = None;
-                // 连接断开后允许用户继续预览已经完整收到的那一份数据。
-                self.reset_room();
-            }
-        }
+fn kind(list: List) -> Kind {
+    match list {
+        List::History => Kind::History,
+        List::Favorites => Kind::Favorites,
+        List::Keywords => Kind::Keywords,
     }
 }
 
-fn checked_address(value: &str) -> Option<String> {
-    let value = value.trim();
-    let (scheme, rest) = value.split_once("://")?;
-    if !scheme.eq_ignore_ascii_case("https")
-        || rest.split('/').next()?.contains('@')
-        || value.contains('\\')
-        || value.chars().any(char::is_control)
-    {
-        return None;
+fn label(kind: Kind) -> &'static str {
+    match kind {
+        Kind::History => "观看历史",
+        Kind::Favorites => "关注与标签",
+        Kind::Tags => "关注标签",
+        Kind::Keywords => "屏蔽词",
     }
-    let url = url::Url::parse(value).ok()?;
-    if url.scheme() != "https"
-        || url.host_str().is_none()
-        || url.query().is_some()
-        || url.fragment().is_some()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || value.len() > 2048
-    {
-        return None;
+}
+
+impl Remote {
+    fn poll(&mut self) -> bool {
+        let Some(session) = &self.session else {
+            return false;
+        };
+        let devices = session.devices();
+        let mut changed = self.devices != devices;
+        if changed {
+            self.devices = devices;
+        }
+        while self.inbox.len() < 4 {
+            let Some(item) = session.try_recv() else {
+                break;
+            };
+            self.inbox.push_back(item);
+            changed = true;
+        }
+        changed
     }
-    Some(url.into())
+
+    // Flutter 先发关注再发标签。只合并相邻、同一来源且覆盖意图一致的两份数据。
+    fn take_incoming(&mut self) -> Option<(Incoming, Option<Vec<u8>>)> {
+        let item = self.inbox.pop_front()?;
+        let tags = if item.kind == Kind::Favorites
+            && self.inbox.front().is_some_and(|t| {
+                t.kind == Kind::Tags && t.source == item.source && t.overlay == item.overlay
+            }) {
+            self.inbox.pop_front().map(|t| t.data)
+        } else {
+            None
+        };
+        Some((item, tags))
+    }
+
+    fn addresses(&self) -> Vec<String> {
+        self.session
+            .iter()
+            .filter(|s| s.receiving())
+            .flat_map(|s| s.addresses())
+            .map(ToString::to_string)
+            .collect()
+    }
+
+    fn cancel(&mut self) {
+        self.pending.cancel();
+        self.note.clear();
+        if self.confirm.take().is_some() {
+            return;
+        }
+        if self.plan.take().is_none() {
+            self.archive = None;
+        }
+        if self.archive.is_none() {
+            self.upload = None;
+        }
+        self.qr = None;
+    }
+
+    fn reset(&mut self, mode: Mode) {
+        *self = Self {
+            mode,
+            url: std::mem::take(&mut self.url),
+            authenticated: self.authenticated,
+            saved: self.saved.take(),
+            ..Default::default()
+        };
+    }
+
+    fn words(&self, cmd: Command) -> bool {
+        match cmd {
+            Command::Send(l)
+            | Command::Deliver(l, _)
+            | Command::Inspect(l)
+            | Command::Restore(l) => l == List::Keywords,
+            Command::Receive => self.inbox.front().is_some_and(|e| e.kind == Kind::Keywords),
+            Command::Merge(_) | Command::Overlay => {
+                self.plan.as_ref().is_some_and(|p| p.kind == Kind::Keywords)
+            }
+            Command::Backup | Command::Upload => {
+                self.archive.is_some()
+                    || self.is_zip()
+                    || self.plan.as_ref().is_some_and(|p| p.kind == Kind::Keywords)
+            }
+            _ => false,
+        }
+    }
+
+    fn is_zip(&self) -> bool {
+        self.url.to_ascii_lowercase().ends_with(".zip")
+    }
 }
 
 impl Home {
     pub(super) fn sync_mode(&self) -> Mode {
-        self.remote.mode(self.offline)
+        self.remote.mode
     }
 
     pub(super) fn close_remote_editor(&mut self) {
         self.remote.field = None;
-        self.remote.launch = None;
         if let Some(saved) = self.remote.saved_input.take() {
             self.input = saved;
         }
     }
 
-    fn edit_remote(
-        &mut self,
-        field: Field,
-        launch: Option<bool>,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn edit_remote(&mut self, field: Field, w: &mut Window, cx: &mut Context<Self>) {
         self.expanded = false;
         self.close_remote_editor();
         self.remote.field = Some(field);
-        self.remote.launch = launch;
         self.remote.note.clear();
         let mut input = search::Search::new(cx.focus_handle());
         if field == Field::Url {
@@ -265,7 +262,12 @@ impl Home {
             if event.keystroke.key == "escape" && !event.is_held && !self.input.focus.is_focused(w)
             {
                 let r = &self.remote;
-                let cmd = if r.plan.is_some() || r.confirm.is_some() {
+                let cmd = if r.plan.is_some()
+                    || r.confirm.is_some()
+                    || r.archive.is_some()
+                    || r.upload.is_some()
+                    || r.pending.busy()
+                {
                     Command::Cancel
                 } else if r.qr.is_some() {
                     Command::Qr
@@ -296,12 +298,11 @@ impl Home {
     }
 
     pub(super) fn remote_action(&mut self, cmd: Command, w: &mut Window, cx: &mut Context<Self>) {
-        if self.page != Page::Sync || self.exchange.busy || (self.offline && !cmd.offline_allowed())
-        {
+        if self.page != Page::Sync || self.exchange.busy {
             return;
         }
         if let Command::Mode(mode) = cmd {
-            if self.sync_mode() == mode || self.remote.pending.busy() {
+            if self.remote.pending.busy() || mode == self.sync_mode() {
                 if self.remote.field.is_some() {
                     self.input.focus.focus(w, cx);
                 }
@@ -310,308 +311,262 @@ impl Home {
             self.close_remote_editor();
             self.exchange.clear();
             self.navigation.sync_scroll.set_offset(Default::default());
-            self.remote = Remote {
-                mode: Some(mode),
-                ..Default::default()
-            };
-            if self.offline {
-                // 仅用于离线窗口验收，不记录房间、设备、地址或文件内容。
-                println!(
-                    "sync_view={}",
-                    if mode == Mode::Room { "room" } else { "file" }
-                );
+            self.remote.reset(mode);
+            if !self.offline && mode == Mode::Dav && self.remote.url.is_empty() {
+                self.job(cx, |db, _| {
+                    let db = db.lock().map_err(|_| "数据库不可用")?;
+                    Ok(Completed::Dav(saved_dav(&db), ""))
+                });
             }
             return;
         }
-        let keywords = match cmd {
-            Command::Send(list) | Command::Inspect(list) => list == List::Keywords,
-            Command::Receive => matches!(&self.remote.inbox, Some((List::Keywords, ..))),
-            Command::Merge(_) | Command::Upload => self
-                .remote
-                .plan
-                .as_ref()
-                .is_some_and(|p| p.list == List::Keywords),
-            _ => false,
-        };
-        if keywords && !self.host.ready() {
-            self.remote.note = "请先关闭播放窗口，让本次修改的屏蔽词保存到本地".into();
-            self.remote.confirm = None;
+        if self.offline || self.sync_mode() == Mode::File {
             return;
         }
         if cmd == Command::Cancel {
             self.close_remote_editor();
-            self.remote.pending.cancel();
-            if self.remote.confirm != Some(Command::Upload) {
-                self.remote.plan = None;
-            }
-            self.remote.confirm = None;
-            self.remote.note.clear();
+            self.remote.cancel();
             return;
         }
         if self.remote.pending.busy() {
             return;
         }
-        if let Command::Edit(field) = cmd {
-            self.edit_remote(field, None, w, cx);
+        if self.remote.words(cmd) && !self.sync_ready() {
+            self.remote.note = "请先关闭播放窗口，让屏蔽词保存到本地".into();
+            self.remote.confirm = None;
             return;
         }
-        let mut number = None;
-        let mut cmd = cmd;
-        if let Command::Connect(join) = cmd {
-            if self.sync_mode() != Mode::Room || self.remote.hub.is_some() {
-                return;
-            }
-            if self.remote.inbox.is_some() {
-                // 断线后未消费的内容不能被误认为来自下一个房间。
-                self.remote.note = "请先预览或忽略上个房间收到的数据".into();
-                return;
-            }
-            if self.remote.url.is_empty() {
-                self.edit_remote(Field::Url, Some(join), w, cx);
-                return;
-            }
-            if join {
-                self.edit_remote(Field::Number, Some(true), w, cx);
-                return;
-            }
-        } else if cmd == Command::Submit {
+        if cmd == Command::Submit {
             let value = self.input.value();
-            let launch = self.remote.launch;
             match self.remote.field {
-                Some(Field::Url) => {
-                    if let Some(url) = checked_address(&value).filter(|_| {
-                        self.sync_mode() != Mode::Dav || webdav::credential_target(&value).is_ok()
-                    }) {
+                Some(Field::Url) => match webdav::address(&value) {
+                    Ok(url) => {
+                        if self.remote.url != url {
+                            self.remote.authenticated = false;
+                        }
                         self.remote.url = url;
-                        self.remote.authenticated = false;
                         self.remote.note.clear();
-                    } else {
-                        self.remote.note =
-                            "请提供不含账号、密码、查询参数和片段的 HTTPS 地址".into();
-                        self.input.focus.focus(w, cx);
-                        return;
+                        self.close_remote_editor();
                     }
-                }
-                Some(Field::Number) => {
-                    let code = value.trim();
-                    if code.is_empty()
-                        || code.len() > 32
-                        || !code
-                            .bytes()
-                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
-                    {
-                        self.remote.note = "请检查同步房间号".into();
+                    Err(e) => {
+                        self.remote.note = e.to_string();
                         self.input.focus.focus(w, cx);
-                        return;
                     }
-                    number = Some(code.to_string());
-                    self.remote.note.clear();
+                },
+                Some(Field::Address) => {
+                    self.close_remote_editor();
+                    self.connect_peer(value, cx);
                 }
-                None => return,
+                None => (),
             }
-            self.close_remote_editor();
-            let Some(join) = launch else {
-                return;
-            };
-            if join && number.is_none() {
-                self.edit_remote(Field::Number, Some(true), w, cx);
-                return;
-            }
-            cmd = Command::Connect(join);
+            return;
+        }
+        if self.remote.field.is_some() {
+            return;
         }
         let r = &mut self.remote;
-        if cmd == Command::Upload
-            && !r
-                .plan
-                .as_ref()
-                .and_then(|p| p.file.as_ref())
-                .is_some_and(RemoteFile::upload_allowed)
-        {
-            r.confirm = None;
-            return;
-        }
-        if matches!(cmd, Command::Send(_)) && (r.users < 2 || r.room.is_none()) {
-            r.confirm = None;
-            r.note = "请等待接收设备加入".into();
-            return;
-        }
-        if matches!(cmd, Command::Upload | Command::Send(_)) && r.confirm != Some(cmd) {
-            r.confirm = Some(cmd);
-            return;
-        }
-        r.confirm = None;
+        let dav = r.mode == Mode::Dav;
         match cmd {
-            Command::Copy => {
-                if let Some(room) = &r.room {
-                    cx.write_to_clipboard(ClipboardItem::new_string(room.clone()));
-                    r.note = "已复制连接码".into();
-                }
-            }
-            Command::Qr => {
-                if r.qr.take().is_none()
-                    && let Some(room) = &r.room
-                {
-                    // 只对界面上的连接码本地编码，不包含服务地址、令牌或任何列表。
-                    r.qr = QrCode::new(room.as_bytes()).ok().map(Arc::new);
-                    if r.qr.is_none() {
-                        r.note = "生成二维码失败".into();
-                    }
-                }
-            }
-            Command::Decline => {
-                r.inbox = None;
+            Command::Edit(field) if dav == (field == Field::Url) => self.edit_remote(field, w, cx),
+            Command::Credential if dav => {
+                r.authenticated = !r.authenticated;
                 r.note.clear();
             }
-            Command::Credential => {
-                r.authenticated = !r.authenticated;
-            }
-            Command::Disconnect => {
-                r.leave();
-                r.note = "已断开连接".into();
-            }
-            Command::Connect(join) => {
-                if r.hub.is_some() || r.mode(self.offline) != Mode::Room || join != number.is_some()
-                {
-                    return;
-                }
-                match Hub::connect(&r.url, number.as_deref()) {
-                    Ok(hub) => {
-                        r.hub = Some(hub);
-                        r.note = "连接中…".into();
-                        r.listener = Some(cx.spawn(async move |this, cx| {
-                            loop {
-                                cx.background_executor()
-                                    .timer(std::time::Duration::from_millis(150))
-                                    .await;
-                                let keep = this.update(cx, |h, cx| {
-                                    let r = &mut h.remote;
-                                    let mut changed = r.tick(Instant::now());
-                                    for _ in 0..8 {
-                                        let Some(e) = r.hub.as_mut().and_then(Hub::poll) else {
-                                            break;
-                                        };
-                                        r.event(e);
-                                        changed = true;
-                                    }
-                                    if changed {
-                                        cx.notify();
-                                    }
-                                    r.hub.is_some()
-                                });
-                                if !matches!(keep, Ok(true)) {
-                                    break;
-                                }
-                            }
-                        }));
-                    }
-                    Err(_) => r.note = "无法连接，请检查同步服务地址和房间号".into(),
+            Command::CopyTarget if dav => {
+                if let Ok(target) = webdav::credential_target(&r.url) {
+                    cx.write_to_clipboard(ClipboardItem::new_string(target));
+                    r.note = "已复制系统凭据名称".into();
                 }
             }
-            Command::Inspect(list) => {
-                let url = r.url.clone();
-                let auth = r.authenticated;
-                self.job(cx, move |db, cancel| {
-                    let remote = webdav::preview(&url, auth, cancel).map_err(|e| e.to_string())?;
-                    // 404 可条件创建。已有文件的类型检查独立于 ETag 和宽容的导入预览。
-                    let remote_count = remote
-                        .bytes()
-                        .map_or(Some(0), |data| webdav::list_len(data, list));
-                    let s = db.lock().map_err(|_| "数据库不可用")?;
-                    let incoming = remote
-                        .bytes()
-                        .map(|data| s.preview_list(data, list))
-                        .transpose()
-                        .map_err(|_| "远端数据格式与所选列表不符，未进行写入")?;
-                    let (local, removals) = match &incoming {
-                        Some(plan) => s
-                            .export_for_preview(plan)
-                            .map_err(|_| "本地列表已变化或读取失败，请重新预览")?,
-                        None => (
-                            s.export_list(list).map_err(|_| "读取本地列表失败")?,
-                            Some(0),
-                        ),
+            Command::SaveDav | Command::ForgetDav if dav => {
+                let settings = (cmd == Command::SaveDav).then(|| (r.url.clone(), r.authenticated));
+                self.job(cx, move |db, stop| {
+                    let (value, note) = if let Some((url, auth)) = &settings {
+                        webdav::credential_target(url).map_err(|e| e.to_string())?;
+                        (
+                            serde_json::to_string(&(url, auth)).map_err(|_| "无法保存地址")?,
+                            "已记住地址和访问方式",
+                        )
+                    } else {
+                        (String::new(), "已清除本机保存的地址，系统凭据不受影响")
                     };
-                    drop(s);
-                    let local_count =
-                        webdav::list_len(&local, list).ok_or("本地列表格式无法核对")?;
-                    Ok(Completed::Plan(Box::new(Plan {
-                        incoming,
-                        list,
-                        requested_replace: false,
-                        file: Some(RemoteFile {
-                            remote,
-                            local,
-                            local_count,
-                            remote_count,
-                            removals,
-                        }),
-                    })))
-                })
-            }
-            Command::Receive => {
-                let Some((list, bytes, requested_replace)) = r.inbox.take() else {
-                    return;
-                };
-                self.job(cx, move |db, _| {
-                    let incoming = db
-                        .lock()
-                        .map_err(|_| "数据库不可用")?
-                        .preview_list(&bytes, list)
-                        .map_err(|_| "不支持的同步数据")?;
-                    Ok(Completed::Plan(Box::new(Plan {
-                        list,
-                        incoming: Some(incoming),
-                        file: None,
-                        requested_replace,
-                    })))
-                })
-            }
-            Command::Upload => {
-                let Some(file) = r.plan.take().and_then(|p| p.file) else {
-                    return;
-                };
-                self.job(cx, move |_, cancel| {
-                    file.remote
-                        .upload(file.local, cancel)
-                        .map_err(|e| e.to_string())?;
-                    Ok(Completed::Done("远端文件已更新".into()))
-                })
-            }
-            Command::Merge(replace) => {
-                if !r.plan.as_ref().is_some_and(|p| p.can_merge(replace)) {
-                    return;
-                }
-                let Some(plan) = r.plan.take().and_then(|p| p.incoming) else {
-                    return;
-                };
-                self.job(cx, move |db, cancel| {
-                    let mut db = db.lock().map_err(|_| "数据库不可用")?;
-                    if cancel.load(Ordering::Acquire) {
+                    let db = db.lock().map_err(|_| "数据库不可用")?;
+                    if stop.load(Ordering::Acquire) {
                         return Err("已取消".into());
                     }
-                    let n = db
-                        .apply_exchange(plan, replace)
-                        .map_err(|_| "预览已失效或合并失败，请重新预览")?;
-                    Ok(Completed::Done(format!(
-                        "已合并 {n} 条记录，可在文件同步中撤销"
-                    )))
-                })
+                    db.set_setting(DAV_SETTING, &value)
+                        .map_err(|_| "无法更新 WebDAV 设置")?;
+                    Ok(Completed::Dav(settings, note))
+                });
             }
-            Command::Send(list) => {
-                self.job(cx, move |db, _| {
-                    let data = db
-                        .lock()
-                        .map_err(|_| "数据库不可用")?
-                        .export_list(list)
-                        .map_err(|_| "读取列表失败")?;
-                    if data == b"[]" {
-                        return Err("本地列表为空，没有可发送的内容".into());
+            Command::Start if !dav && r.session.is_none() => {
+                self.job(cx, |_, _| {
+                    Session::start()
+                        .map(Completed::Listening)
+                        .map_err(|e| e.to_string())
+                });
+            }
+            Command::Stop if !dav => r.reset(Mode::Lan),
+            Command::Refresh if !dav => {
+                if let Some(s) = &r.session {
+                    s.refresh();
+                    r.devices.clear();
+                    r.note.clear();
+                }
+            }
+            Command::Connect(ip) if !dav && r.devices.iter().any(|d| d.address == ip) => {
+                self.connect_peer(ip.to_string(), cx);
+            }
+            Command::Disconnect if !dav => {
+                r.confirm = None;
+                r.peer = None;
+                r.note.clear();
+            }
+            Command::Copy if !dav => {
+                if let Some(addr) = r.addresses().first() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(addr.clone()));
+                    r.note = "已复制本机地址".into();
+                }
+            }
+            Command::Qr if !dav => {
+                let addresses = r.addresses().join(";");
+                if r.qr.take().is_none() && !addresses.is_empty() {
+                    r.qr = QrCode::new(addresses.as_bytes()).ok().map(Arc::new);
+                    if r.qr.is_none() {
+                        r.note = "生成二维码失败，请手动输入地址".into();
                     }
-                    Ok(Completed::Payload(list, data))
+                }
+            }
+            Command::Decline if !dav => {
+                r.take_incoming();
+                r.note = "已忽略收到的数据".into();
+            }
+            Command::Receive if !dav => {
+                let Some((item, tags)) = r.take_incoming() else {
+                    return;
+                };
+                self.job(cx, move |db, _| {
+                    let s = db.lock().map_err(|_| "数据库不可用")?;
+                    let plan = transfer::preview(
+                        &s,
+                        item.kind,
+                        &item.data,
+                        tags.as_deref(),
+                        item.source.to_string(),
+                        item.overlay,
+                    )?;
+                    Ok(Completed::Preview(Some(plan), None, String::new()))
+                });
+            }
+            Command::Send(_) if !dav && r.peer.is_some() => r.confirm = Some(cmd),
+            Command::Deliver(list, overlay) if !dav && r.confirm == Some(Command::Send(list)) => {
+                r.confirm = None;
+                let Some(device) = r.peer.clone() else { return };
+                self.job(cx, move |db, stop| {
+                    transfer::send(db, stop, device, list, overlay)
+                });
+            }
+            Command::Inspect(list) if dav && !r.is_zip() => {
+                let (url, auth) = (r.url.clone(), r.authenticated);
+                self.job(cx, move |db, stop| {
+                    transfer::list(db, stop, url, auth, list)
+                });
+            }
+            Command::Backup if dav && r.is_zip() => {
+                let (url, auth) = (r.url.clone(), r.authenticated);
+                self.job(cx, move |db, stop| transfer::backup(db, stop, url, auth));
+            }
+            Command::Restore(list) if dav => {
+                let Some(archive) = &r.archive else { return };
+                let backup = archive.backup.clone();
+                self.job(cx, move |db, _| {
+                    let s = db.lock().map_err(|_| "数据库不可用")?;
+                    let plan = transfer::from_backup(&s, &backup, list)?;
+                    Ok(Completed::Preview(Some(plan), None, String::new()))
+                });
+            }
+            Command::Upload if dav && r.upload.is_some() => {
+                if r.confirm != Some(cmd) {
+                    r.confirm = Some(cmd);
+                    return;
+                }
+                r.confirm = None;
+                let Some(upload) = r.upload.take() else {
+                    return;
+                };
+                r.archive = None;
+                r.plan = None;
+                self.job(cx, move |_, stop| {
+                    upload
+                        .remote
+                        .upload(upload.bytes, stop)
+                        .map_err(|e| e.to_string())?;
+                    Ok(Completed::Done("已上传到 WebDAV".into()))
+                });
+            }
+            Command::Merge(_) | Command::Overlay => {
+                let Some(plan) = r.plan.as_ref() else { return };
+                if cmd == Command::Overlay {
+                    if plan.incoming.overlay_removals().is_none() {
+                        return;
+                    }
+                    if r.confirm != Some(cmd) {
+                        r.confirm = Some(cmd);
+                        return;
+                    }
+                }
+                r.confirm = None;
+                let Some(plan) = r.plan.take() else { return };
+                // 本地内容改变后，旧的上传快照不再可用。
+                r.upload = None;
+                self.job(cx, move |db, stop| {
+                    let mut store = db.lock().map_err(|_| "数据库不可用")?;
+                    if stop.load(Ordering::Acquire) {
+                        return Err("已取消".into());
+                    }
+                    let changes = match cmd {
+                        Command::Merge(false) => store.apply_exchange(plan.incoming, false),
+                        _ => store.apply_sync(plan.incoming, cmd == Command::Overlay),
+                    }
+                    .map_err(|_| "本地内容已变化或合并失败，请重新预览")?;
+                    Ok(Completed::Done(format!(
+                        "已更新 {changes} 条记录，可在「本地」撤销上次操作"
+                    )))
                 });
             }
             _ => {}
         }
+    }
+
+    fn connect_peer(&mut self, address: String, cx: &mut Context<Self>) {
+        self.job(cx, move |_, stop| {
+            lan::connect(&address, stop)
+                .map(Completed::Connected)
+                .map_err(|e| e.to_string())
+        });
+    }
+
+    fn listen_lan(&mut self, session: Session, cx: &mut Context<Self>) {
+        self.remote.session = Some(session);
+        self.remote.note.clear();
+        self.remote.listener = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(300))
+                    .await;
+                if !matches!(
+                    this.update(cx, |h, cx| {
+                        if h.remote.poll() {
+                            cx.notify();
+                        }
+                        h.remote.session.is_some()
+                    }),
+                    Ok(true)
+                ) {
+                    break;
+                }
+            }
+        }));
     }
 
     fn job(
@@ -620,10 +575,10 @@ impl Home {
         f: impl FnOnce(Database, &AtomicBool) -> Result<Completed, String> + Send + 'static,
     ) {
         let db = self.db.clone();
-        let participants = self.remote.participants_revision;
         let stop = self.remote.pending.begin();
         let token = stop.clone();
         self.remote.note = "正在处理…".into();
+        self.navigation.sync_scroll.set_offset(Default::default());
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
@@ -638,25 +593,29 @@ impl Home {
                     return;
                 }
                 match res {
-                    Ok(Completed::Plan(p)) => {
-                        r.plan = Some(p);
+                    Ok(Completed::Dav(settings, note)) => {
+                        (r.url, r.authenticated) = settings.clone().unwrap_or_default();
+                        r.saved = settings;
+                        r.note = note.into();
+                    }
+                    Ok(Completed::Listening(session)) => h.listen_lan(session, cx),
+                    Ok(Completed::Connected(dev)) => {
+                        r.peer = Some(dev);
                         r.note.clear();
                     }
-                    Ok(Completed::Done(s)) | Err(s) => r.note = s,
-                    Ok(Completed::Payload(list, data)) => {
-                        // 不请求 UWP 接收方清空列表。
-                        r.note = if r.participants_revision == participants
-                            && r.users >= 2
-                            && r.hub
-                                .as_ref()
-                                .is_some_and(|hub| hub.send(list, false, data).is_ok())
-                        {
-                            "已提交发送请求"
-                        } else {
-                            "房间已变化或数据超出限制，未发送"
+                    Ok(Completed::Preview(p, upload, note)) => {
+                        r.plan = p;
+                        if r.archive.is_none() {
+                            r.upload = upload;
                         }
-                        .into();
+                        r.note = note;
                     }
+                    Ok(Completed::Archive(archive, upload, note)) => {
+                        r.archive = archive;
+                        r.upload = upload;
+                        r.note = note;
+                    }
+                    Ok(Completed::Done(s)) | Err(s) => r.note = s,
                 }
                 cx.notify();
             });
@@ -669,90 +628,52 @@ impl Home {
 mod tests {
     use super::*;
 
-    #[test]
-    fn offline_allows_inspecting_the_layout_but_never_remote_operations() {
-        let r = Remote::default();
-        assert!(r.mode(true) == Mode::File && r.mode(false) == Mode::Room);
-        assert!(Command::Mode(Mode::Room).offline_allowed());
-        assert!(Command::Mode(Mode::File).offline_allowed());
-        for cmd in [
-            Command::Mode(Mode::Dav),
-            Command::Connect(true),
-            Command::Connect(false),
-            Command::Submit,
-            Command::Credential,
-            Command::Send(List::History),
-            Command::Upload,
-            Command::Receive,
-            Command::Inspect(List::Keywords),
-        ] {
-            assert!(!cmd.offline_allowed());
-        }
-    }
-
-    #[test]
-    fn room_expiration_is_creator_only_and_closing_invalidates_the_active_code() {
-        let mut r = Remote::default();
-        r.event(Event::Connected {
-            room_id: "TEST".into(),
-            creator: true,
-        });
-        let start = r.started.unwrap();
-        assert_eq!(r.seconds, Some(600));
-        assert!(!r.tick(start + std::time::Duration::from_millis(999)));
-        assert!(r.tick(start + std::time::Duration::from_secs(1)));
-        assert_eq!(r.seconds, Some(599));
-        assert!(r.tick(start + std::time::Duration::from_secs(601)));
-        assert_eq!(r.seconds, Some(0));
-        r.confirm = Some(Command::Send(List::History));
-        r.qr = Some(Arc::new(QrCode::new(b"TEST").unwrap()));
-        r.event(Event::Closed("已断开"));
-        assert!(r.room.is_none() && r.qr.is_none() && r.confirm.is_none() && r.seconds.is_none());
-        r.event(Event::Connected {
-            room_id: "TEST".into(),
-            creator: false,
-        });
-        assert!(r.seconds.is_none());
-    }
-
-    #[test]
-    fn unchanged_count_does_not_keep_send_confirmation() {
-        let mut r = Remote::default();
-        r.event(Event::Users(2));
-        let initial = r.participants_revision;
-        r.confirm = Some(Command::Send(List::Favorites));
-        r.event(Event::Users(2));
-        assert!(r.confirm.is_none());
-        assert_ne!(initial, r.participants_revision);
-    }
-    #[test]
-    fn service_input_never_takes_secrets_or_insecure_transport() {
-        for u in [
-            "https://@dav.invalid/list.json",
-            "https://dav.invalid\\example",
-            "http://dav.invalid",
-            "https://someone:pw@dav.invalid",
-            "https://dav.invalid/a?key=test",
-            "https://dav.invalid/path#test",
-        ] {
-            assert!(checked_address(u).is_none());
-        }
-        assert_eq!(
-            checked_address("https://sync.invalid/list.json").as_deref(),
-            Some("https://sync.invalid/list.json")
-        );
-    }
-    #[test]
-    fn remote_replacement_flag_never_causes_automatic_import() {
-        let mut r = Remote::default();
-        r.event(Event::Incoming {
-            list: List::Favorites,
-            overlay: true,
+    fn item(kind: Kind, ip: u8) -> Incoming {
+        Incoming {
+            kind,
+            source: Ipv4Addr::new(192, 168, 1, ip),
             data: b"[]".to_vec(),
-        });
-        assert!(r.plan.is_none() && r.inbox.is_some() && !r.pending.busy());
-        assert!(matches!(&r.inbox, Some((List::Favorites, _, true))));
-        r.leave();
-        assert!(r.inbox.is_none());
+            overlay: true,
+        }
+    }
+
+    #[test]
+    fn received_lists_stay_pending_and_only_adjacent_matching_tags_are_grouped() {
+        let mut r = Remote::default();
+        r.inbox.extend([
+            item(Kind::Favorites, 2),
+            item(Kind::Tags, 2),
+            item(Kind::Favorites, 3),
+            item(Kind::Tags, 4),
+        ]);
+        assert!(r.plan.is_none() && !r.pending.busy());
+        assert!(r.take_incoming().unwrap().1.is_some());
+        assert!(r.take_incoming().unwrap().1.is_none());
+        assert_eq!(r.inbox.len(), 1);
+        r.reset(Mode::File);
+        assert!(r.inbox.is_empty() && r.session.is_none());
+    }
+
+    #[test]
+    fn remembered_webdav_location_is_revalidated_before_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("prefs.db")).unwrap();
+        for url in [
+            "http://unsafe.invalid/backup.zip",
+            "https://user:pw@invalid/backup.zip",
+            "https://invalid/a.json?x=1",
+        ] {
+            store
+                .set_setting(DAV_SETTING, &serde_json::to_string(&(url, true)).unwrap())
+                .unwrap();
+            assert!(saved_dav(&store).is_none());
+        }
+        let url = "https://example.invalid/simple_live_app/backup.zip";
+        store
+            .set_setting(DAV_SETTING, &serde_json::to_string(&(url, true)).unwrap())
+            .unwrap();
+        assert_eq!(saved_dav(&store), Some((url.into(), true)));
+        store.set_setting(DAV_SETTING, "").unwrap();
+        assert!(saved_dav(&store).is_none());
     }
 }

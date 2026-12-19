@@ -1,11 +1,15 @@
-//! 同步页复用桌面 Fluent 按钮、输入框和列表预览。
+//! 各传输方式复用同一预览和确认流程。
 use super::*;
 use gpui::{Div, Stateful, canvas, div, fill, point, rgb};
 use qrcode::Color;
 use simple_live_fluent::glyph;
 
+fn row() -> Div {
+    div().flex().flex_wrap().items_center().gap(px(8.))
+}
+
 impl Home {
-    fn sync_button(&self, name: &'static str, op: Command, cx: &Context<Self>) -> Stateful<Div> {
+    fn sync_btn(&self, name: &'static str, op: Command, cx: &Context<Self>) -> Stateful<Div> {
         self.button(name, name, Action::Remote(op), cx)
             .bg(self.palette.surface)
             .border_1()
@@ -14,302 +18,17 @@ impl Home {
             } else {
                 self.palette.line
             })
-    }
-
-    fn sync_landing(&self, compact: bool, cx: &Context<Self>) -> Div {
-        let p = self.palette;
-        let r = &self.remote;
-        let tile = |join, icon, label: &'static str, detail| {
-            // 离线时保留布局，但不登记点击、读屏激活或键盘命令。
-            let card = if self.offline {
-                div()
-                    .id(label)
-                    .role(gpui::Role::Label)
-                    .aria_label(label)
-                    .aria_description("离线不可用")
-                    .flex()
-                    .flex_none()
-                    .rounded(px(4.))
-                    .bg(p.surface)
-                    .border_1()
-                    .border_color(p.line)
-                    .text_color(p.dim)
-            } else {
-                self.sync_button(label, Command::Connect(join), cx)
-            };
-            card.flex_col()
-                .items_start()
-                .justify_start()
-                .p(px(if compact { 12. } else { 24. }))
-                .w(px(180.))
-                .h(px(if compact { 110. } else { 162. }))
-                .gap_0()
-                .child(glyph(icon, if compact { 26. } else { 36. }))
-                .child(
-                    div()
-                        .mt(px(if compact { 8. } else { 24. }))
-                        .text_size(px(18.))
-                        .line_height(px(26.))
-                        .child(label),
-                )
-                .child(
-                    div()
-                        .text_size(px(14.))
-                        .line_height(px(22.))
-                        .text_color(p.dim)
-                        .child(detail),
-                )
-        };
-        let panel = div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .max_w(px(384.))
-            .child(
-                div()
-                    .text_size(px(24.))
-                    .line_height(px(34.))
-                    .child("数据同步"),
-            )
-            .child(
-                div()
-                    .mb(px(12.))
-                    .text_size(px(14.))
-                    .text_color(p.dim)
-                    .child("可以通过此功能与Simple Live等其他平台同步数据"),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(24.))
-                    .child(tile(false, "\u{e836}", "创建房间", "创建一个新的房间"))
-                    .child(tile(true, "\u{ea6c}", "加入房间", "加入一个现有房间")),
-            )
-            .child(
-                div()
-                    .mt(px(12.))
-                    .h(px(32.))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .when(self.offline, |e| e.text_color(p.dim).child("离线模式"))
-                    .when(!self.offline, |e| {
-                        e.child(
-                            self.button(
-                                "sync-address",
-                                "服务地址",
-                                Action::Remote(Command::Edit(Field::Url)),
-                                cx,
-                            )
-                            .child(glyph("\u{e713}", 14.))
-                            .child("服务地址"),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_color(p.dim)
-                                .child(r.url.clone()),
-                        )
-                    }),
-            )
-            .child(self.sync_notice(cx));
-        div()
-            .w_full()
-            .flex()
-            .justify_center()
-            .py(px(if compact { 4. } else { 12. }))
-            .child(panel)
-    }
-
-    fn sync_connecting(&self, cx: &Context<Self>) -> Div {
-        let spin = simple_live_fluent::progress_ring("sync-wait", self.palette.accent, 32.);
-        div()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(px(12.))
-            .child(spin)
-            .child("连接中…")
-            .child(
-                self.sync_button("取消", Command::Disconnect, cx)
-                    .child("取消"),
-            )
-    }
-
-    fn sync_notice(&self, cx: &Context<Self>) -> Div {
-        let mut root = div();
-        if !self.remote.note.is_empty() {
-            root = root.child(
-                div()
-                    .my(px(8.))
-                    .text_color(self.palette.accent)
-                    .child(self.remote.note.clone()),
-            );
-        }
-        if let Some((list, ..)) = self.remote.inbox {
-            let label = match list {
-                List::History => "预览收到的历史",
-                List::Favorites => "预览收到的关注",
-                List::Keywords => "预览收到的屏蔽词",
-            };
-            root = root.child(
-                div()
-                    .flex()
-                    .gap(px(8.))
-                    .my(px(8.))
-                    .child(self.sync_button(label, Command::Receive, cx).child(label))
-                    .child(self.sync_button("忽略", Command::Decline, cx).child("忽略")),
-            );
-        }
-        root
-    }
-
-    fn room_details(&self, room: &str, cx: &Context<Self>) -> Div {
-        let p = self.palette;
-        let r = &self.remote;
-        let row = || div().flex().items_center().flex_wrap().gap(px(8.));
-        let card = || {
-            row()
-                .p(px(12.))
-                .rounded(px(4.))
-                .bg(p.surface)
-                .border_1()
-                .border_color(p.line)
-        };
-        let header = |label| div().mx(px(4.)).my(px(12.)).text_size(px(18.)).child(label);
-        let mut body = div()
-            .w_full()
-            .max_w(px(800.))
-            .pb(px(20.))
-            .child(
-                row()
-                    .mb(px(8.))
-                    .child(div().flex_1().pl(px(8.)).when_some(r.seconds, |el, n| {
-                        el.child(format!("{n} 秒后房间将自动关闭"))
-                    }))
-                    .child(
-                        self.sync_button("断开连接", Command::Disconnect, cx)
-                            .child(glyph("\u{f71d}", 14.))
-                            .child("断开连接"),
-                    ),
-            )
-            .child(
-                card()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(160.))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(4.))
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_size(px(24.))
-                                            .child(room.to_owned()),
-                                    )
-                                    .child(
-                                        self.button(
-                                            "copy-code",
-                                            "复制连接码",
-                                            Action::Remote(Command::Copy),
-                                            cx,
-                                        )
-                                        .px(px(6.))
-                                        .child(glyph("\u{e8c8}", 14.)),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(p.dim)
-                                    .child("在其他设备输入以上连接码即可连接此设备"),
-                            ),
-                    )
-                    .child(
-                        self.sync_button("二维码", Command::Qr, cx)
-                            .child(glyph("\u{ed14}", 16.))
-                            .child(if r.qr.is_some() {
-                                "收起二维码"
-                            } else {
-                                "二维码"
-                            }),
-                    ),
-            )
-            .when_some(r.qr.clone(), |el, code| {
-                el.child(
-                    div()
-                        .mt(px(8.))
-                        .flex()
-                        .justify_center()
-                        .child(room_qr(code)),
-                )
-            })
-            .child(self.sync_notice(cx))
-            .child(header("发送数据至其他设备"));
-        let mut actions = row();
-        for (list, label, icon) in [
-            (List::Favorites, "关注列表", "\u{eb51}"),
-            (List::History, "历史记录", "\u{e121}"),
-            (List::Keywords, "屏蔽关键词", "\u{ea18}"),
-        ] {
-            actions = actions.child(
-                self.sync_button(label, Command::Send(list), cx)
-                    .flex_1()
-                    .min_w(px(124.))
-                    .when(r.users < 2, |e| e.text_color(p.dim))
-                    .child(glyph(icon, 14.))
-                    .child(label),
-            );
-        }
-        body = body.child(actions).child(header("已连接设备"));
-        if let Some(hub) = &r.hub {
-            for peer in hub.participants() {
-                let caption = peer.version.as_ref().map_or_else(
-                    || peer.app.to_owned(),
-                    |version| format!("{} - v{version}", peer.app),
-                );
-                body = body.child(
-                    card()
-                        .mb(px(4.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .child(
-                                    row()
-                                        .child(
-                                            div().text_size(px(20.)).child(peer.short_id.clone()),
-                                        )
-                                        .when(peer.is_creator, |e| e.child("创建者")),
-                                )
-                                .child(div().text_size(px(12.)).text_color(p.dim).child(caption)),
-                        )
-                        .when(peer.is_current, |e| e.child("本机")),
-                );
-            }
-        }
-        body
+            .child(name)
     }
 
     pub(crate) fn sync_tabs(&self, cx: &Context<Self>) -> Div {
         let p = self.palette;
-        let mut tabs = div().flex().flex_wrap().gap(px(8.)).mb(px(12.));
-        let items: &[_] = if self.offline {
-            &[(Mode::File, "本地文件"), (Mode::Room, "同步房间")]
-        } else {
-            &[
-                (Mode::Room, "同步房间"),
-                (Mode::File, "本地文件"),
-                (Mode::Dav, "WebDAV"),
-            ]
-        };
-        for &(mode, label) in items {
+        let mut tabs = row().mb(px(14.));
+        for (mode, label) in [
+            (Mode::File, "本地"),
+            (Mode::Lan, "局域网同步"),
+            (Mode::Dav, "WebDAV"),
+        ] {
             tabs = tabs.child(
                 self.button(label, label, Action::Remote(Command::Mode(mode)), cx)
                     .aria_selected(self.sync_mode() == mode)
@@ -331,195 +50,428 @@ impl Home {
         tabs
     }
 
-    pub(crate) fn remote_view(&self, window: &Window, cx: &Context<Self>) -> Div {
-        let p = self.palette;
-        let r = &self.remote;
-        let btn = |label, op| self.sync_button(label, op, cx).child(label);
-        let group = || div().flex().flex_wrap().items_center().gap(px(8.));
-        let mut root = div()
+    fn sync_card(&self) -> Div {
+        div()
             .w_full()
-            .max_w(px(800.))
             .flex()
             .flex_col()
-            .gap(px(10.))
-            .pb(px(20.));
-        let dav = self.sync_mode() == Mode::Dav;
-        if !dav && r.field.is_none() && r.confirm.is_none() && r.plan.is_none() && !r.pending.busy()
-        {
-            if r.hub.is_none() {
-                return self.sync_landing(window.viewport_size().height < px(400.), cx);
-            }
-            if let Some(room) = &r.room {
-                return self.room_details(room, cx);
-            }
-            return self.sync_connecting(cx);
-        }
-        if !r.note.is_empty() {
-            root = root.child(div().text_color(p.accent).child(r.note.clone()));
+            .gap(px(8.))
+            .p(px(14.))
+            .bg(self.palette.surface)
+            .rounded(px(6.))
+            .border_1()
+            .border_color(self.palette.line)
+    }
+
+    fn sync_hint(&self, text: impl Into<gpui::SharedString>) -> Div {
+        div()
+            .text_size(px(13.))
+            .text_color(self.palette.dim)
+            .child(text.into())
+    }
+
+    pub(crate) fn remote_view(&self, window: &Window, cx: &Context<Self>) -> Div {
+        let r = &self.remote;
+        let btn = |name, op| self.sync_btn(name, op, cx);
+        let mut root = div().w_full().flex().flex_col().gap(px(12.)).pb(px(24.));
+        if self.offline {
+            return root.child(self.sync_hint("当前为离线模式，请使用本地文件或剪贴板传输。"));
         }
         if r.pending.busy() {
             return root
-                .child(group().child(btn("停止等待", Command::Cancel)))
-                .child("已提交的写入可能仍会生效，请重新预览以确认结果。");
+                .child(
+                    row()
+                        .child(simple_live_fluent::progress_ring(
+                            "sync-progress",
+                            self.palette.accent,
+                            20.,
+                        ))
+                        .child("正在处理…")
+                        .child(btn("停止等待", Command::Cancel)),
+                )
+                .child(self.sync_hint("已提交的写入可能仍会生效，请重新预览以确认结果。"));
+        }
+        if !r.note.is_empty() {
+            root = root.child(div().text_color(self.palette.accent).child(r.note.clone()));
         }
         if let Some(field) = r.field {
-            let submit = match (field, r.launch) {
-                (Field::Url, Some(false)) => "创建房间",
-                (Field::Url, Some(true)) => "下一步",
-                (Field::Number, _) => "加入房间",
-                _ => "确定",
+            let dav = field == Field::Url;
+            let prompt = if dav {
+                "填写 HTTPS 根目录或完整的 ZIP、JSON 文件地址。请勿在地址中填写账号和密码。"
+            } else {
+                "填写对方的局域网 IPv4 地址，例如 192.168.1.10。默认使用 23234 端口。"
             };
-            return root
-                .child(if field == Field::Url {
-                    "服务地址"
-                } else {
-                    "同步房间号"
-                })
-                .child(
-                    group()
-                        .child(self.search_field(window, cx))
-                        .child(btn(submit, Command::Submit))
-                        .child(btn("取消", Command::Cancel)),
-                );
+            let controls = row()
+                .child(self.search_field(window, cx).flex_1().min_w(px(210.)))
+                .child(btn(if dav { "确定" } else { "连接" }, Command::Submit))
+                .child(btn("取消", Command::Cancel));
+            return root.child(
+                self.sync_card()
+                    .child(if dav {
+                        "WebDAV 地址"
+                    } else {
+                        "连接其他设备"
+                    })
+                    .child(self.sync_hint(prompt))
+                    .child(controls),
+            );
         }
-        if dav && !r.url.is_empty() {
+        if r.mode == Mode::Dav && !r.url.is_empty() {
             root = root.child(
                 div()
-                    .text_size(px(13.))
-                    .text_color(p.dim)
+                    .min_w_0()
+                    .truncate()
+                    .text_color(self.palette.dim)
                     .child(r.url.clone()),
             );
         }
-        if let Some(op) = r.confirm {
-            let msg = match op {
-                Command::Upload => {
-                    let Some(plan) = &r.plan else { return root };
-                    let Some(file) = &plan.file else { return root };
-                    let label = match plan.list {
-                        List::Favorites => "关注",
-                        List::History => "观看历史",
-                        List::Keywords => "屏蔽词",
-                    };
-                    if file.remote.bytes().is_none() {
-                        format!(
-                            "确认在上方地址新建{label}文件，写入预览时的 {} 条记录？",
-                            file.local_count
-                        )
-                    } else {
-                        let (Some(count), Some(removed)) = (file.remote_count, file.removals)
-                        else {
-                            return root;
-                        };
-                        format!(
-                            "用预览时的 {} 条本地{label}替换远端 {count} 条记录？将移除 {removed} 条远端记录（含重复项）。",
-                            file.local_count
-                        )
-                    }
-                }
+        if let Some(cmd) = r.confirm {
+            let bar = row();
+            let (text, bar) = match cmd {
                 Command::Send(list) => {
-                    let kind = match list {
-                        List::Keywords => "屏蔽词表",
-                        List::History => "观看历史",
-                        List::Favorites => "关注列表",
+                    let Some(peer) = &r.peer else { return root };
+                    let name = if list == List::Favorites && peer.platform == "tv" {
+                        "关注列表（电视端不含标签）"
+                    } else {
+                        label(kind(list))
                     };
-                    format!(
-                        "确认向当前房间的其他 {} 台设备发送完整{kind}？",
-                        r.users.saturating_sub(1)
+                    (
+                        format!(
+                            "向 {}（{}）发送{name}？合并会保留对方的其他记录。覆盖可能清空对方原列表，部分客户端收到后会立即执行。",
+                            peer.name, peer.address
+                        ),
+                        bar.child(btn("发送并合并", Command::Deliver(list, false)))
+                            .child(btn("发送并覆盖", Command::Deliver(list, true))),
+                    )
+                }
+                Command::Upload => {
+                    let Some(upload) = &r.upload else { return root };
+                    (upload.summary.clone(), bar.child(btn("确认上传", cmd)))
+                }
+                Command::Overlay => {
+                    let Some(plan) = &r.plan else { return root };
+                    (
+                        format!(
+                            "用收到的{}替换本机列表？将移除 {} 条本地记录。",
+                            label(plan.kind),
+                            plan.incoming.overlay_removals().unwrap_or(0)
+                        ),
+                        bar.child(btn("确认覆盖", cmd)),
                     )
                 }
                 _ => return root,
             };
-            return root.child(msg).child(
-                group()
-                    .child(btn("确认执行", op))
-                    .child(btn("取消", Command::Cancel)),
+            return root.child(
+                self.sync_card()
+                    .child(text)
+                    .child(bar.child(btn("取消", Command::Cancel))),
             );
         }
         if let Some(plan) = &r.plan {
-            root = root.child(match plan.list {
-                List::History => "预览观看历史",
-                List::Favorites => "预览关注列表",
-                List::Keywords => "预览屏蔽词表",
-            });
-            let mut bar = group();
+            let incoming = &plan.incoming;
+            let mut box_view =
+                self.sync_card()
+                    .child(format!("{} · {}", plan.source, label(plan.kind)));
             if plan.requested_replace {
-                root = root.child("对方请求覆盖。请在本机选择合并方式。");
+                box_view = box_view
+                    .child(self.sync_hint("发送方请求覆盖。你可以保留本机数据，改为合并。"));
             }
-            if let Some(items) = &plan.incoming {
-                root = root.child(exchange::preview_details(items));
-                let words = items.keyword_lists().is_some();
-                if plan.can_merge(false) {
-                    bar = bar.child(btn("仅新增到本地", Command::Merge(false)));
-                }
-                if plan.can_merge(true) {
-                    bar = bar.child(btn(
-                        if words {
-                            "替换本地词表"
-                        } else {
-                            "新增并替换本地冲突项"
-                        },
-                        Command::Merge(true),
-                    ));
-                }
-            } else {
-                root = root.child("未找到远端文件");
+            let mut actions = row();
+            if incoming.added > 0 && incoming.can_merge() && plan.kind != Kind::Tags {
+                actions = actions.child(btn("仅新增", Command::Merge(false)));
             }
-            if let Some(file) = &plan.file {
-                if file.remote_count.is_none() || file.removals.is_none() {
-                    root = root.child("远端含未知或不匹配的记录，不能覆盖。");
-                } else if file.local_count == 0 {
-                    root = root.child("本地列表为空，不上传空列表");
-                } else if file.upload_allowed() {
-                    bar = bar.child(btn("上传本地列表", Command::Upload));
-                } else {
-                    root = root.child("远端未提供强 ETag，仅支持读取");
-                }
+            if incoming.can_merge()
+                && (incoming.conflicts > 0
+                    || plan.kind == Kind::Tags
+                    || incoming.tag_count().is_some())
+                && plan.kind != Kind::Keywords
+            {
+                actions = actions.child(btn(
+                    if plan.kind == Kind::History {
+                        "合并并保留较新历史"
+                    } else {
+                        "合并并更新冲突项"
+                    },
+                    Command::Merge(true),
+                ));
             }
-            return root.child(bar.child(btn("取消", Command::Cancel)));
-        }
-        if r.hub.is_none() {
-            root = root.child(group().child(btn("填写服务地址", Command::Edit(Field::Url))));
-        }
-        if r.url.is_empty() {
-            return root;
-        }
-        if dav {
-            if let Ok(target) = webdav::credential_target(&r.url) {
-                #[cfg(windows)]
-                let (mode, details) = ("Windows 凭据", format!("Windows 凭据目标  {target}"));
-                #[cfg(target_os = "macos")]
-                let (mode, details) = (
-                    "钥匙串",
-                    format!(
-                        "请在“钥匙串访问”中新建密码项目，名称为 {target}，账户填写 WebDAV 用户名。预览和上传时系统可能请求授权。"
-                    ),
-                );
-                root = root
-                    .child(group().child(btn(
-                        if r.authenticated {
-                            mode
-                        } else {
-                            "匿名访问"
-                        },
-                        Command::Credential,
-                    )))
-                    .when(r.authenticated, |el| {
-                        el.child(div().text_size(px(12.)).text_color(p.dim).child(details))
-                    });
+            if incoming.overlay_removals().is_some() {
+                actions = actions.child(btn("覆盖本机列表", Command::Overlay));
+            }
+            if r.archive.is_none() && r.upload.is_some() {
+                actions = actions.child(btn("上传本地列表", Command::Upload));
             }
             return root.child(
-                group()
+                box_view
+                    .child(exchange::preview_details(incoming))
+                    .child(actions.child(btn("取消", Command::Cancel))),
+            );
+        }
+        if r.archive.is_some() || r.upload.is_some() {
+            let mut card = self.sync_card();
+            if let Some(archive) = &r.archive {
+                card = card
+                    .child("从 WebDAV 备份中恢复")
+                    .child(self.sync_hint("选择一类数据预览并恢复。不会导入账号和 Flutter 设置。"));
+                for ((list, title), count) in exchange::RESTORE.into_iter().zip(archive.counts) {
+                    if archive.backup.list(list).is_some() {
+                        card = card.child(row().child(btn(title, Command::Restore(list))).child(
+                            self.sync_hint(
+                                count.map_or("含未识别记录".into(), |n| format!("{n} 条")),
+                            ),
+                        ));
+                    }
+                }
+            } else {
+                card = card.child("远端文件不存在，可以新建。");
+            }
+            let mut actions = row();
+            if r.upload.is_some() {
+                actions = actions.child(btn(
+                    if r.is_zip() {
+                        "上传本机备份"
+                    } else {
+                        "上传本地列表"
+                    },
+                    Command::Upload,
+                ));
+            }
+            return root.child(card.child(actions.child(btn("返回", Command::Cancel))));
+        }
+        if r.mode == Mode::Dav {
+            return root.child(self.dav_view(cx));
+        }
+        self.lan_view(root, cx)
+    }
+
+    fn lan_view(&self, mut root: Div, cx: &Context<Self>) -> Div {
+        let r = &self.remote;
+        let btn = |name, op| self.sync_btn(name, op, cx);
+        if let Some(item) = r.inbox.front() {
+            root = root.child(
+                self.sync_card()
+                    .child(format!(
+                        "收到来自 {} 的{} · {} 份待处理",
+                        item.source,
+                        label(item.kind),
+                        r.inbox.len()
+                    ))
+                    .child(
+                        row()
+                            .child(btn("预览收到的数据", Command::Receive))
+                            .child(btn("忽略", Command::Decline)),
+                    ),
+            );
+        }
+        if let Some(peer) = &r.peer {
+            let mut send = row();
+            for (list, name) in [
+                (
+                    List::Favorites,
+                    if peer.platform == "tv" {
+                        "关注列表"
+                    } else {
+                        "关注与标签"
+                    },
+                ),
+                (List::History, "观看历史"),
+                (List::Keywords, "屏蔽词"),
+            ] {
+                send = send.child(btn(name, Command::Send(list)));
+            }
+            root = root.child(
+                self.sync_card()
+                    .child(
+                        row()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .truncate()
+                                    .child(format!("发送到 {}", peer.name)),
+                            )
+                            .child(btn("断开连接", Command::Disconnect)),
+                    )
+                    .child(self.sync_hint(format!(
+                        "{} · {} · v{}",
+                        peer.address, peer.platform, peer.version
+                    )))
+                    .child(send),
+            );
+        }
+        let title = |icon, name: &'static str| row().child(glyph(icon, 16.)).child(name);
+        let mut card = self
+            .sync_card()
+            .child(title("\u{ea6c}", "本机接收与设备发现"));
+        if let Some(session) = &r.session {
+            let addresses = r.addresses();
+            if session.receiving() {
+                if addresses.is_empty() {
+                    card = card.child(self.sync_hint(
+                        "接收已开启，未检测到可用的局域网 IPv4 地址。请检查网络并重新开启。",
+                    ));
+                } else {
+                    let hint = "在另一台设备的 Simple Live 中打开「局域网同步」，扫码或输入本机地址即可发送。";
+                    card = card
+                        .child(format!(
+                            "本机地址　{}　端口 {}",
+                            addresses.join("、"),
+                            lan::HTTP_PORT
+                        ))
+                        .child(self.sync_hint(hint));
+                }
+            } else {
+                card = card.child(self.sync_hint(
+                    "接收端口 23234 不可用。请关闭占用端口的客户端后重试，仍可主动发送。",
+                ));
+            }
+            let mut controls = row();
+            if !addresses.is_empty() {
+                controls = controls
+                    .child(btn(
+                        if r.qr.is_some() {
+                            "收起二维码"
+                        } else {
+                            "显示二维码"
+                        },
+                        Command::Qr,
+                    ))
+                    .child(btn(
+                        if addresses.len() > 1 {
+                            "复制首个地址"
+                        } else {
+                            "复制地址"
+                        },
+                        Command::Copy,
+                    ));
+            }
+            card = card
+                .child(controls.child(btn("停止接收与发现", Command::Stop)))
+                .when_some(r.qr.clone(), |el, code| {
+                    el.child(row().justify_center().child(address_qr(code)))
+                });
+        } else {
+            let hint =
+                "与同一网络下的 Simple Live 互传数据。开启后可被附近设备发现，离开此页即停止接收。";
+            card = card
+                .child(self.sync_hint(hint))
+                .child(row().child(btn("开启接收与发现", Command::Start)));
+        }
+        root = root.child(card);
+        if r.peer.is_none() {
+            let mut devices = self.sync_card().child(
+                row()
+                    .child(div().flex_1().child(title("\u{e836}", "发送到其他设备")))
+                    .when(r.session.as_ref().is_some_and(Session::discovering), |el| {
+                        el.child(btn("刷新设备", Command::Refresh))
+                    })
+                    .child(btn("输入 IP 连接", Command::Edit(Field::Address))),
+            );
+            if r.devices.is_empty() {
+                devices = devices.child(self.sync_hint(match r.session.as_ref() {
+                    Some(s) if !s.discovering() => "发现端口 23235 不可用，可手动输入对方 IP。",
+                    Some(_) => "暂未发现设备。请确认对方已开启接收，或手动输入 IP。",
+                    None => "已知对方的 IP 时，可直接连接并选择要发送的列表。",
+                }));
+            }
+            for device in &r.devices {
+                devices = devices.child(
+                    row()
+                        .id(("device", u32::from(device.address) as usize))
+                        .child(div().flex_1().min_w_0().truncate().child(format!(
+                            "{} · {} · {}",
+                            device.name, device.platform, device.address
+                        )))
+                        .child(btn("连接", Command::Connect(device.address))),
+                );
+            }
+            root = root.child(devices);
+        }
+        root.child(self.sync_hint(
+            "局域网传输使用明文 HTTP，请仅在可信网络中使用。收到的数据需在本机确认才会写入。",
+        ))
+    }
+
+    fn dav_view(&self, cx: &Context<Self>) -> Div {
+        let r = &self.remote;
+        let btn = |name, op| self.sync_btn(name, op, cx);
+        let hint = "填写 HTTPS 根目录即可使用 Flutter 版的 simple_live_app/backup.zip。也可以填写单个 JSON 文件地址。";
+        let saved = r
+            .saved
+            .as_ref()
+            .is_some_and(|(url, auth)| url == &r.url && *auth == r.authenticated);
+        let actions = row()
+            .child(btn(
+                if r.url.is_empty() {
+                    "填写 WebDAV 地址"
+                } else {
+                    "修改地址"
+                },
+                Command::Edit(Field::Url),
+            ))
+            .when(!r.url.is_empty() && !saved, |el| {
+                el.child(btn("记住地址与访问方式", Command::SaveDav))
+            })
+            .when(r.saved.is_some(), |el| {
+                el.child(btn("忘记已存地址", Command::ForgetDav))
+            });
+        let mut card = self
+            .sync_card()
+            .child("WebDAV 备份与恢复")
+            .child(self.sync_hint(hint))
+            .child(actions);
+        let Ok(target) = webdav::credential_target(&r.url) else {
+            return card;
+        };
+        #[cfg(windows)]
+        let (mode, details) = (
+            "Windows 凭据",
+            format!(
+                "请在 Windows 凭据管理器中添加普通凭据，地址为 {target}，并填写 WebDAV 用户名与密码。"
+            ),
+        );
+        #[cfg(target_os = "macos")]
+        let (mode, details) = (
+            "钥匙串",
+            format!("请在「钥匙串访问」中新建密码项目，名称为 {target}，账户填写 WebDAV 用户名。"),
+        );
+        card = card
+            .child(
+                row()
+                    .child(if r.authenticated {
+                        format!("当前使用{mode}")
+                    } else {
+                        "当前为匿名访问".into()
+                    })
+                    .child(btn(
+                        if r.authenticated {
+                            "切换到匿名访问"
+                        } else {
+                            "使用系统凭据"
+                        },
+                        Command::Credential,
+                    )),
+            )
+            .when(r.authenticated, |el| {
+                el.child(self.sync_hint(details))
+                    .child(row().child(btn("复制凭据名称", Command::CopyTarget)))
+            });
+        if r.is_zip() {
+            let details = "上传前将显示现有备份和本地数量。备份包含关注、标签、历史与屏蔽词，不含账号和密码。";
+            card.child(self.sync_hint(details))
+                .child(row().child(btn("预览云端备份", Command::Backup)))
+        } else {
+            card.child(
+                row()
                     .child(btn("预览关注", Command::Inspect(List::Favorites)))
                     .child(btn("预览历史", Command::Inspect(List::History)))
                     .child(btn("预览屏蔽词", Command::Inspect(List::Keywords))),
-            );
+            )
         }
-        root
     }
 }
 
 // 直接绘制连续黑色模块，不写图片文件或占用全局图片缓存。四格静区保持纯白。
-fn room_qr(code: Arc<QrCode>) -> Div {
+fn address_qr(code: Arc<QrCode>) -> Div {
     div().size(px(192.)).bg(rgb(0xffffff)).child(
         canvas(
             |_, _, _| (),

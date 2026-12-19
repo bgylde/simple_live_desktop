@@ -538,7 +538,7 @@ mod tests {
     fn sync_focus_tracks_the_command_and_forgets_removed_buttons() {
         let mut n = Navigation::default();
         let file = Action::Remote(remote::Command::Mode(remote::Mode::File));
-        let room = Action::Remote(remote::Command::Mode(remote::Mode::Room));
+        let room = Action::Remote(remote::Command::Mode(remote::Mode::Lan));
         let cancel = Action::Transfer(exchange::Operation::Cancel);
         let upload = Action::Remote(remote::Command::Upload);
         n.begin_commands();

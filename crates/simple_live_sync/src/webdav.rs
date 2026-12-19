@@ -479,12 +479,6 @@ pub fn preview(url: &str, use_credential: bool, cancel: &AtomicBool) -> Result<P
     download(url, auth, cancel)
 }
 
-#[cfg(all(test, windows))]
-pub(crate) fn loopback_favorites(port: u16, cancel: &AtomicBool) -> Result<Preview, Error> {
-    let url = Url::parse(&format!("http://127.0.0.1:{port}/favorite.json")).unwrap();
-    download(url, None, cancel)
-}
-
 impl Preview {
     /// None 表示远端文件不存在。
     pub fn bytes(&self) -> Option<&[u8]> {
