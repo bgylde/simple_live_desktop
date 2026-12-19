@@ -1,4 +1,4 @@
-"""按原生编译目标离线收集 Rust 依赖许可，并在 Windows 核对 FFmpeg DLL。"""
+"""按原生编译目标离线收集 Rust 依赖许可，并在 Windows 和 Linux 核对 FFmpeg 动态库。"""
 import argparse
 import ctypes
 import hashlib
@@ -148,9 +148,14 @@ def rust_notices(out, host):
 
 
 def runtime(path):
-    # 查找范围限于 DLL 所在目录和 Windows 系统库，不采用开发机 PATH。
-    dll = ctypes.CDLL(str(path), winmode=0x100 | 0x800)
-    name = path.stem.split("-")[0]
+    if path.suffix.lower() == ".dll":
+        # 查找范围限于 DLL 所在目录和 Windows 系统库，不采用开发机 PATH。
+        dll = ctypes.CDLL(str(path), winmode=0x100 | 0x800)
+        name = path.stem.split("-")[0]
+    else:
+        # 便携包与 deb 的库均使用 $ORIGIN 路径加载同目录依赖。
+        dll = ctypes.CDLL(str(path))
+        name = path.name.split(".")[0].removeprefix("lib")
     version = getattr(dll, f"{name}_version")()
     record = dict(version=f"{version >> 16}.{version >> 8 & 255}.{version & 255}")
     for key in ("configuration", "license"):
@@ -167,19 +172,29 @@ def runtime(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("stage", type=Path)
-    parser.add_argument("--macos", action="store_true")
+    platform = parser.add_mutually_exclusive_group()
+    platform.add_argument("--macos", action="store_true")
+    platform.add_argument("--linux", action="store_true")
     args = parser.parse_args()
     stage = args.stage.resolve(strict=True)
     host = next(line.split(": ", 1)[1] for line in run("rustc", "-vV").splitlines()
                 if line.startswith("host: "))
-    if not (host.endswith("-apple-darwin") if args.macos else host == "x86_64-pc-windows-msvc"):
+    expected = "x86_64-unknown-linux-gnu" if args.linux else "x86_64-pc-windows-msvc"
+    if not (host.endswith("-apple-darwin") if args.macos else host == expected):
         raise ValueError(f"仅支持在打包目标系统上收集许可，当前目标为 {host}")
     notices = stage / "licenses"
     if not args.macos:
-        records = {p.name: runtime(p) for p in sorted(stage.glob("*-*.dll"))}
-        if len(records) != 4 or len({r["configuration"] for r in records.values()}) != 1:
+        glob = "lib/*.so.*" if args.linux else "*-*.dll"
+        records = {p.name: runtime(p) for p in sorted(stage.glob(glob))}
+        configurations = {r["configuration"] for r in records.values()}
+        if len(records) != (5 if args.linux else 4) or len(configurations) != 1:
             raise ValueError("FFmpeg 库数量或编译选项不一致")
-        write(notices / "ffmpeg/dll-runtime.json", records)
+        if args.linux:
+            config = configurations.pop()
+            required = {"--enable-nvdec", "--enable-vaapi", "--enable-swscale"}
+            if "--prefix=" in config or not required.issubset(config.split()):
+                raise ValueError("请使用 tools/build-ffmpeg-linux.sh 重建 FFmpeg 开发包")
+        write(notices / "ffmpeg" / ("so-runtime.json" if args.linux else "dll-runtime.json"), records)
     # 第三方声明通过相对路径引用本地 GPUI 补丁的来源、修改说明和原许可。
     for name in ("LICENSE", "THIRD_PARTY_NOTICES.md", "vendor/gpui_renderer_d3d11/NOTICE.txt",
                  "vendor/gpui_renderer_d3d11/LICENSE-APACHE"):

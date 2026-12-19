@@ -6,7 +6,7 @@ use gpui::{
 
 use gpui::{linear_color_stop, linear_gradient};
 use navigation::{PAGES, TopBar};
-use simple_live_fluent::{Tip, indicator};
+use simple_live_fluent::{Tip, caption::resize_handles, indicator};
 
 // 与原版 MainPage 的 NavigationViewItem 顺序、名称、Segoe Fluent 字形一致。
 const LINKS: [(&str, &str); PAGES.len()] = [
@@ -17,6 +17,12 @@ const LINKS: [(&str, &str); PAGES.len()] = [
     ("同步", "\u{ea6c}"),
     ("设置", "\u{e115}"),
 ];
+
+const FIND_SHORTCUT: &str = if cfg!(target_os = "macos") {
+    "Meta+F"
+} else {
+    "Control+F"
+};
 
 fn glyph(code: &'static str) -> Div {
     simple_live_fluent::glyph(code, 16.)
@@ -137,7 +143,7 @@ impl Home {
                         rgba(0x0000000a)
                     })
                     .when(cfg!(windows), |el| el.child(indicator(p.accent)))
-                    .when(cfg!(target_os = "macos"), |el| {
+                    .when(cfg!(not(windows)), |el| {
                         el.text_color(p.accent).rounded(px(9.))
                     })
                 })
@@ -228,11 +234,7 @@ impl Home {
             div().flex_none().child(
                 self.button("toggle-search", name, action, cx)
                     .aria_expanded(self.expanded)
-                    .aria_keyshortcuts(if cfg!(target_os = "macos") {
-                        "Meta+F"
-                    } else {
-                        "Control+F"
-                    })
+                    .aria_keyshortcuts(FIND_SHORTCUT)
                     .w(px(TopBar::BUTTON))
                     .px_0()
                     .tooltip(move |_, cx| cx.new(|_| Tip(name)).into())
@@ -251,8 +253,8 @@ impl Home {
             })
     }
 
-    #[cfg(target_os = "macos")]
-    fn mac_sites(&self, width: f32, cx: &Context<Self>) -> Div {
+    #[cfg(not(windows))]
+    fn site_tabs(&self, width: f32, cx: &Context<Self>) -> Div {
         let p = self.palette;
         let labels = width >= 350.;
         let mut control = div()
@@ -301,9 +303,9 @@ impl Home {
     }
 
     fn header(&self, width: f32, cx: &Context<Self>) -> Div {
-        #[cfg(target_os = "macos")]
+        #[cfg(not(windows))]
         {
-            self.mac_sites(width, cx)
+            self.site_tabs(width, cx)
         }
         #[cfg(windows)]
         {
@@ -572,18 +574,23 @@ impl Home {
         )
     }
 
-    #[cfg(target_os = "macos")]
-    fn mac_toolbar(&self, w: &Window, cx: &Context<Self>) -> Div {
+    #[cfg(not(windows))]
+    fn toolbar(&self, w: &Window, cx: &Context<Self>) -> Div {
         use simple_live_fluent::{Icon, caption::toolbar};
+        let (back, clear, refresh) = if cfg!(target_os = "macos") {
+            ("Meta+[", "Meta+Shift+Delete", "Meta+R")
+        } else {
+            ("Alt+ArrowLeft", "Control+Shift+Delete", "Control+R")
+        };
         let p = self.palette;
         let room = self.opening.is_some() || self.offair.is_some();
         let sidebar = !room && !self.page.detail() && !self.prefs.top_nav;
         let heading = if let Some(page) = &self.opening {
-            page.caption.mac_heading()
+            page.caption.heading()
         } else if self.offair.is_some() {
             "直播间".into()
         } else if self.page.detail() {
-            self.caption.mac_heading()
+            self.caption.heading()
         } else {
             PAGES
                 .iter()
@@ -609,7 +616,7 @@ impl Home {
         }
         if self.can_go_back() && !(self.page == Page::Home && self.expanded && sidebar) {
             leading = leading.child(
-                tool("title-back", "返回", Icon::Back, Action::Back).aria_keyshortcuts("Meta+["),
+                tool("title-back", "返回", Icon::Back, Action::Back).aria_keyshortcuts(back),
             );
         }
         let mut trailing = div().flex().items_center().flex_none().gap(px(6.));
@@ -621,7 +628,7 @@ impl Home {
             {
                 trailing = trailing.child(
                     tool("clear-history", "清空历史", Icon::Trash, Action::Clear)
-                        .aria_keyshortcuts("Meta+Shift+Delete"),
+                        .aria_keyshortcuts(clear),
                 );
             }
             if !matches!(self.page, Page::Settings | Page::Sync)
@@ -629,12 +636,17 @@ impl Home {
                 && !(self.page == Page::Favorites && self.favorites.checking())
             {
                 trailing = trailing.child(
-                    tool("reload", "刷新", Icon::Retry, Action::Refresh)
-                        .aria_keyshortcuts("Meta+R"),
+                    tool("reload", "刷新", Icon::Retry, Action::Refresh).aria_keyshortcuts(refresh),
                 );
             }
             if self.toolbar_search() {
-                let width = if w.viewport_size().width < px(605.) {
+                let width = if cfg!(target_os = "linux")
+                    && matches!(w.window_decorations(), gpui::Decorations::Client { .. })
+                    && w.viewport_size().width < px(520.)
+                {
+                    // 窄窗同时显示清空历史、刷新和三枚窗口按钮，给页面标题保留空间。
+                    144.
+                } else if w.viewport_size().width < px(605.) {
                     170.
                 } else {
                     236.
@@ -647,18 +659,18 @@ impl Home {
                         .child(
                             self.find_box(w, cx)
                                 .rounded(px(10.))
-                                .aria_keyshortcuts("Meta+F"),
+                                .aria_keyshortcuts(FIND_SHORTCUT),
                         ),
                 );
             } else if sidebar && !self.expanded {
                 trailing = trailing.child(
                     tool(
-                        "mac-search",
+                        "toolbar-search",
                         "搜索直播或打开房间",
                         Icon::Search,
                         Action::Search,
                     )
-                    .aria_keyshortcuts("Meta+F"),
+                    .aria_keyshortcuts(FIND_SHORTCUT),
                 );
             }
         }
@@ -739,12 +751,18 @@ impl Render for Home {
         });
         let frame = div()
             .size_full()
+            .relative()
             .flex()
             .flex_col()
             .bg(material.background(p.background))
             .capture_any_mouse_down(cx.listener(Self::mouse_back));
-        #[cfg(target_os = "macos")]
-        let frame = frame.child(self.mac_toolbar(window, cx));
+        #[cfg(not(windows))]
+        let frame = frame.child(self.toolbar(window, cx));
+        #[cfg(target_os = "linux")]
+        let frame = frame.on_action(|_: &player_ui::CloseWindow, w, cx| {
+            cx.stop_propagation();
+            w.remove_window();
+        });
         #[cfg(windows)]
         let frame = frame.child(
             self.opening
@@ -779,12 +797,10 @@ impl Render for Home {
                     .min_h_0()
                     .child(self.offair_view(window, cx))
             };
-            return frame.overflow_hidden().child(self.transition.draw(
-                room,
-                window,
-                reduced,
-                trace_motion,
-            ));
+            return frame
+                .overflow_hidden()
+                .child(self.transition.draw(room, window, reduced, trace_motion))
+                .children(resize_handles(window));
         }
         self.show_update_if_ready(window, cx);
         let pane = self.sync_pane(window, cx);
@@ -995,7 +1011,7 @@ impl Render for Home {
         } else if self.catalog.online_trace {
             self.trace_online_catalog(window);
         }
-        frame.child(
+        let frame = frame.child(
             div()
                 .track_focus(&self.focus)
                 .w_full()
@@ -1046,6 +1062,7 @@ impl Render for Home {
                             .occlude(),
                     )
                 }),
-        )
+        );
+        frame.children(resize_handles(window))
     }
 }

@@ -16,6 +16,20 @@
       }
     },
     {
+      "name": "accesskit_atspi_common",
+      "version": "0.19.1",
+      "license": "MIT OR Apache-2.0",
+      "repository": "https://github.com/AccessKit/accesskit",
+      "commit": "c88605b96d04431f9c3c792464a0f2f253480e94",
+      "manifest_sha256": "d93c0d0a358d30cc288e3f9197c418a366425c645598dce50c6e07498a98f464",
+      "texts": {
+        "upstream/accesskit/LICENSE-APACHE.txt": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+        "upstream/accesskit/LICENSE-MIT.txt": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+        "upstream/accesskit/AUTHORS.txt": "3bab8c36f6a85657504aaefb37c7ff34e29b8c917290f3d28a1f0920c992e502",
+        "upstream/accesskit/LICENSE.chromium.txt": "845022e0c1db1abb41a6ba4cd3c4b674ec290f3359d9d3c78ae558d4c0ed9308"
+      }
+    },
+    {
       "name": "accesskit_consumer",
       "version": "0.38.0",
       "license": "MIT OR Apache-2.0",
@@ -36,6 +50,20 @@
       "repository": "https://github.com/AccessKit/accesskit",
       "commit": "c88605b96d04431f9c3c792464a0f2f253480e94",
       "manifest_sha256": "70cde3ab1dd8d81531739be5a30efa30d0e80d2dbd4bc766e00d7f142b1314bd",
+      "texts": {
+        "upstream/accesskit/LICENSE-APACHE.txt": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+        "upstream/accesskit/LICENSE-MIT.txt": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+        "upstream/accesskit/AUTHORS.txt": "3bab8c36f6a85657504aaefb37c7ff34e29b8c917290f3d28a1f0920c992e502",
+        "upstream/accesskit/LICENSE.chromium.txt": "845022e0c1db1abb41a6ba4cd3c4b674ec290f3359d9d3c78ae558d4c0ed9308"
+      }
+    },
+    {
+      "name": "accesskit_unix",
+      "version": "0.22.1",
+      "license": "MIT OR Apache-2.0",
+      "repository": "https://github.com/AccessKit/accesskit",
+      "commit": "c88605b96d04431f9c3c792464a0f2f253480e94",
+      "manifest_sha256": "33894a911fc1e09276f2dd0caa1e294ac6f4ed302128c6231cee039b615fc628",
       "texts": {
         "upstream/accesskit/LICENSE-APACHE.txt": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
         "upstream/accesskit/LICENSE-MIT.txt": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
@@ -108,6 +136,17 @@
       "review": "对应提交的 Cargo.toml 声明 WTFPL，未找到独立许可原文。已附该声明和 SPDX 参考文本，绑定和随附头文件范围待复核。",
       "texts": {
         "spdx/WTFPL.txt": "13d8825a59e5e546d41e8711405d0f335a9934362a47c04a3b4280fa7932dc4a"
+      }
+    },
+    {
+      "name": "harfrust",
+      "version": "0.5.2",
+      "license": "MIT",
+      "repository": "https://github.com/harfbuzz/harfrust",
+      "commit": "efdae3142ab76a2f1524d72cff9e3dfdc5afd7ca",
+      "manifest_sha256": "bde128bf5c43ce76c58f1a5602f5684b0e68a5fd80d2db769c8a6f57887a3974",
+      "texts": {
+        "upstream/harfrust/LICENSE.txt": "3a7c3f0b887abb7c638faf022d29257418458614c6724b120ceeffb279f9c7d2"
       }
     },
     {
@@ -400,6 +439,17 @@
       }
     },
     {
+      "name": "spirv",
+      "version": "0.4.0+sdk-1.4.341.0",
+      "license": "Apache-2.0",
+      "repository": "https://github.com/gfx-rs/rspirv",
+      "commit": "8afc3d0ac8e158128cd1410bb2e4b4c26ab11bb4",
+      "manifest_sha256": "4d19e7aaeba0b0dd52eaa00bb592dfc6015813385fc47badcee396c353cc1d61",
+      "texts": {
+        "upstream/rspirv/LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+      }
+    },
+    {
       "name": "svg_fmt",
       "version": "0.4.5",
       "license": "MIT/Apache-2.0",
@@ -420,6 +470,28 @@
       "manifest_sha256": "757df0a1f458fb05d51a798de5528adc133ce5d93ff08e97ebf5bed50df6c95d",
       "texts": {
         "upstream/taffy/LICENSE.txt": "f97daf1a0124413dccf399a4e6626b4b74acd05282f80b6d64ac82225650b77a"
+      }
+    },
+    {
+      "name": "zed-xim-ctext",
+      "version": "0.3.0",
+      "license": "MIT",
+      "repository": "https://github.com/Riey/xim-rs",
+      "commit": "79288e8e39c58620da46eb2be632b304e81b05bb",
+      "manifest_sha256": "80db673cf8c351013f68c54d35a0f425c12df681631f93faf80ce5fa2a7e2418",
+      "texts": {
+        "upstream/xim-rs/LICENSE.txt": "efa1224931b98468f5005f77285457f8d2eab0a77a15941aa10abbab1ae9a74e"
+      }
+    },
+    {
+      "name": "zed-xim-parser",
+      "version": "0.3.0",
+      "license": "MIT",
+      "repository": "https://github.com/Riey/xim-rs",
+      "commit": "79288e8e39c58620da46eb2be632b304e81b05bb",
+      "manifest_sha256": "09b6102f7b73cf34aafc7f6ec5b59cca76c184e56502a4855f81110241a99fc9",
+      "texts": {
+        "upstream/xim-rs/LICENSE.txt": "efa1224931b98468f5005f77285457f8d2eab0a77a15941aa10abbab1ae9a74e"
       }
     }
   ]

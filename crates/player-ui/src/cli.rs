@@ -2,18 +2,18 @@ use player_core::DecoderMode;
 use player_net::LiveStream;
 use std::path::PathBuf;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub const HELP: &str = "\
-Simple Live player-demo · macOS
+Simple Live player-demo · macOS / Linux
   --self-test
   --input FILE --probe
-  --input FILE --decode-only [--pts NEW_FILE]
+  --input FILE [--decoder auto|hardware|software] --decode-only [--pts NEW_FILE]
   --input FILE 或 --input HTTP(S)地址 或 --source-file JSON
   窗口选项  --decoder auto|hardware|software  --muted  --no-audio  --volume 0..100
             --theme system|light|dark|contrast  --seconds N  --metrics NEW_FILE  --no-activate
   Space 暂停或恢复   ↑ ↓ 音量   M 静音   F 全屏   Esc 返回";
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub const HELP: &str = "\
 Simple Live player-demo · Windows
   --help

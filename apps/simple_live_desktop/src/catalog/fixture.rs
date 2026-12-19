@@ -113,7 +113,7 @@ impl Home {
         let local = path.is_absolute()
             && matches!(path.components().next(), Some(Component::Prefix(p))
                 if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)));
-        #[cfg(target_os = "macos")]
+        #[cfg(not(windows))]
         let local = path.is_absolute() && path.is_file();
         if !self.offline || !self.catalog.fixture || !local || self.player.is_some() {
             anyhow::bail!("无效的离线测试文件");

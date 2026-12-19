@@ -1,4 +1,4 @@
-//! 解码线程拥有 FFmpeg 和 AudioQueue，主线程只取已经到时的最新一帧。
+//! 解码线程拥有 FFmpeg 和音频输出，主线程只取已经到时的最新一帧。
 use super::{
     audio::Output,
     video::{self, Picture},
@@ -42,7 +42,7 @@ pub(super) struct VideoFormat {
     pub height: u32,
     pub source_fps: Option<f64>,
     pub duration_us: i64,
-    pub hardware: bool,
+    pub hardware: Option<&'static str>,
 }
 
 pub(super) const OUTPUT: AudioFormat = AudioFormat {
@@ -55,9 +55,14 @@ pub(super) const OUTPUT: AudioFormat = AudioFormat {
 pub(super) struct Session {
     pub stop: Arc<AtomicBool>,
     pub paused: AtomicBool,
+    #[cfg(target_os = "linux")]
+    pub display_width: std::sync::atomic::AtomicU32,
+    #[cfg(target_os = "linux")]
+    pub paint_failed: AtomicBool,
     pub volume: AtomicU8,
     pub decoded: AtomicU64,
     pub hardware_frames: AtomicU64,
+    pub backend: OnceLock<&'static str>,
     pub samples: AtomicU64,
     pub playback: Mutex<Playback>,
     pub metrics: OnceLock<live::Metrics>,
@@ -241,23 +246,52 @@ impl Session {
     }
 
     fn stream_audio(&self, source: Sound<'_>) -> Result<()> {
+        #[cfg(target_os = "macos")]
         let mut output = Output::new()?;
+        #[cfg(target_os = "linux")]
+        let mut output = Output::new(&self.stop)?;
         let format = OUTPUT;
         let mut pcm = Vec::with_capacity(960);
-        let mut failed = false;
+        let mut failure = None;
+        let mut decoded = 0;
+        #[cfg(target_os = "linux")]
+        let mut recovering = false;
         let mut sink = |block: AudioBlock<'_>| {
-            while self.paused.load(Ordering::Acquire) && !self.stopped() {
-                thread::sleep(Duration::from_millis(8));
+            if self.paused.load(Ordering::Acquire) {
+                while self.paused.load(Ordering::Acquire) && !self.stopped() {
+                    thread::sleep(Duration::from_millis(8));
+                }
+                #[cfg(target_os = "linux")]
+                output.resume();
             }
             let gain = f32::from(self.volume.load(Ordering::Relaxed)) / 100.;
             pcm.clear();
             pcm.extend(block.samples.iter().map(|x| (x * gain).clamp(-1., 1.)));
-            failed = output.write(&pcm, &self.stop).is_err();
-            if failed || self.stopped() {
+            if let Err(error) = output.write(&pcm, &self.stop) {
+                #[cfg(target_os = "linux")]
+                if !self.stopped() {
+                    eprintln!("音频输出中断，{error}");
+                }
+                failure = Some(error);
                 return false;
             }
-            let frames = (pcm.len() / usize::from(format.channels)) as u64;
-            let before = self.samples.fetch_add(frames, Ordering::Relaxed);
+            if self.stopped() {
+                return false;
+            }
+            // 设备重连时丢弃的旧样本仍占媒体时间，诊断数据只统计送入设备的样本。
+            let before = decoded;
+            decoded += (pcm.len() / usize::from(format.channels)) as u64;
+            #[cfg(target_os = "macos")]
+            self.samples.store(decoded, Ordering::Relaxed);
+            #[cfg(target_os = "linux")]
+            {
+                self.samples
+                    .store(output.submitted_frames(), Ordering::Relaxed);
+                if recovering != output.is_recovering() {
+                    recovering = output.is_recovering();
+                    self.playback.lock().unwrap().silent = recovering;
+                }
+            }
             if let Some(played) = output.played_frames() {
                 let ahead = before as i64 - played as i64;
                 let pts = block
@@ -272,12 +306,14 @@ impl Session {
             Sound::File(path) => player_ffmpeg::decode_audio(path, format, &self.stop, &mut sink)?,
             Sound::Live(audio) => audio.decode(format, &self.stop, &mut sink)?,
         };
-        ensure!(!failed, "音频输出失败");
+        if let Some(error) = failure {
+            return Err(error);
+        }
         if file {
             let started = Instant::now();
             while !self.stopped()
                 && started.elapsed() < Duration::from_millis(120)
-                && output.played_frames().unwrap_or(0) < self.samples.load(Ordering::Relaxed)
+                && output.played_frames().unwrap_or(0) < decoded
             {
                 thread::sleep(Duration::from_millis(3));
             }
@@ -287,10 +323,13 @@ impl Session {
 
     fn present(&self, frame: Frame, clock: &mut Clock) -> Result<()> {
         self.decoded.fetch_add(1, Ordering::Relaxed);
-        if frame.is_videotoolbox() {
+        if let Some(name) = frame.hardware_name() {
+            let _ = self.backend.set(name);
             self.hardware_frames.fetch_add(1, Ordering::Relaxed);
         }
         let pts = clock.advance(frame.pts_us(), frame.duration_us());
+        #[cfg(target_os = "linux")]
+        let mut prepared = None;
         while !self.stopped() {
             if self.paused.load(Ordering::Acquire) {
                 clock.base = None;
@@ -303,9 +342,20 @@ impl Session {
                 self.playback.lock().unwrap().skipped += 1;
                 return Ok(());
             }
+            // 利用等待展示的时间完成颜色转换。至多预备一帧，转换后重新检查暂停、
+            // 取消和音频时钟，不让 swscale 的耗时叠加到每帧的提交延迟上。
+            #[cfg(target_os = "linux")]
+            if delay <= 30_000 && prepared.is_none() {
+                let width = self.display_width.load(Ordering::Relaxed);
+                prepared = Some(video::convert(frame.view(), width)?);
+                continue;
+            }
             if delay <= 1_000 {
                 let view = frame.view();
+                #[cfg(target_os = "macos")]
                 let image = video::convert(view)?;
+                #[cfg(target_os = "linux")]
+                let image = prepared.take().expect("到期画面已完成颜色转换");
                 let mut playback = self.playback.lock().unwrap();
                 playback.video = Some(VideoFormat {
                     codec: frame.codec_name(),
@@ -313,7 +363,7 @@ impl Session {
                     height: view.height,
                     source_fps: frame.source_fps(),
                     duration_us: frame.duration_us(),
-                    hardware: frame.is_videotoolbox(),
+                    hardware: frame.hardware_name(),
                 });
                 // 尚未被界面取走就被下一帧替换，也计入本次播放的跳帧数。
                 if playback.picture.replace(image).is_some() {

@@ -1,9 +1,11 @@
 //! Fluent controls shared by the GPUI shell and the video overlay.
-#![cfg(any(windows, target_os = "macos"))]
+#![cfg(any(windows, target_os = "macos", target_os = "linux"))]
 
 pub mod backdrop;
 pub mod caption;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(not(windows), test))]
+mod icons;
+#[cfg(target_os = "macos")]
 mod macos;
 pub mod number_box;
 pub mod text_field;
@@ -15,8 +17,10 @@ use gpui::{
     Animation, AnimationExt, Context, Div, ElementId, Render, Rgba, Role, Stateful, Window, div,
     prelude::*, px, rgb,
 };
+#[cfg(not(windows))]
+pub use icons::{Icon, glyph};
 #[cfg(target_os = "macos")]
-pub use macos::{Icon, UI_FONT, accent, glyph, reduced_motion};
+pub use macos::{accent, reduced_motion};
 #[cfg(windows)]
 use std::sync::OnceLock;
 #[cfg(windows)]
@@ -24,6 +28,20 @@ use windows::UI::ViewManagement::{UIColorType, UISettings};
 
 #[cfg(windows)]
 pub const UI_FONT: &str = "Microsoft YaHei UI";
+/// 使用 GPUI 平台字体和系统安装的中文回退字体。
+#[cfg(not(windows))]
+pub const UI_FONT: &str = ".SystemUIFont";
+
+#[cfg(target_os = "linux")]
+pub fn reduced_motion() -> bool {
+    // GPUI 的 Linux 后端未提供系统动画偏好，沿用 GPUI 默认值。
+    false
+}
+
+#[cfg(target_os = "linux")]
+pub fn accent(dark: bool) -> Rgba {
+    rgb(if dark { 0x60cdff } else { 0x005fb8 })
+}
 
 /// 只在建窗和激活时读取，供 GPUI 动画与列表手势共用。
 #[cfg(windows)]
@@ -189,7 +207,7 @@ pub fn toggle(checked: bool, accent: Rgba, foreground: Rgba) -> Div {
                     .shadow_sm(),
             )
     }
-    #[cfg(windows)]
+    #[cfg(not(target_os = "macos"))]
     {
         let knob = if checked {
             if accent.r * 0.299 + accent.g * 0.587 + accent.b * 0.114 > 0.58 {

@@ -246,6 +246,9 @@ impl Row {
             Self::Combo(Field::Decoder) if cfg!(target_os = "macos") => {
                 ("视频解码器", "自动模式优先使用 VideoToolbox 硬件解码")
             }
+            Self::Combo(Field::Decoder) if cfg!(target_os = "linux") => {
+                ("视频解码器", "自动模式优先使用 NVDEC 或 VA-API 硬件解码")
+            }
             Self::Combo(Field::Decoder) => ("视频解码器", "播放失败可尝试修改此选项"),
             Self::Muted => ("默认静音", ""),
             Self::Account => ("账号", ""),

@@ -1,6 +1,8 @@
 //! 本地和直播输入边界。解封装和解码调用均为阻塞操作，请在工作线程执行。
-#![cfg(any(windows, target_os = "macos"))]
+#![cfg(any(windows, target_os = "macos", target_os = "linux"))]
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod accelerated;
 mod audio;
 mod decode;
 mod frame;
@@ -8,21 +10,21 @@ mod frame;
 mod hardware;
 mod input;
 pub mod live;
-#[cfg(target_os = "macos")]
-mod videotoolbox;
 
 use ffmpeg_sys_next as av;
 use serde::Serialize;
 use std::{fmt, sync::Once};
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub use accelerated::decode_with_mode;
 pub use audio::{AudioBlock, AudioFormat, AudioStats, LocalAudio, decode_audio, decode_audio_from};
 pub use decode::{DecodeStats, decode, decode_cancellable};
 pub use frame::Frame;
+#[cfg(target_os = "linux")]
+pub use frame::{Chroma, VideoView};
 #[cfg(windows)]
 pub use hardware::{HardwareFrame, HardwareLeases, decode_hardware, live_hardware_frames};
 pub use input::{Probe, Track, probe};
-#[cfg(target_os = "macos")]
-pub use videotoolbox::decode_with_mode;
 
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct MediaError {

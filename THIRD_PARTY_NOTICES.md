@@ -8,6 +8,8 @@ Simple Live 桌面版沿用 [dart_simple_live 的图标设计](https://github.co
 
 - 界面使用 [GPUI](https://github.com/zed-industries/gpui)。Windows 版对 D3D11 合成层做了小幅修改，见 [修改说明](vendor/gpui_renderer_d3d11/NOTICE.txt) 和 [Apache-2.0 许可](vendor/gpui_renderer_d3d11/LICENSE-APACHE)。
 - 播放器动态链接 [FFmpeg](https://ffmpeg.org/)。发行版使用 LGPL-2.1-or-later 构建，随包附上构建脚本与许可，匹配的源码归档与安装包在同一 Release 提供。
+- Linux 的 [FFmpeg 构建脚本](tools/build-ffmpeg-linux.sh) 使用同一份上游源码，并启用 libswscale、NVDEC 和 VA-API。构建使用系统的 [nv-codec-headers](https://github.com/FFmpeg/nv-codec-headers) 和 [libva](https://github.com/intel/libva) 开发文件。显卡驱动由系统提供。
+- Linux 窗口通过 GPUI 的 wgpu 后端绘制，音频通过 [libpulse-binding](https://crates.io/crates/libpulse-binding) 连接系统 PulseAudio 服务，系统密钥环通过 [oo7](https://crates.io/crates/oo7) 访问。斗鱼弹幕使用 native-tls 连接系统 [OpenSSL](https://openssl-library.org/)。便携包的许可位于 `licenses/`，Debian 安装包的许可位于 `/usr/share/doc/simple-live-desktop/licenses/`。FFmpeg 对应源码附件为 `ffmpeg-linux-source.tar.gz`。
 - 局域网传输与备份格式参考 [Simple Live Flutter 版](https://github.com/xiaoyaocz/dart_simple_live/tree/613574f161cc248c97f25c529400c21a8da500fc/simple_live_app/lib)。网卡枚举使用 [if-addrs](https://github.com/messense/if-addrs)，ZIP 读写使用 [zip](https://github.com/zip-rs/zip2)，两者均提供 MIT 许可。
 - 各平台安装包中的 `licenses/` 目录包含 Rust 运行依赖清单、许可文本和原生运行库说明。macOS 对应目录位于应用包的 `Contents/Resources/` 下。
 

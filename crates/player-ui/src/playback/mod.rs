@@ -1,12 +1,18 @@
-//! macOS 播放窗口。GPUI 和视频共用 Metal 场景，播放会话互相独立。
+//! macOS 和 Linux 的 GPUI 播放窗口。每个会话独立调度，音视频输出由平台实现。
+#[cfg_attr(target_os = "macos", path = "../macos/audio.rs")]
+#[cfg_attr(target_os = "linux", path = "../linux/audio.rs")]
 mod audio;
 #[cfg(feature = "client")]
 mod chat;
 #[cfg(feature = "client")]
 mod client;
 mod info;
+#[cfg_attr(target_os = "macos", path = "../macos/mini.rs")]
+#[cfg_attr(target_os = "linux", path = "../linux/mini.rs")]
 mod mini;
 mod session;
+#[cfg_attr(target_os = "macos", path = "../macos/video.rs")]
+#[cfg_attr(target_os = "linux", path = "../linux/video.rs")]
 mod video;
 
 use crate::{
@@ -56,6 +62,7 @@ gpui::actions!(
     ]
 );
 
+#[cfg(target_os = "macos")]
 fn active(cx: &mut App, action: fn(&mut Window)) {
     if let Some(window) = cx.active_window() {
         cx.defer(move |cx| {
@@ -64,6 +71,7 @@ fn active(cx: &mut App, action: fn(&mut Window)) {
     }
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) fn install_menu(cx: &mut App) {
     use gpui::{KeyBinding, Menu, MenuItem};
     cx.on_action(|_: &Quit, cx| cx.quit());
@@ -132,11 +140,20 @@ fn mode_name(mode: DecoderMode) -> &'static str {
     }
 }
 
-fn decoder_name(hardware: u64, frames: u64) -> &'static str {
+fn hardware_label(backend: &str) -> &'static str {
+    match backend {
+        "nvdec" => "NVDEC 硬解",
+        "vaapi" => "VA-API 硬解",
+        "videotoolbox" => "VideoToolbox 硬解",
+        _ => "硬件解码",
+    }
+}
+
+fn decoder_name(hardware: u64, frames: u64, backend: Option<&'static str>) -> &'static str {
     match hardware {
         0 if frames == 0 => "none",
         0 => "software",
-        n if n == frames => "videotoolbox",
+        n if n == frames => backend.unwrap_or("hardware"),
         _ => "mixed",
     }
 }
@@ -147,15 +164,19 @@ pub fn headless(
     mut output: impl FnMut(player_ffmpeg::Frame) -> bool,
 ) -> Result<serde_json::Value> {
     let mut hardware = 0;
+    let mut backend = None;
     let mut frames = 0;
     let stats = player_ffmpeg::decode_with_mode(path, mode, &Default::default(), |frame| {
         frames += 1;
-        hardware += u64::from(frame.is_videotoolbox());
+        if let Some(name) = frame.hardware_name() {
+            backend = Some(name);
+            hardware += 1;
+        }
         output(frame)
     })?;
     let mut stats = serde_json::to_value(stats)?;
     stats["decoder_requested"] = mode_name(mode).into();
-    stats["decoder"] = decoder_name(hardware, frames).into();
+    stats["decoder"] = decoder_name(hardware, frames, backend).into();
     stats["hardware_frames"] = hardware.into();
     stats["fallback_reason"] = (mode == DecoderMode::Auto && hardware < frames)
         .then_some("software")
@@ -167,18 +188,29 @@ type Back = Box<dyn FnOnce(&mut Window, &mut App)>;
 type Failure = Rc<RefCell<Option<anyhow::Error>>>;
 
 pub fn run(options: Options) -> Result<()> {
+    struct Demo(Option<gpui::Entity<Player>>);
+
+    impl Render for Demo {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().children(self.0.clone())
+        }
+    }
+
     let host = PlayerHost::default();
     let session_host = host.clone();
     let failure = Failure::default();
     let error = failure.clone();
     let activate = !options.no_activate;
-    let playback = Player::prepare(options, session_host)?;
     crate::run_application(move |cx| {
         let bounds = Bounds::centered(None, size(px(1100.), px(660.)), cx);
         let window_error = error.clone();
         let opening = cx.open_window(
             WindowOptions {
                 titlebar: Some(caption::titlebar(APP_NAME)),
+                #[cfg(target_os = "linux")]
+                window_decorations: Some(gpui::WindowDecorations::Server),
+                #[cfg(target_os = "linux")]
+                app_id: Some("simple_live_desktop".into()),
                 focus: activate,
                 inactive_frame_interval: None,
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -187,7 +219,18 @@ pub fn run(options: Options) -> Result<()> {
             },
             move |w, cx| {
                 w.set_window_title(&caption::window_title("播放器"));
-                cx.new(|cx| playback.mount(None, Some(window_error), w, cx))
+                // 首次建立图形设备和编译着色器可能耗时数秒，窗口就绪后再启动播放时钟。
+                let player = match Player::prepare(options, session_host) {
+                    Ok(playback) => {
+                        Some(cx.new(|cx| playback.mount(None, Some(window_error), w, cx)))
+                    }
+                    Err(e) => {
+                        window_error.replace(Some(e));
+                        w.remove_window();
+                        None
+                    }
+                };
+                cx.new(|_| Demo(player))
             },
         );
         cx.spawn(async move |cx| {
@@ -233,6 +276,9 @@ impl Playback {
             demo,
             started: now,
             submitted: 0,
+            #[cfg(target_os = "linux")]
+            gpu: window.gpu_specs(),
+            current_backend: None,
             previous_decoded: 0,
             previous_hardware: 0,
             fallback: false,
@@ -313,7 +359,7 @@ impl VideoMode {
     }
 }
 
-#[cfg(feature = "ui-checks")]
+#[cfg(all(target_os = "macos", feature = "ui-checks"))]
 pub fn set_mini_pointer(view: &gpui::AnyView, cx: &mut App, inside: bool) -> Result<()> {
     // 只替换测试窗口采样的局部坐标，不移动系统鼠标，仍走原生坐标转换和悬停检测。
     let entity = view
@@ -328,7 +374,7 @@ pub fn set_mini_pointer(view: &gpui::AnyView, cx: &mut App, inside: bool) -> Res
     })
 }
 
-#[cfg(feature = "ui-checks")]
+#[cfg(all(target_os = "macos", feature = "ui-checks"))]
 pub fn check_video_layout(
     view: &gpui::AnyView,
     cx: &App,
@@ -357,7 +403,10 @@ pub fn check_video_layout(
         );
         println!(
             "decoder_info={} {}x{} hw={}",
-            video.codec, video.width, video.height, video.hardware
+            video.codec,
+            video.width,
+            video.height,
+            video.hardware.is_some()
         );
     }
     ensure!(
@@ -397,6 +446,9 @@ struct Player {
     picture: Option<Picture>,
     started: Instant,
     submitted: u64,
+    #[cfg(target_os = "linux")]
+    gpu: Option<gpui::GpuSpecs>,
+    current_backend: Option<&'static str>,
     previous_decoded: u64,
     previous_hardware: u64,
     fallback: bool,
@@ -450,7 +502,7 @@ impl Player {
                 options
                     .input
                     .clone()
-                    .ok_or_else(|| anyhow!("macOS 需要本地文件或直播源"))?,
+                    .ok_or_else(|| anyhow!("需要本地文件或直播源"))?,
             )
         };
         let metrics = options.metrics.as_deref().map(crate::output).transpose()?;
@@ -480,9 +532,10 @@ impl Player {
         }
     }
 
-    fn hide_titlebar(&mut self, hidden: bool, w: &Window) {
+    fn hide_titlebar(&mut self, hidden: bool, _w: &Window) {
         if self.titlebar_hidden != hidden {
-            w.set_native_titlebar_visibility(!hidden);
+            #[cfg(target_os = "macos")]
+            _w.set_native_titlebar_visibility(!hidden);
             self.titlebar_hidden = hidden;
         }
     }
@@ -594,7 +647,10 @@ impl Player {
             return;
         }
         let key = e.keystroke.key.as_str();
-        if e.keystroke.modifiers.platform || (e.is_held && !matches!(key, "up" | "down")) {
+        if e.keystroke.modifiers.secondary(cx)
+            || e.keystroke.modifiers.platform
+            || (e.is_held && !matches!(key, "up" | "down"))
+        {
             return;
         }
         let command = match key {
@@ -715,14 +771,42 @@ impl Player {
     }
 
     fn poll(&mut self, w: &mut Window, _cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        if self
+            .playback
+            .state
+            .paint_failed
+            .swap(false, Ordering::AcqRel)
+        {
+            self.playback.state.cancel();
+            self.ended = true;
+            self.picture = None;
+            self.error = Some("无法绘制视频画面".into());
+            if let Some(error) = &self.demo {
+                error.replace(Some(anyhow!("无法绘制视频画面")));
+                w.on_next_frame(|w, _| w.remove_window());
+                w.request_animation_frame();
+            }
+            return;
+        }
         let state = self.playback.state.clone();
         let mut pending = state.playback.lock().unwrap();
         let frame = pending.picture.take();
+        if frame.is_some() {
+            self.current_backend = pending.video.and_then(|v| v.hardware);
+        }
         self.silent = pending.silent;
         let done = pending.finished.take();
         drop(pending);
         if let Some(picture) = frame {
-            self.picture = Some(picture);
+            let old = self.picture.replace(picture);
+            #[cfg(target_os = "linux")]
+            if let Some(previous) = old {
+                // GPUI 延迟到上一帧不再引用时再释放纹理。
+                let _ = w.drop_image(previous.buffer);
+            }
+            #[cfg(target_os = "macos")]
+            drop(old);
             self.submitted += 1;
             #[cfg(feature = "client")]
             if self.submitted == 1
@@ -847,6 +931,8 @@ impl Player {
                     if mini { Icon::ExitMini } else { Icon::Mini },
                     if mini {
                         "还原播放窗口 (T)"
+                    } else if cfg!(target_os = "linux") {
+                        "小窗播放 (T)"
                     } else {
                         "置顶小窗 (T)"
                     },
@@ -900,11 +986,16 @@ impl Player {
 
     fn toolbar(&self, w: &Window, width: f32, p: Palette, cx: &Context<Self>) -> Div {
         let leading = self.back.is_some().then(|| {
-            self.icon_button("back", Icon::Back, "返回 (⌘[)", p, cx)
-                .aria_keyshortcuts("Meta+[")
+            let (label, key) = if cfg!(target_os = "linux") {
+                ("返回 (Esc)", "Escape")
+            } else {
+                ("返回 (⌘[)", "Meta+[")
+            };
+            self.icon_button("back", Icon::Back, label, p, cx)
+                .aria_keyshortcuts(key)
                 .into_any_element()
         });
-        let hw = self.playback.state.hardware_frames.load(Ordering::Relaxed) > 0;
+        let hw = self.current_backend;
         let badge = (width >= 680. && self.picture.is_some()).then(|| {
             div()
                 .text_size(px(11.))
@@ -913,7 +1004,7 @@ impl Player {
                 .py(px(3.))
                 .rounded_full()
                 .bg(p.selected)
-                .child(if hw { "VideoToolbox" } else { "软件解码" })
+                .child(hw.map_or("软件解码", hardware_label))
                 .into_any_element()
         });
         caption::toolbar(w, p.text, p.dim, self.title.clone(), leading, badge)
@@ -962,7 +1053,14 @@ impl Render for Player {
         #[cfg(feature = "client")]
         let hide_bar = hide_bar && !self.room.as_ref().is_some_and(client::Room::menu_open);
         let hide_bar = if let Some(mini) = &mut self.mini {
-            mini.hovered = mini.contains_pointer();
+            #[cfg(target_os = "linux")]
+            {
+                mini.hovered = w.is_window_hovered();
+            }
+            #[cfg(target_os = "macos")]
+            {
+                mini.hovered = mini.contains_pointer();
+            }
             !mini.hovered && !self.volume_drag
         } else {
             hide_bar
@@ -996,11 +1094,26 @@ impl Render for Player {
         if let Some(image) = &self.picture {
             let aspect = image.aspect;
             let buffer = image.buffer.clone();
+            #[cfg(target_os = "linux")]
+            let session = self.playback.state.clone();
             screen = screen.child(
                 gpui::canvas(
                     |_, _, _| (),
                     move |bounds, _, w, _| {
-                        w.paint_surface(video_bounds(bounds, aspect), buffer);
+                        let rect = video_bounds(bounds, aspect);
+                        #[cfg(target_os = "macos")]
+                        w.paint_surface(rect, buffer);
+                        #[cfg(target_os = "linux")]
+                        {
+                            let width = (f32::from(rect.size.width) * w.scale_factor()).ceil();
+                            session.display_width.store(width as u32, Ordering::Relaxed);
+                            if w.paint_image(rect, rect, Default::default(), buffer, 0, false)
+                                .is_err()
+                            {
+                                session.paint_failed.store(true, Ordering::Release);
+                                w.request_animation_frame();
+                            }
+                        }
                     },
                 )
                 .size_full(),
@@ -1104,6 +1217,10 @@ impl Render for Player {
                 }))
             })
             .on_key_down(cx.listener(Self::key))
+            .on_action(|_: &CloseWindow, w, cx| {
+                cx.stop_propagation();
+                w.remove_window();
+            })
             .on_action(cx.listener(|this, _: &ToggleMini, w, cx| this.action("mini", w, cx)))
             .on_action(cx.listener(|this, _: &ToggleInfo, w, cx| this.action("info", w, cx)))
             .on_action(cx.listener(|this, _: &FullScreen, w, cx| {
@@ -1130,6 +1247,7 @@ impl Render for Player {
                         .border_color(p.line),
                 )
             })
+            .children(caption::resize_handles(w))
     }
 }
 
@@ -1141,13 +1259,24 @@ impl Drop for Player {
         let frames = self.previous_decoded + s.decoded.load(Ordering::Relaxed);
         let stats = serde_json::json!({
             "decoder_requested": mode_name(self.playback.options.decoder),
-            "decoder": decoder_name(hardware, frames),
+            "decoder": decoder_name(hardware, frames, s.backend.get().copied()),
             "fallback": self.fallback || (self.playback.options.decoder == DecoderMode::Auto && hardware < frames),
-            "hardware_frames": hardware, "renderer": "metal", "elapsed_ms": self.started.elapsed().as_millis(),
+            "hardware_frames": hardware, "renderer": if cfg!(target_os = "macos") { "metal" } else { "wgpu" }, "elapsed_ms": self.started.elapsed().as_millis(),
             "decoded_frames": frames, "submitted_frames": self.submitted,
             "audio_frames": self.previous_samples + s.samples.load(Ordering::Relaxed), "failed": self.error.is_some(),
             "route_retries": self.route_retries, "last_failure": self.last_failure,
         });
+        #[cfg(target_os = "linux")]
+        let stats = {
+            let mut stats = stats;
+            stats["audio_failed"] = self.silent.into();
+            stats["display_width"] = s.display_width.load(Ordering::Relaxed).into();
+            if let Some(gpu) = &self.gpu {
+                stats["gpu"] = gpu.device_name.clone().into();
+                stats["software_renderer"] = gpu.is_software_emulated.into();
+            }
+            stats
+        };
         if let Some(metrics) = &mut self.playback.metrics
             && writeln!(metrics, "{stats}")
                 .and_then(|_| metrics.flush())
@@ -1196,9 +1325,9 @@ mod tests {
     }
     #[test]
     fn statistics_never_guess_a_hardware_decoder_from_preferences() {
-        assert_eq!(decoder_name(0, 0), "none");
-        assert_eq!(decoder_name(0, 10), "software");
-        assert_eq!(decoder_name(2, 10), "mixed");
-        assert_eq!(decoder_name(10, 10), "videotoolbox");
+        assert_eq!(decoder_name(0, 0, None), "none");
+        assert_eq!(decoder_name(0, 10, None), "software");
+        assert_eq!(decoder_name(2, 10, Some("nvdec")), "mixed");
+        assert_eq!(decoder_name(10, 10, Some("nvdec")), "nvdec");
     }
 }

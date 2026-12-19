@@ -208,7 +208,7 @@ fn reveal_axis(offset: Pixels, top: Pixels, height: Pixels, viewport: Pixels) ->
 }
 
 impl Home {
-    #[cfg(target_os = "macos")]
+    #[cfg(not(windows))]
     pub(super) fn sync_pad(&mut self, _: &Window, _: &Context<Self>) {}
 
     #[cfg(windows)]

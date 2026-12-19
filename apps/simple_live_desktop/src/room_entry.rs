@@ -158,18 +158,9 @@ impl Home {
         let bounds = Bounds::centered(None, size(px(1280.), px(720.)), cx);
         let opening = cx.open_window(
             WindowOptions {
-                #[cfg(target_os = "macos")]
-                titlebar: Some(simple_live_fluent::caption::titlebar(APP_NAME)),
-                #[cfg(windows)]
-                titlebar: Some(TitlebarOptions {
-                    title: Some(APP_NAME.into()),
-                    appears_transparent: true,
-                    ..Default::default()
-                }),
-                inactive_frame_interval: None,
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(360.), px(230.))),
-                ..Default::default()
+                ..desktop_window_options()
             },
             move |w, cx| {
                 cx.new(move |cx| Self::new(Start::Room(launch), prefs, db, host, form, w, cx))

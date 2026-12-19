@@ -34,7 +34,7 @@ pub enum Material {
     #[cfg_attr(windows, default)]
     Mica,
     Alt,
-    #[cfg_attr(target_os = "macos", default)]
+    #[cfg_attr(not(windows), default)]
     Solid,
     /// 仅供独立的 GPUI PopUp 临时窗口使用，不参与主窗口的设置轮换。
     Acrylic,
@@ -170,13 +170,22 @@ impl Backdrop {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(not(windows))]
 fn configure(_: &Window, request: Request, _: Option<&Cached>) -> State {
-    // 主窗使用 AppKit 默认的不透明内容区。沿用设置日志中的 96 DPI 逻辑基准。
+    solid_background(request.material, request.scale)
+}
+
+#[cfg(not(windows))]
+fn solid_background(requested: Material, scale: f32) -> State {
+    // 跨平台导入的 DWM 材质仅在 Windows 生效。沿用设置日志的 96 DPI 逻辑基准。
+    #[cfg(target_os = "macos")]
+    const FALLBACK: &str = "macOS 使用实色背景";
+    #[cfg(target_os = "linux")]
+    const FALLBACK: &str = "Linux 使用实色背景";
     State {
         material: Material::Solid,
-        fallback: (request.material != Material::Solid).then_some("macOS 使用实色背景"),
-        dpi: (request.scale * 96.).round() as u32,
+        fallback: (requested != Material::Solid).then_some(FALLBACK),
+        dpi: (scale * 96.).round() as u32,
     }
 }
 
@@ -340,6 +349,19 @@ fn configure(window: &Window, request: Request, previous: Option<&Cached>) -> St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(windows))]
+    #[test]
+    fn imported_dwm_materials_keep_a_solid_window_at_fractional_scale() {
+        assert_eq!(Material::default(), Material::Solid);
+        assert_eq!(solid_background(Material::Solid, 1.).fallback, None);
+        for material in [Material::Mica, Material::Alt, Material::Acrylic] {
+            let state = solid_background(material, 1.25);
+            assert_eq!(state.material, Material::Solid);
+            assert_eq!(state.dpi, 120);
+            assert!(state.fallback.is_some());
+        }
+    }
 
     #[cfg(windows)]
     #[test]

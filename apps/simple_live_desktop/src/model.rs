@@ -121,7 +121,7 @@ pub struct Batch {
 pub struct Entries {
     pub rooms: Vec<Room>,
     pub categories: Vec<Category>,
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     pub category_grid: crate::catalog::CategoryGrid,
     pub library: Option<LibraryPage>,
     pub favorite_tags: HashMap<String, HashMap<String, String>>,
@@ -381,13 +381,13 @@ pub fn list(
     Entries::directory(result, n)
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub(super) enum Resolution {
     Live(Box<player_ui::PreparedStation>),
     OffAir(Box<crate::offair::Details>),
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub(super) fn resolve(
     db: Database,
     index: usize,

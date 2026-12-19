@@ -13,7 +13,7 @@ resvg = { version = "=0.49.0", default-features = false }
 name = "build-icons"
 path = "../../tools/build-icons.rs"
 
-[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+[target.'cfg(any(windows, target_os = "macos", target_os = "linux"))'.dependencies]
 gpui.workspace = true
 unicode-segmentation = "1"
 

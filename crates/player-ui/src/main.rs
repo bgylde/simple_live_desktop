@@ -1,5 +1,5 @@
 use player_ui::cli;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 use player_ui::output;
 
 use cli::Run;
@@ -14,7 +14,7 @@ fn main() -> ExitCode {
         Ok(Run::Help) => println!("{}", cli::HELP),
         Ok(Run::SelfTest) => match player_core::self_test() {
             Ok(events) => {
-                #[cfg(any(windows, target_os = "macos"))]
+                #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
                 match player_ffmpeg::versions() {
                     Ok(versions) => println!("ffmpeg={versions:?}"),
                     Err(e) => return report(e.into()),
@@ -29,22 +29,22 @@ fn main() -> ExitCode {
                 return 3.into();
             }
         },
-        #[cfg(any(windows, target_os = "macos"))]
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         Ok(run) => {
             if let Err(e) = execute(run) {
                 return report(e);
             }
         }
-        #[cfg(not(any(windows, target_os = "macos")))]
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         Ok(_) => {
-            eprintln!("本地媒体与渲染后端需要 Windows 或 macOS。");
+            eprintln!("本地媒体与渲染后端需要 Windows、macOS 或 Linux。");
             return 8.into();
         }
     }
     ExitCode::SUCCESS
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn report(error: anyhow::Error) -> ExitCode {
     if let Some(e) = error.downcast_ref::<player_ffmpeg::MediaError>() {
         eprintln!("{}", serde_json::json!(e));
@@ -59,7 +59,7 @@ fn report(error: anyhow::Error) -> ExitCode {
     5.into()
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn execute(run: Run) -> anyhow::Result<()> {
     use std::io::Write;
     match run {

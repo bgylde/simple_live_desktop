@@ -25,7 +25,7 @@ struct VideoSample {
     last: Option<i64>,
     #[cfg(windows)]
     leases: Option<HardwareLeases>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     hardware_frames: u32,
 }
 
@@ -99,10 +99,10 @@ fn probe(site: &dyn LiveSite, hls: bool, hardware: bool) -> Result<(), SiteError
         let video_thread = scope.spawn(|| {
             let signal = done;
             if hardware {
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
                 {
                     video.decode_with_mode(player_core::DecoderMode::Hardware, &stop, |f| {
-                        sample.hardware_frames += u32::from(f.is_videotoolbox());
+                        sample.hardware_frames += u32::from(f.is_hardware());
                         let v = f.view();
                         sample.accept(start, [v.width, v.height], f.pts_us(), &signal)
                     })
@@ -140,7 +140,7 @@ fn probe(site: &dyn LiveSite, hls: bool, hardware: bool) -> Result<(), SiteError
     let tracks = metrics.tracks();
     #[cfg(windows)]
     let remaining = sample.leases.as_ref().map(HardwareLeases::current);
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     let remaining: Option<usize> = None;
     let result = json!({
         "site":site.id(),"hls":hls, "d3d11va":hardware, "resolve_ms":resolution_ms,
@@ -152,11 +152,15 @@ fn probe(site: &dyn LiveSite, hls: bool, hardware: bool) -> Result<(), SiteError
         "input_error":net.err().map(|e| e.kind), "video_error":picture.as_ref().err().map(|e|e.kind),
         "audio_error":sound.as_ref().err().map(|e| e.kind)
     });
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     let result = {
         let mut result = result;
         result.as_object_mut().unwrap().remove("d3d11va");
-        result["videotoolbox_frames"] = sample.hardware_frames.into();
+        result[if cfg!(target_os = "macos") {
+            "videotoolbox_frames"
+        } else {
+            "hardware_frames"
+        }] = sample.hardware_frames.into();
         result
     };
     println!("stream_probe {result}");
@@ -168,7 +172,7 @@ fn probe(site: &dyn LiveSite, hls: bool, hardware: bool) -> Result<(), SiteError
     assert!(pcm > 0);
     #[cfg(windows)]
     assert_eq!(remaining, hardware.then_some(0));
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     assert_eq!(
         sample.hardware_frames,
         if hardware { sample.frames } else { 0 }

@@ -388,9 +388,9 @@ async fn socket(url: &str, origin: Option<&str>) -> Result<Socket, Error> {
     let stream = TcpStream::connect((host, req.uri().port_u16().unwrap_or(443)))
         .await
         .map_err(|_| Error::Network)?;
-    #[cfg(windows)]
-    let connector = Some(windows_tls(host)?);
-    #[cfg(not(windows))]
+    #[cfg(any(windows, target_os = "linux"))]
+    let connector = Some(chat_tls(host)?);
+    #[cfg(not(any(windows, target_os = "linux")))]
     let connector = None;
     // 单次 TLS 握手，校验证书链与主机名，不跟随 WebSocket 重定向。
     let (ws, _) = client_async_tls_with_config(req, stream, Some(ws_config()), connector)
@@ -399,11 +399,11 @@ async fn socket(url: &str, origin: Option<&str>) -> Result<Socket, Error> {
     Ok(ws)
 }
 
-#[cfg(windows)]
-fn windows_tls(host: &str) -> Result<tokio_tungstenite::Connector, Error> {
+#[cfg(any(windows, target_os = "linux"))]
+fn chat_tls(host: &str) -> Result<tokio_tungstenite::Connector, Error> {
     use tokio_tungstenite::Connector;
     if host == "danmuproxy.douyu.com" {
-        // 该端点在本机协商到 TLS 1.2 RSA AES-GCM，rustls 不提供该密钥交换方式。
+        // 该端点在 Windows 和 Linux 上协商到 TLS 1.2 RSA AES-GCM，rustls 不提供该密钥交换方式。
         // 使用系统证书和主机名验证，禁止回退到明文或更旧的 TLS 版本。
         let tls = native_tls::TlsConnector::builder()
             .min_protocol_version(Some(native_tls::Protocol::Tlsv12))

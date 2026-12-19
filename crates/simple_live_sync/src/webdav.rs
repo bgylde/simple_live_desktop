@@ -44,7 +44,11 @@ impl fmt::Display for Error {
             Self::InvalidAddress => "请填写 HTTPS 文件地址，不含账号、查询参数或片段",
             #[cfg(target_os = "macos")]
             Self::Credential => "请检查钥匙串访问权限和账号，确保此服务只有一个匹配的密码项",
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(target_os = "linux")]
+            Self::Credential => {
+                "请检查 Secret Service、解锁默认密钥环，并确保此服务只有一个匹配的密码项且账号未变"
+            }
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
             Self::Credential => "未找到可用的 Windows 普通凭据，或预览后账号已改变",
             Self::Unauthorized => "服务拒绝访问，请检查账号和授权",
             Self::Redirect => "同步不接受重定向，请填写最终文件地址",
@@ -127,7 +131,7 @@ fn target(url: &Url) -> String {
     )
 }
 
-/// 返回系统凭据目标（macOS 钥匙串中的服务名称），不读取凭据。
+/// 返回系统凭据目标（macOS 钥匙串和 Linux Secret Service 中的服务名称），不读取凭据。
 pub fn credential_target(url: &str) -> Result<String, Error> {
     Ok(target(&endpoint(url)?))
 }
@@ -222,16 +226,31 @@ fn keychain_entry(
     mut attrs: std::collections::HashMap<String, String>,
     read: impl FnOnce(&str) -> Result<Vec<u8>, Error>,
 ) -> Result<Credentials, Error> {
-    let user = Zeroizing::new(attrs.remove("acct").ok_or(Error::Credential)?);
-    if attrs.get("svce").map(String::as_str) != Some(service)
+    let user = checked_user(service, attrs.remove("svce"), attrs.remove("acct"))?;
+    let blob = Zeroizing::new(read(&user)?);
+    utf8_credentials(user, &blob)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+fn checked_user(
+    service: &str,
+    actual: Option<String>,
+    account: Option<String>,
+) -> Result<Zeroizing<String>, Error> {
+    let user = Zeroizing::new(account.ok_or(Error::Credential)?);
+    if actual.as_deref() != Some(service)
         || user.is_empty()
         || user.contains(':')
         || user.chars().any(char::is_control)
     {
         return Err(Error::Credential);
     }
-    let blob = Zeroizing::new(read(&user)?);
-    let password = std::str::from_utf8(&blob).map_err(|_| Error::Credential)?;
+    Ok(user)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+fn utf8_credentials(user: Zeroizing<String>, blob: &[u8]) -> Result<Credentials, Error> {
+    let password = std::str::from_utf8(blob).map_err(|_| Error::Credential)?;
     if password.is_empty() || password.chars().any(char::is_control) {
         return Err(Error::Credential);
     }
@@ -241,7 +260,54 @@ fn keychain_entry(
     })
 }
 
-#[cfg(any(not(any(windows, target_os = "macos")), test))]
+#[cfg(any(target_os = "linux", test))]
+fn secret_service_user(
+    service: &str,
+    mut attrs: std::collections::HashMap<String, String>,
+) -> Result<Zeroizing<String>, Error> {
+    checked_user(service, attrs.remove("service"), attrs.remove("username"))
+}
+
+#[cfg(all(target_os = "linux", not(test)))]
+use secret_service_credentials as credentials;
+
+// 仅查询默认密钥环中当前 HTTPS 来源的唯一项，不在读取时创建或解锁密钥环。
+#[cfg(target_os = "linux")]
+fn secret_service_credentials(url: &Url) -> Result<Credentials, Error> {
+    use oo7::dbus::Service;
+    let service = target(url);
+    let denied = |_| Error::Credential;
+    let read = async {
+        let bus = Service::encrypted().await.map_err(denied)?;
+        let ring = bus
+            .with_alias(Service::DEFAULT_COLLECTION)
+            .await
+            .map_err(denied)?
+            .ok_or(Error::Credential)?;
+        if ring.is_locked().await.map_err(denied)? {
+            return Err(Error::Credential);
+        }
+        let items = ring
+            .search_items(&[("service", service.as_str())])
+            .await
+            .map_err(denied)?;
+        let [item] = items.as_slice() else {
+            return Err(Error::Credential);
+        };
+        let user = secret_service_user(&service, item.attributes().await.map_err(denied)?)?;
+        let secret = item.secret().await.map_err(denied)?;
+        if user != secret_service_user(&service, item.attributes().await.map_err(denied)?)? {
+            return Err(Error::Credential);
+        }
+        utf8_credentials(user, secret.as_bytes())
+    };
+    smol::block_on(smol::future::or(read, async {
+        smol::Timer::after(DEADLINE).await;
+        Err(Error::Credential)
+    }))
+}
+
+#[cfg(any(not(any(windows, target_os = "macos", target_os = "linux")), test))]
 fn credentials(_: &Url) -> Result<Credentials, Error> {
     Err(Error::Credential)
 }

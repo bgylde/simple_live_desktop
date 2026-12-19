@@ -254,7 +254,16 @@ impl Panel {
                     )
                     .w(px(28.))
                     .px_0()
-                    .tooltip(|_, cx| cx.new(|_| simple_live_fluent::Tip("复制消息  ⌘C")).into())
+                    .tooltip(|_, cx| {
+                        cx.new(|_| {
+                            simple_live_fluent::Tip(if cfg!(target_os = "macos") {
+                                "复制消息  ⌘C"
+                            } else {
+                                "复制消息  Ctrl+C"
+                            })
+                        })
+                        .into()
+                    })
                     .child(Icon::Copy.glyph(15.))
                     .on_click(move |_, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
@@ -706,7 +715,7 @@ mod tests {
 
     #[test]
     fn overlay_clips_to_video_and_never_extends_into_controls() {
-        use crate::macos::video_bounds;
+        use crate::playback::video_bounds;
         use gpui::size;
         let bounds = Bounds::new(point(px(10.), px(50.)), size(px(600.), px(400.)));
         assert_eq!(video_bounds(bounds, 1.5), bounds);

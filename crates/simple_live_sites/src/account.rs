@@ -49,7 +49,9 @@ impl fmt::Display for AccountError {
             Self::Malformed => "无法识别登录响应",
             #[cfg(target_os = "macos")]
             Self::Storage => "无法访问登录凭据，请检查钥匙串及访问权限",
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(target_os = "linux")]
+            Self::Storage => "无法访问登录凭据，请检查 Secret Service 并解锁默认密钥环",
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
             Self::Storage => "无法访问 Windows 凭据管理器",
             Self::Network => "账号服务网络错误",
             Self::Timeout => "账号服务响应超时",
@@ -490,7 +492,10 @@ trait Vault {
     fn delete(&self) -> Result<()>;
 }
 
+#[cfg(any(not(target_os = "linux"), test))]
 struct SystemVault;
+#[cfg(all(target_os = "linux", not(test)))]
+use linux_vault::LinuxVault as SystemVault;
 
 #[cfg(windows)]
 mod windows_vault {
@@ -568,7 +573,88 @@ mod macos_vault {
     }
 }
 
-#[cfg(all(not(windows), any(test, not(target_os = "macos"))))]
+// 仅访问已解锁的默认密钥环。缺少会话总线时仍可扫码和使用临时会话。
+#[cfg(target_os = "linux")]
+mod linux_vault {
+    use super::*;
+    use oo7::dbus::{Collection, Item, Service};
+
+    pub(super) struct LinuxVault;
+
+    const ATTRS: [(&str, &str); 2] = [
+        ("service", "simple_live_desktop/Bilibili/v1"),
+        ("username", "Bilibili"),
+    ];
+
+    fn storage(_: oo7::dbus::Error) -> AccountError {
+        AccountError::Storage
+    }
+
+    fn access<T>(task: impl Future<Output = Result<T>>) -> Result<T> {
+        smol::block_on(smol::future::or(task, async {
+            smol::Timer::after(DEADLINE).await;
+            Err(AccountError::Storage)
+        }))
+    }
+
+    async fn find() -> Result<(Collection, Option<Item>)> {
+        let service = Service::encrypted().await.map_err(storage)?;
+        let collection = service
+            .with_alias(Service::DEFAULT_COLLECTION)
+            .await
+            .map_err(storage)?
+            .ok_or(AccountError::Storage)?;
+        if collection.is_locked().await.map_err(storage)? {
+            return Err(AccountError::Storage);
+        }
+        let mut items = collection.search_items(&ATTRS).await.map_err(storage)?;
+        if items.len() > 1 {
+            return Err(AccountError::Storage);
+        }
+        Ok((collection, items.pop()))
+    }
+
+    impl Vault for LinuxVault {
+        fn read(&self) -> Result<Option<Zeroizing<Vec<u8>>>> {
+            access(async {
+                let (_, Some(item)) = find().await? else {
+                    return Ok(None);
+                };
+                let secret = item.secret().await.map_err(storage)?;
+                Ok(Some(Zeroizing::new(secret.to_vec())))
+            })
+        }
+
+        fn write(&self, ticket: &[u8]) -> Result<()> {
+            access(async {
+                let (collection, item) = find().await?;
+                if let Some(item) = item {
+                    item.set_secret(ticket).await.map_err(storage)?;
+                } else {
+                    collection
+                        .create_item("Simple Live 哔哩哔哩", &ATTRS, ticket, true, None)
+                        .await
+                        .map_err(storage)?;
+                }
+                Ok(())
+            })
+        }
+
+        fn delete(&self) -> Result<()> {
+            access(async {
+                if let (_, Some(item)) = find().await? {
+                    item.delete(None).await.map_err(storage)?;
+                }
+                Ok(())
+            })
+        }
+    }
+}
+
+#[cfg(all(
+    not(windows),
+    any(test, not(any(target_os = "macos", target_os = "linux")))
+))]
 impl Vault for SystemVault {
     fn read(&self) -> Result<Option<Zeroizing<Vec<u8>>>> {
         Err(AccountError::Storage)
@@ -655,6 +741,68 @@ mod tests {
             self.0.replace(None);
             Ok(())
         }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    #[ignore = "仅用 sh tools/check-linux-keyring.sh 在隔离的 Secret Service 中运行"]
+    fn isolated_linux_keyring_account() {
+        use linux_vault::LinuxVault;
+        let dir =
+            std::env::var("SIMPLE_LIVE_TEST_KEYRING").expect("请运行 tools/check-linux-keyring.sh");
+        assert!(dir.contains("/live-keyring."));
+        assert_eq!(std::env::var("HOME").unwrap(), dir);
+        assert_eq!(
+            std::env::var("DBUS_SESSION_BUS_ADDRESS").unwrap(),
+            format!("unix:path={dir}/bus")
+        );
+
+        let stop = AtomicBool::new(false);
+        let api = Mock::new([success(), account(7), account(7)]);
+        let vault = LinuxVault;
+        assert!(
+            Session::restore_from(&vault, &api, &stop)
+                .unwrap()
+                .is_none()
+        );
+        let LoginPoll::Confirmed(session) = qr().poll_using(&api, &stop).unwrap() else {
+            panic!("模拟登录失败");
+        };
+        // 先存放损坏项，验证重复保存会原位更新，二进制账号前缀和票据可完整读回。
+        vault.write(&[1]).unwrap();
+        session.save_to(&vault, &stop).unwrap();
+        let saved = Session::restore_from(&vault, &api, &stop).unwrap().unwrap();
+        assert_eq!(saved.user_id(), 7);
+        assert!(api.0.borrow().is_empty());
+        Session::forget_in(&vault, &stop).unwrap();
+        Session::forget_in(&vault, &stop).unwrap();
+        assert!(vault.read().unwrap().is_none());
+
+        session.save_to(&vault, &stop).unwrap();
+        // 同一服务和账号有多个匹配项时，不能猜测要读、写或删除哪一个。
+        smol::block_on(async {
+            let service = oo7::dbus::Service::encrypted().await.unwrap();
+            let ring = service.default_collection().await.unwrap();
+            ring.create_item(
+                "重复测试项",
+                &[
+                    ("service", "simple_live_desktop/Bilibili/v1"),
+                    ("username", "Bilibili"),
+                    ("fixture", "duplicate"),
+                ],
+                &[2u8][..],
+                false,
+                None,
+            )
+            .await
+            .unwrap();
+        });
+        assert!(matches!(vault.read(), Err(AccountError::Storage)));
+        assert_eq!(session.save_to(&vault, &stop), Err(AccountError::Storage));
+        assert_eq!(
+            Session::forget_in(&vault, &stop),
+            Err(AccountError::Storage)
+        );
     }
 
     #[test]

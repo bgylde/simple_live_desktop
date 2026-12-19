@@ -24,7 +24,7 @@ dpi-test = []
 player-core.workspace = true
 player-net.workspace = true
 
-[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+[target.'cfg(any(windows, target_os = "macos", target_os = "linux"))'.dependencies]
 simple_live_fluent.workspace = true
 anyhow.workspace = true
 simple_live_sites = { workspace = true, optional = true }
@@ -33,14 +33,22 @@ simple_live_store = { workspace = true, optional = true }
 player-ffmpeg.workspace = true
 serde_json.workspace = true
 
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+simple_live_danmaku = { workspace = true, optional = true }
+gpui.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui_platform = { workspace = true, features = ["wayland", "x11"] }
+ffmpeg-sys-next = { workspace = true, features = ["swscale"] }
+libpulse-binding.workspace = true
+image = { version = "0.25", default-features = false }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 async-channel = "2"
 block2 = "=0.6.2"
-simple_live_danmaku = { workspace = true, optional = true }
-gpui.workspace = true
 gpui_platform_macos = { version = "=0.3.0", default-features = false, features = ["test-support"], optional = true }
 # GPUI 的 Apple 后端默认没有文本系统。运行时编译 Metal 着色器，构建不需下载独立 Metal 工具链。
-gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit", "runtime_shaders"] }
+gpui_platform = { workspace = true, features = ["font-kit", "runtime_shaders"] }
 raw-window-handle.workspace = true
 objc2 = "=0.6.5"
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSWindow", "NSScreen", "NSView", "NSResponder", "objc2-core-foundation"] }
@@ -57,7 +65,7 @@ player-audio.workspace = true
 player-renderer.workspace = true
 gpui = { workspace = true, features = ["windows-manifest"] }
 futures-channel = "0.3"
-gpui_platform = { version = "=0.3.0", default-features = false }
+gpui_platform.workspace = true
 raw-window-handle.workspace = true
 windows = { workspace = true, features = [
     "Win32_UI_Input_XboxController", "Win32_System_SystemInformation", "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common",

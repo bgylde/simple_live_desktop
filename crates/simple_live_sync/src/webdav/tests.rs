@@ -175,6 +175,90 @@ fn keychain_requires_the_exact_service_and_valid_account_before_reading() {
 }
 
 #[test]
+fn secret_service_attributes_bind_one_account_to_its_https_origin() {
+    let service = credential_target("https://dav.example/files/backup.zip").unwrap();
+    let attrs = |user: &str| {
+        std::collections::HashMap::from([
+            ("service".into(), service.clone()),
+            ("username".into(), user.into()),
+        ])
+    };
+    let user = secret_service_user(&service, attrs("用户")).unwrap();
+    let auth = utf8_credentials(user, "口令:🦀".as_bytes()).unwrap();
+    assert_eq!(auth.user.as_str(), "用户");
+    assert_eq!(auth.password.as_str(), "口令:🦀");
+    for user in ["", "user:name", "user\n"] {
+        assert_eq!(
+            secret_service_user(&service, attrs(user)),
+            Err(Error::Credential)
+        );
+    }
+    assert!(secret_service_user("other", attrs("用户")).is_err());
+    let mut missing = attrs("用户");
+    missing.remove("username");
+    assert!(secret_service_user(&service, missing).is_err());
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+#[ignore = "仅用 sh tools/check-linux-keyring.sh 在隔离的 Secret Service 中运行"]
+fn isolated_linux_keyring_webdav() {
+    use std::process::{Command, Stdio};
+    let dir =
+        std::env::var("SIMPLE_LIVE_TEST_KEYRING").expect("请运行 tools/check-linux-keyring.sh");
+    assert!(dir.contains("/live-keyring."));
+    assert_eq!(std::env::var("HOME").unwrap(), dir);
+    assert_eq!(
+        std::env::var("DBUS_SESSION_BUS_ADDRESS").unwrap(),
+        format!("unix:path={dir}/bus")
+    );
+
+    let url = endpoint("https://dav.example/backup.zip").unwrap();
+    let service = target(&url);
+    // 通过实际桌面工具创建条目，密码仅经标准输入传给工具。
+    let update = |user: &str, password: Option<&str>| {
+        let mut command = Command::new("secret-tool");
+        if password.is_some() {
+            command.args(["store", "--label=Simple Live WebDAV"]);
+        } else {
+            command.arg("clear");
+        }
+        let mut child = command
+            .args(["service", &service, "username", user])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        if let Some(value) = password {
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(value.as_bytes())
+                .unwrap();
+        }
+        assert!(child.wait().unwrap().success());
+    };
+    let read = || secret_service_credentials(&url);
+    assert!(matches!(read(), Err(Error::Credential)));
+    update("用户", Some("fixture"));
+    update("用户", Some("口令:🦀"));
+    let auth = read().unwrap();
+    assert!(auth.user.as_str() == "用户" && auth.password.as_str() == "口令:🦀");
+    let other = endpoint("https://dav.example:8443/backup.zip").unwrap();
+    assert!(matches!(
+        secret_service_credentials(&other),
+        Err(Error::Credential)
+    ));
+    update("另一账号", Some("fixture"));
+    assert!(matches!(read(), Err(Error::Credential)));
+    update("另一账号", None);
+    assert!(read().is_ok());
+    update("用户", None);
+    assert!(matches!(read(), Err(Error::Credential)));
+}
+
+#[test]
 fn missing_file_can_only_be_created_once() {
     let (url, worker) = server(vec![reply(404, "", ""), reply(201, "", "")]);
     let cancel = AtomicBool::new(false);

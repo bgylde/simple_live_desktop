@@ -434,6 +434,13 @@ impl Home {
             "钥匙串",
             format!("请在「钥匙串访问」中新建密码项目，名称为 {target}，账户填写 WebDAV 用户名。"),
         );
+        #[cfg(target_os = "linux")]
+        let (mode, details) = (
+            "系统密钥环",
+            format!(
+                "请用 secret-tool 在已解锁的默认密钥环中创建唯一条目。service 填「{target}」，username 填 WebDAV 用户名，按提示输入密码。"
+            ),
+        );
         card = card
             .child(
                 row()

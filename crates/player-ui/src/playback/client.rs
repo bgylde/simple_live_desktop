@@ -47,6 +47,7 @@ impl PreparedStation {
 #[derive(Default)]
 struct Retries {
     alternates: usize,
+    douyin_flv_rejected: bool,
     refreshed: bool,
     reopens: usize,
 }
@@ -69,35 +70,41 @@ impl Retries {
             return None;
         }
         let has_alternate = self.alternates < count - 1;
-        let rejected = matches!(site, "bilibili" | "douyin")
-            && !has_alternate
-            && error.redirect_reason() == Some("redirect_domain");
-        let action =
-            if !self.refreshed && (rejected || matches!(error.kind, "expired" | "forbidden")) {
-                self.refreshed = true;
-                self.alternates = 0;
-                Recovery::Refresh
-            } else if has_alternate
-                && matches!(
-                    error.kind,
-                    "network"
-                        | "timeout"
-                        | "eof"
-                        | "not_found"
-                        | "invalid_input"
-                        | "invalid_data"
-                        | "no_video"
-                        | "queue_stalled"
-                        | "unsupported_codec"
-                        | "expired"
-                        | "forbidden"
-                )
-            {
-                self.alternates += 1;
-                Recovery::Alternate
-            } else {
-                return None;
-            };
+        // 抖音的公开 FLV 校验 CDN 域名，HLS 备线只允许同源。两条线路均拒绝
+        // 跳转时，最后的 redirect_origin 不能掩盖前面 FLV 的 redirect_domain。
+        let reason = error.redirect_reason();
+        let rejected = matches!(site, "bilibili" | "douyin") && reason == Some("redirect_domain");
+        self.douyin_flv_rejected |= site == "douyin" && rejected;
+        let blocked_backup =
+            site == "douyin" && self.douyin_flv_rejected && reason == Some("redirect_origin");
+        let refresh_routes = !has_alternate && (rejected || blocked_backup);
+        let action = if !self.refreshed
+            && (refresh_routes || matches!(error.kind, "expired" | "forbidden"))
+        {
+            self.refreshed = true;
+            self.alternates = 0;
+            Recovery::Refresh
+        } else if has_alternate
+            && matches!(
+                error.kind,
+                "network"
+                    | "timeout"
+                    | "eof"
+                    | "not_found"
+                    | "invalid_input"
+                    | "invalid_data"
+                    | "no_video"
+                    | "queue_stalled"
+                    | "unsupported_codec"
+                    | "expired"
+                    | "forbidden"
+            )
+        {
+            self.alternates += 1;
+            Recovery::Alternate
+        } else {
+            return None;
+        };
         self.reopens += 1;
         Some(action)
     }
@@ -572,6 +579,41 @@ mod tests {
         assert_eq!(retries.next("bilibili", 2, error), None);
         error.kind = "expired";
         assert_eq!(retries.next("bilibili", 2, error), None);
+    }
+
+    #[test]
+    fn douyin_flv_then_cross_origin_hls_refreshes_once_after_last_backup() {
+        let flv = player_ffmpeg::MediaError {
+            stage: "network",
+            kind: "invalid_input",
+            native_code: Some(302),
+            description: "redirect_domain",
+        };
+        let hls = player_ffmpeg::MediaError {
+            description: "redirect_origin",
+            ..flv
+        };
+        let mut retries = Retries::default();
+        assert_eq!(retries.next("douyin", 3, flv), Some(Recovery::Alternate));
+        assert_eq!(retries.next("douyin", 3, hls), Some(Recovery::Alternate));
+        assert_eq!(retries.next("douyin", 3, hls), Some(Recovery::Refresh));
+        assert_eq!(retries.next("douyin", 2, flv), Some(Recovery::Alternate));
+        assert_eq!(retries.next("douyin", 2, hls), None);
+
+        // 单独的 HLS 拒绝、其他站点或不同的拒绝原因不增加原站请求。
+        assert_eq!(Retries::default().next("douyin", 1, hls), None);
+        for site in ["bilibili", "huya", "douyu"] {
+            let mut retries = Retries::default();
+            assert_eq!(retries.next(site, 2, flv), Some(Recovery::Alternate));
+            assert_eq!(retries.next(site, 2, hls), None);
+        }
+        let mut retries = Retries::default();
+        assert_eq!(retries.next("douyin", 2, flv), Some(Recovery::Alternate));
+        let malformed = player_ffmpeg::MediaError {
+            description: "redirect_format",
+            ..flv
+        };
+        assert_eq!(retries.next("douyin", 2, malformed), None);
     }
 
     #[test]

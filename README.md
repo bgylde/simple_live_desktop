@@ -8,6 +8,7 @@
 
 [![Windows x64](https://img.shields.io/badge/Windows-x64-0078D4)](#下载与安装)
 [![macOS Apple Silicon](https://img.shields.io/badge/macOS-Apple%20Silicon-333333?logo=apple)](#下载与安装)
+[![Linux x86_64](https://img.shields.io/badge/Linux-x86__64-32658a?logo=linux&logoColor=white)](#下载与安装)
 [![Rust](https://img.shields.io/badge/Rust-GPUI-B75735?logo=rust&logoColor=white)](Cargo.toml)
 [![GPL](https://img.shields.io/badge/License-GPL--3.0--only-8A3891?logo=gnu&logoColor=white)](LICENSE)
 
@@ -84,12 +85,16 @@ Simple Live 桌面版由 AI 使用 Rust 编写。
 | Windows x64 | `*-windows-x64-setup.exe` | 运行安装程序，从开始菜单打开 Simple Live |
 | Windows x64 免安装版 | `*-windows-x64.zip` | 完整解压，双击 `Simple Live.exe` |
 | macOS · Apple Silicon | `*-macos-arm64.dmg` | 打开磁盘映像，将 `Simple Live.app` 拖入“应用程序” |
+| Linux x86_64 · Debian 格式 | `*-linux-x64.deb` | 在下载目录执行 `sudo apt install ./simple_live_desktop-*-linux-x64.deb` |
+| Linux x86_64 · 便携版 | `*-linux-x64.tar.gz` | 完整解压后运行 `./simple_live_desktop/simple_live_desktop` |
+
+Linux 支持 Wayland 和 X11。安装包以 Ubuntu 24.04 为构建基线，需要兼容的系统库和 PulseAudio 或 PipeWire 的 PulseAudio 服务。各版本的可用附件以发布页为准。原生 Linux 与 WSL2 的使用和构建步骤见 [Linux 构建指南](docs/build.md#linux-x86_64)。
 
 Windows 安装版可直接覆盖升级，安装程序会更新旧快捷方式。macOS 上的 Flutter 版与 Rust 版同名，若要同时保留，请将两版放在不同文件夹中。
 
 Simple Live 启动后会在后台检查更新。发现新版本时，点击「更新」即可在浏览器打开 GitHub 发布页，自行下载安装包。你也可以在「设置 → 关于」中手动检查更新或关闭启动检查。GitHub 直连失败时，客户端会通过 jsDelivr 查询版本标签。标签可能早于安装包发布，实际版本以发布页为准。离线模式不会联网检查。
 
-Windows 需要支持 D3D11 的图形设备。播放器优先使用 Windows D3D11VA 或 macOS VideoToolbox，遇到兼容性问题可以在设置里切换到软件解码。安装包已包含所需的 FFmpeg 动态库。
+Windows 需要支持 D3D11 的图形设备。播放器在 Windows 上优先使用 D3D11VA，在 macOS 上使用 VideoToolbox，在 Linux 上依次尝试 NVDEC 和 VA-API。遇到兼容性问题可以在设置里切换到软件解码。Windows 和 macOS 安装包已包含所需的 FFmpeg 动态库。
 
 Windows 安装包未进行代码签名，macOS 应用使用临时签名，未经 Apple 公证。请从可信来源下载，可用同名 `.sha256` 文件核对下载完整性。
 
@@ -101,12 +106,12 @@ Windows 安装包未进行代码签名，macOS 应用使用临时签名，未经
 
 | 操作 | 快捷键 |
 | --- | --- |
-| 搜索 | Windows `Ctrl + F` · macOS `⌘ + F` |
+| 搜索 | Windows 和 Linux `Ctrl + F` · macOS `⌘ + F` |
 | 暂停或重新连接直播 | `空格` |
 | 静音、调节音量 | `M`、`↑` / `↓` |
 | 清晰度、线路 | `Q`、`N` |
 | 弹幕、播放信息 | `D`、`I` |
-| 铺满窗口、全屏、置顶小窗 | `W`、`F`、`T` |
+| 铺满窗口、全屏、小窗 | `W`、`F`、`T`，Linux 的小窗置顶由窗口管理器控制 |
 | 关闭面板、退出全屏或返回 | `Esc` |
 
 ### 备份、迁移与同步
@@ -126,7 +131,7 @@ Windows 安装包未进行代码签名，macOS 应用使用临时签名，未经
 
 局域网传输使用明文 HTTP，请只在可信网络中开启。离开局域网页面会停止接收。如未发现设备，请检查系统的本地网络权限、UDP `23235` 和 TCP `23234` 端口，或手动输入 IP。
 
-**跨端备份注意事项**　桌面版不会将账号、Cookie 或 WebDAV 密码写入备份。上传 ZIP 会替换整个远端文件，包括原 Flutter 备份中的账号和设置。Flutter 版导入配置时也会重建原设置，请先另存原文件。WebDAV 的用户名和密码可在 Windows 凭据管理器或 macOS 钥匙串中按页面提示配置。
+**跨端备份注意事项**　桌面版不会将账号、Cookie 或 WebDAV 密码写入备份。上传 ZIP 会替换整个远端文件，包括原 Flutter 备份中的账号和设置。Flutter 版导入配置时也会重建原设置，请先另存原文件。WebDAV 的用户名和密码可在 Windows 凭据管理器、macOS 钥匙串或 [Linux 系统密钥环](docs/build.md#本地数据与凭据)中按页面提示配置。
 
 ## 🛠 开发与反馈
 

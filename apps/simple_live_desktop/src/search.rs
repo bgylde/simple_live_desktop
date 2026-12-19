@@ -24,7 +24,7 @@ impl FieldOwner for Home {
 impl Home {
     // 搜索、设置和同步共用输入法状态，同一帧只能有一个编辑框挂到窗口上。
     pub(super) fn toolbar_search(&self) -> bool {
-        cfg!(target_os = "macos")
+        cfg!(not(windows))
             && !self.prefs.top_nav
             && !self.page.detail()
             && self.offair.is_none()

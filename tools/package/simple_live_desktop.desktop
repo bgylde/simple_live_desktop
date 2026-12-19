@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Simple Live
+GenericName=Live Stream Player
+GenericName[zh_CN]=直播播放器
+Comment=Browse live streams and watch with live comments
+Comment[zh_CN]=浏览直播间、观看直播与弹幕
+Exec=simple_live_desktop
+Icon=simple_live_desktop
+Terminal=false
+Categories=AudioVideo;Video;Player;
+Keywords=live;stream;danmaku;
+Keywords[zh_CN]=直播;弹幕;
+StartupWMClass=simple_live_desktop

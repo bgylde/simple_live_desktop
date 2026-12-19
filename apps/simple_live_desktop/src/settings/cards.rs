@@ -5,8 +5,8 @@ fn heading(name: &'static str) -> Div {
     div()
         .h(px(36.))
         .pl(px(4.))
-        .text_size(px(if cfg!(target_os = "macos") { 15. } else { 18. }))
-        .when(cfg!(target_os = "macos"), |el| {
+        .text_size(px(if cfg!(not(windows)) { 15. } else { 18. }))
+        .when(cfg!(not(windows)), |el| {
             el.font_weight(gpui::FontWeight::SEMIBOLD)
         })
         .line_height(px(24.))
@@ -77,7 +77,7 @@ impl Home {
                 .items_center()
                 .justify_between()
                 .gap(px(8.))
-                .h(px(if cfg!(target_os = "macos") {
+                .h(px(if cfg!(not(windows)) {
                     if help.is_empty() { 46. } else { 58. }
                 } else {
                     62.
@@ -163,9 +163,9 @@ impl Home {
             );
             let mut card = div()
                 .px(px(10.))
-                .rounded(px(if cfg!(target_os = "macos") { 10. } else { 4. }))
+                .rounded(px(if cfg!(not(windows)) { 10. } else { 4. }))
                 .border_1()
-                .when(cfg!(target_os = "macos"), |el| {
+                .when(cfg!(not(windows)), |el| {
                     el.when(group.is_none(), |el| {
                         el.rounded_t_none()
                             .when(self.form.active != Some(row), |el| el.border_t_0())

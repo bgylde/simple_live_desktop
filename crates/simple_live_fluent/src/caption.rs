@@ -1,10 +1,20 @@
-//! Windows 自绘标题栏和 macOS 原生标题栏下的页面导航。
+//! Windows 自绘标题栏和 macOS、Linux 工具栏。
 #[cfg(windows)]
 use super::{button_base, glyph};
 use gpui::{AnyElement, Div, Image, ImageFormat, Rgba, SharedString, Window, div, prelude::*, px};
 #[cfg(windows)]
 use gpui::{WindowControlArea, img, rgb, rgba};
 use std::sync::{Arc, OnceLock};
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::resize_handles;
+
+#[cfg(not(target_os = "linux"))]
+pub fn resize_handles(_: &Window) -> impl Iterator<Item = Div> {
+    std::iter::empty()
+}
 
 /// 系统窗口列表中的标题。应用内的工具栏仍可只显示当前页面名。
 pub fn window_title(page: impl std::fmt::Display) -> String {
@@ -13,7 +23,7 @@ pub fn window_title(page: impl std::fmt::Display) -> String {
 
 #[cfg(windows)]
 pub const HEIGHT: f32 = 32.;
-#[cfg(target_os = "macos")]
+#[cfg(not(windows))]
 pub const HEIGHT: f32 = 46.;
 #[cfg(target_os = "macos")]
 pub const WINDOW_BUTTONS_WIDTH: f32 = 88.;
@@ -28,7 +38,16 @@ pub fn titlebar(title: &'static str) -> gpui::TitlebarOptions {
     }
 }
 
-#[cfg(target_os = "macos")]
+/// 优先使用系统装饰，尊重桌面环境的标题栏和窗口按钮布局。
+#[cfg(target_os = "linux")]
+pub fn titlebar(title: &'static str) -> gpui::TitlebarOptions {
+    gpui::TitlebarOptions {
+        title: Some(title.into()),
+        ..Default::default()
+    }
+}
+
+#[cfg(not(windows))]
 pub fn toolbar(
     window: &Window,
     text: Rgba,
@@ -37,14 +56,34 @@ pub fn toolbar(
     leading: Option<AnyElement>,
     trailing: Option<AnyElement>,
 ) -> Div {
+    #[cfg(target_os = "macos")]
+    let inset = if window.is_fullscreen() {
+        10.
+    } else {
+        WINDOW_BUTTONS_WIDTH
+    };
+    #[cfg(target_os = "linux")]
+    let inset = 10.;
     let foreground = if window.is_window_active() { text } else { dim };
     let drag = || {
-        div()
-            .h_full()
+        let area = div();
+        #[cfg(target_os = "linux")]
+        let area = area.on_mouse_down(gpui::MouseButton::Right, |e, w, cx| {
+            if !w.is_fullscreen() && w.window_controls().window_menu {
+                w.show_window_menu(e.position);
+                cx.stop_propagation();
+            }
+        });
+        area.h_full()
             .on_mouse_down(gpui::MouseButton::Left, |e, w, cx| {
                 if !w.is_fullscreen() {
                     if e.click_count == 2 {
+                        #[cfg(target_os = "macos")]
                         w.titlebar_double_click();
+                        #[cfg(target_os = "linux")]
+                        if w.is_resizable() && w.window_controls().maximize {
+                            w.zoom_window();
+                        }
                     } else if e.click_count == 1 {
                         w.start_window_move();
                     }
@@ -52,7 +91,7 @@ pub fn toolbar(
                 cx.stop_propagation();
             })
     };
-    div()
+    let bar = div()
         .w_full()
         .h(px(HEIGHT))
         .flex_none()
@@ -61,11 +100,7 @@ pub fn toolbar(
         .font_family(crate::UI_FONT)
         .text_size(px(14.))
         .text_color(foreground)
-        .child(drag().flex_none().w(px(if window.is_fullscreen() {
-            10.
-        } else {
-            WINDOW_BUTTONS_WIDTH
-        })))
+        .child(drag().flex_none().w(px(inset)))
         .when_some(leading, |bar, element| bar.child(element))
         .child(
             drag()
@@ -83,8 +118,10 @@ pub fn toolbar(
                         .child(title.into()),
                 ),
         )
-        .when_some(trailing, |bar, element| bar.child(element))
-        .child(drag().flex_none().w(px(14.)))
+        .when_some(trailing, |bar, element| bar.child(element));
+    #[cfg(target_os = "linux")]
+    let bar = bar.children(linux::window_buttons(window, foreground));
+    bar.child(drag().flex_none().w(px(14.)))
 }
 
 pub struct Caption {
@@ -111,7 +148,7 @@ impl Caption {
     }
 
     pub fn with_logo(title: impl Into<SharedString>, logo: Arc<Image>) -> Self {
-        #[cfg(target_os = "macos")]
+        #[cfg(not(windows))]
         let _ = logo;
         Self {
             title: title.into(),
@@ -120,8 +157,8 @@ impl Caption {
         }
     }
 
-    #[cfg(target_os = "macos")]
-    pub fn mac_heading(&self) -> SharedString {
+    #[cfg(not(windows))]
+    pub fn heading(&self) -> SharedString {
         self.title.clone()
     }
 

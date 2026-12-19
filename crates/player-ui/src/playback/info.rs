@@ -193,14 +193,23 @@ impl Player {
                 "视频",
                 format!("{} · {} × {}", codec(v.codec), v.width, v.height),
             ));
-            let decoder = if v.hardware {
-                "VideoToolbox 硬解"
+            let decoder = if let Some(backend) = v.hardware {
+                super::hardware_label(backend)
             } else if self.fallback || self.playback.options.decoder == DecoderMode::Auto {
                 "软件解码 · 自动回退"
             } else {
                 "软件解码"
             };
             rows.push(row("解码器", decoder));
+            #[cfg(target_os = "linux")]
+            if let Some(gpu) = &self.gpu {
+                let kind = if gpu.is_software_emulated {
+                    "软件"
+                } else {
+                    "GPU"
+                };
+                rows.push(row("渲染", format!("{kind} · {}", gpu.device_name)));
+            }
             // 直播探测额外过滤了过高的时间基频率，不能用未过滤的值替代。
             let fps = if live {
                 tracks.and_then(|t| t.fps)

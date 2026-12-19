@@ -215,14 +215,14 @@ impl Video {
         )
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub fn decode_with_mode(
         self,
         mode: player_core::DecoderMode,
         cancelled: &AtomicBool,
         on_frame: impl FnMut(Frame) -> bool,
     ) -> Result<DecodeStats, MediaError> {
-        crate::videotoolbox::run(|| Ok(Feed::Live(&self.0)), mode, cancelled, on_frame)
+        crate::accelerated::run(|| Ok(Feed::Live(&self.0)), mode, cancelled, on_frame)
     }
 
     #[cfg(windows)]

@@ -143,6 +143,8 @@ impl Account {
                 Command::Save => "已保存到 macOS 钥匙串",
                 #[cfg(windows)]
                 Command::Save => "已保存到 Windows 凭据管理器",
+                #[cfg(target_os = "linux")]
+                Command::Save => "已保存到系统密钥环",
                 Command::ConfirmForget => "已清除保存的登录信息",
                 _ => "没有保存的登录信息",
             }
@@ -281,8 +283,8 @@ impl Home {
                     if h.account.can_resume && op == Command::Save && result.is_ok() {
                         h.save_setting(RESUME, "1", cx);
                     }
-                    // 用户拒绝访问、删除了钥匙串项或登录失效后，避免每次启动重复弹窗。
-                    #[cfg(target_os = "macos")]
+                    // 用户拒绝访问、删除了系统凭据或登录失效后，避免每次启动重复弹窗。
+                    #[cfg(not(windows))]
                     if h.account.can_resume
                         && op == Command::Restore
                         && matches!(
@@ -374,6 +376,11 @@ impl Home {
             .when(cfg!(target_os = "macos") && !a.demo, |el| {
                 el.child(div().text_size(px(12.)).text_color(p.dim).child(
                     "扫码后默认仅本次登录。保存、恢复或清除登录时，系统可能请求访问钥匙串。",
+                ))
+            })
+            .when(cfg!(target_os = "linux") && !a.demo, |el| {
+                el.child(div().text_size(px(12.)).text_color(p.dim).child(
+                    "扫码后默认仅本次登录。保存或恢复登录需解锁系统密钥环（Secret Service）。",
                 ))
             })
             .when(!a.state.is_empty(), |el| {

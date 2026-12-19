@@ -1,29 +1,38 @@
 pub mod cli;
-#[cfg(target_os = "macos")]
-mod macos;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod palette;
-#[cfg(all(any(windows, target_os = "macos"), feature = "client"))]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod playback;
+#[cfg(all(
+    any(windows, target_os = "macos", target_os = "linux"),
+    feature = "client"
+))]
 mod station;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub use palette::Palette;
+#[cfg(target_os = "linux")]
+pub use playback::CloseWindow;
 #[cfg(all(target_os = "macos", feature = "client"))]
-pub use macos::{FindRoom, GoBack, ShowPreferences};
+pub use playback::{FindRoom, GoBack, ShowPreferences};
 #[cfg(all(target_os = "macos", feature = "ui-checks"))]
-pub use macos::{
+pub use playback::{
     FullScreen, ToggleInfo, ToggleMini, ToggleWindowFill, check_video_layout, set_mini_pointer,
 };
-#[cfg(all(target_os = "macos", feature = "client"))]
-pub use macos::{PlayerHost, PreparedStation, opening_surface};
-#[cfg(target_os = "macos")]
-pub use macos::{headless, run};
-#[cfg(target_os = "macos")]
-pub use palette::Palette;
-#[cfg(all(target_os = "macos", feature = "client"))]
+#[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "client"))]
+pub use playback::{PlayerHost, PreparedStation, opening_surface};
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub use playback::{headless, run};
+#[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "client"))]
 pub use station::Station;
 #[cfg(windows)]
 mod decoder;
 #[cfg(windows)]
 mod room;
-#[cfg(all(any(windows, target_os = "macos"), test, feature = "client"))]
+#[cfg(all(
+    any(windows, target_os = "macos", target_os = "linux"),
+    test,
+    feature = "client"
+))]
 mod station_probe;
 
 #[cfg(windows)]
@@ -37,7 +46,7 @@ struct GlyphSource(std::sync::Arc<dyn gpui::PlatformTextSystem>);
 impl gpui::Global for GlyphSource {}
 
 /// 两个宿主共用平台实例的字体表，避免使用另一张字体表解释 GPUI 的 FontId。
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub fn run_application(start: impl FnOnce(&mut gpui::App) + 'static) {
     let platform = gpui_platform::current_platform(false);
     #[cfg(windows)]
@@ -48,12 +57,14 @@ pub fn run_application(start: impl FnOnce(&mut gpui::App) + 'static) {
             #[cfg(windows)]
             cx.set_global(source);
             #[cfg(target_os = "macos")]
-            macos::install_menu(cx);
+            playback::install_menu(cx);
+            #[cfg(target_os = "linux")]
+            cx.bind_keys([gpui::KeyBinding::new("ctrl-w", CloseWindow, None)]);
             start(cx);
         });
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub fn output(path: &std::path::Path) -> anyhow::Result<std::io::BufWriter<std::fs::File>> {
     use anyhow::Context;
     if let Some(parent) = path.parent() {

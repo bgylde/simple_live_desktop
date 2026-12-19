@@ -1,62 +1,62 @@
-//! Windows 和 macOS 桌面入口。只使用独立数据目录和显式导入的 UWP 快照。
+//! 桌面入口。只使用独立数据目录和显式导入的 UWP 快照。
 #![forbid(unsafe_code)]
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod actions;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod catalog;
 mod cli;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod covers;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod entry;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod exchange;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod import_report;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod library;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod login;
 mod model;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod navigation;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod offair;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod remote;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod room_entry;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod search;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod settings;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod transition;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod updates;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod view;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 use simple_live_fluent::{
     APP_NAME,
     backdrop::{Backdrop, Material, State as MaterialState},
 };
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn main() {
-    eprintln!("桌面客户端需要 Windows 或 macOS");
+    eprintln!("桌面客户端需要 Windows、macOS 或 Linux");
 }
 
 use cli::Args;
 #[cfg(windows)]
 use gpui::TitlebarOptions;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 use gpui::{
     App, Bounds, Context, FocusHandle, Image, ImageFormat, UniformListScrollHandle, Window,
     WindowBounds, WindowOptions, prelude::*, px, size,
 };
 use model::*;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 use player_ui::{
     Palette, PlayerHost,
     cli::{Options, Theme},
@@ -74,16 +74,60 @@ mod macos_checks;
 #[cfg(all(windows, feature = "ui-checks"))]
 mod scenes;
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(target_os = "linux")]
+fn linux_data_home(xdg: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
+    // XDG 路径必须是绝对路径，避免从不同目录启动时产生多份数据库。
+    xdg.filter(|p| p.is_absolute()).or_else(|| {
+        home.filter(|p| p.is_absolute())
+            .map(|p| p.join(".local/share"))
+    })
+}
+
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn default_data_dir() -> Option<PathBuf> {
     #[cfg(windows)]
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
     #[cfg(target_os = "macos")]
     let base = std::env::home_dir().map(|dir| dir.join("Library/Application Support"));
+    #[cfg(target_os = "linux")]
+    let base = linux_data_home(
+        std::env::var_os("XDG_DATA_HOME").map(PathBuf::from),
+        std::env::home_dir(),
+    );
     base.map(|dir| dir.join(env!("CARGO_PKG_NAME")))
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+fn desktop_window_options() -> WindowOptions {
+    // X11 的窗口图标需要 RGBA 像素。启动时解码一次，独立播放窗口共享。
+    #[cfg(target_os = "linux")]
+    static ICON: std::sync::LazyLock<Option<Arc<image::RgbaImage>>> =
+        std::sync::LazyLock::new(|| {
+            image::load_from_memory(&simple_live_fluent::caption::app_icon().bytes)
+                .ok()
+                .map(|image| Arc::new(image.into_rgba8()))
+        });
+    WindowOptions {
+        inactive_frame_interval: None,
+        #[cfg(target_os = "linux")]
+        app_id: Some(env!("CARGO_PKG_NAME").into()),
+        #[cfg(target_os = "linux")]
+        icon: ICON.clone(),
+        #[cfg(target_os = "linux")]
+        window_decorations: Some(gpui::WindowDecorations::Server),
+        #[cfg(not(windows))]
+        titlebar: Some(simple_live_fluent::caption::titlebar(APP_NAME)),
+        #[cfg(windows)]
+        titlebar: Some(TitlebarOptions {
+            title: Some(APP_NAME.into()),
+            appears_transparent: true,
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn main() -> anyhow::Result<()> {
     let Some(args) = cli::parse(std::env::args_os().skip(1))? else {
         return Ok(());
@@ -142,6 +186,7 @@ fn main() -> anyhow::Result<()> {
     let db = Arc::new(Mutex::new(store));
     let failed = Arc::new(AtomicBool::new(false));
     let closed = failed.clone();
+    let options = desktop_window_options();
     player_ui::run_application(move |cx: &mut App| {
         #[cfg(all(windows, feature = "ui-checks"))]
         if args.offline
@@ -156,17 +201,8 @@ fn main() -> anyhow::Result<()> {
         let opening = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                inactive_frame_interval: None,
                 window_min_size: Some(size(px(480.), px(320.))),
-                #[cfg(target_os = "macos")]
-                titlebar: Some(simple_live_fluent::caption::titlebar(APP_NAME)),
-                #[cfg(windows)]
-                titlebar: Some(TitlebarOptions {
-                    title: Some(APP_NAME.into()),
-                    appears_transparent: true,
-                    ..Default::default()
-                }),
-                ..Default::default()
+                ..options
             },
             move |window, cx| {
                 cx.new(move |cx| {
@@ -200,7 +236,33 @@ fn main() -> anyhow::Result<()> {
     host.finish().and(writer.finish())
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn linux_uses_only_absolute_data_paths() {
+    let home = Some(PathBuf::from("/home/demo"));
+    let xdg = Some(PathBuf::from("/data/中文 目录"));
+    assert_eq!(linux_data_home(xdg.clone(), home.clone()), xdg);
+    for invalid in [None, Some("".into()), Some("relative/path".into())] {
+        assert_eq!(
+            linux_data_home(invalid, home.clone()),
+            Some("/home/demo/.local/share".into())
+        );
+    }
+    assert!(linux_data_home(None, None).is_none());
+    assert!(linux_data_home(None, Some("relative".into())).is_none());
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn linux_desktop_and_room_share_the_same_window_identity() {
+    let desktop = desktop_window_options();
+    let room = desktop_window_options();
+    assert_eq!(desktop.app_id.as_deref(), Some(env!("CARGO_PKG_NAME")));
+    assert_eq!(room.app_id, desktop.app_id);
+    assert!(Arc::ptr_eq(&desktop.icon.unwrap(), &room.icon.unwrap()));
+}
+
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 #[derive(Clone)]
 struct Prefs {
     site: usize,
@@ -214,7 +276,7 @@ struct Prefs {
     auto_update_check: bool,
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 impl Prefs {
     fn load(store: &simple_live_store::Store, site: usize) -> anyhow::Result<Self> {
         let theme = match store.setting("theme")?.as_deref() {
@@ -274,7 +336,7 @@ impl Drop for Pending {
     }
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 struct Home {
     catalog: catalog::Catalog,
     navigation: navigation::Navigation,
@@ -328,7 +390,7 @@ struct Home {
     trace: Option<(&'static str, bool, bool)>,
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 impl Home {
     fn new(
         start: room_entry::Start,

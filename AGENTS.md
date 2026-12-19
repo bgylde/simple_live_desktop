@@ -9,17 +9,17 @@
 | `apps/simple_live_desktop/src/` | GPUI 启动、命令行、导航、目录、关注、历史、设置与同步页面 |
 | `crates/simple_live_sites/` | 站点适配、房间解析、播放线路与账号 |
 | `crates/simple_live_chat/`、`simple_live_danmaku/` | 站点消息协议、弹幕排版与过滤 |
-| `crates/simple_live_fluent/` | 两个平台共享的控件、主题、窗口标题栏 |
+| `crates/simple_live_fluent/` | 桌面平台共享的控件、主题、窗口标题栏 |
 | `crates/simple_live_store/`、`simple_live_exchange/`、`simple_live_sync/` | SQLite、列表交换、旧版迁移、局域网同步与 WebDAV 备份 |
-| `crates/player-ui/` | 播放器界面及独立诊断程序 `player-demo`，Windows 和 macOS 分别从 `room.rs` 和 `macos.rs` 进入 |
+| `crates/player-ui/` | 播放器界面及独立诊断程序 `player-demo`，Windows 从 `room.rs` 进入，macOS 和 Linux 共用 `playback/mod.rs` |
 | `crates/player-core/`、`player-net/`、`player-ffmpeg/` | 播放状态、流传输和解码 |
-| `crates/player-audio/`、`player-renderer/` | Windows 音频和 D3D11 渲染。macOS 的 Core Audio 和 Metal 逻辑在 `player-ui/src/macos/` |
+| `crates/player-audio/`、`player-renderer/` | Windows 音频和 D3D11 渲染。macOS 和 Linux 的音视频输出分别在 `player-ui/src/macos/` 和 `player-ui/src/linux/` |
 | `tools/`、`.github/workflows/` | 依赖构建、测试辅助、许可收集和发版 |
 | `vendor/gpui_renderer_d3d11/` | 本地 GPUI 补丁，保留上层界面与底层视频的合成顺序 |
 
 ## 构建与检查
 
-先按 [docs/build.md](docs/build.md) 准备原生工具和 FFmpeg。Windows 每次打开新终端后运行 `& ./tools/prepare-windows.ps1`。macOS 需设置 `FFMPEG_DIR` 和 `LIBCLANG_PATH`。使用 `rust-toolchain.toml` 固定的工具链。
+先按 [docs/build.md](docs/build.md) 准备原生工具和 FFmpeg。Windows 每次打开新终端后运行 `& ./tools/prepare-windows.ps1`。macOS 和 Linux 需设置 `FFMPEG_DIR` 和 `LIBCLANG_PATH`，Linux 源码构建还需将 FFmpeg 库目录放入 `LD_LIBRARY_PATH`。使用 `rust-toolchain.toml` 固定的工具链。
 
 ```sh
 cargo fmt --all --check

@@ -123,7 +123,7 @@ impl Room {
         self.menu.as_ref().is_some_and(|m| m.pane == pane)
     }
 
-    pub(in crate::macos) fn inline_chat(&self) -> bool {
+    pub(in crate::playback) fn inline_chat(&self) -> bool {
         self.visible && !self.compact
     }
 
@@ -214,7 +214,7 @@ impl Player {
         cx.notify();
     }
 
-    pub(in crate::macos) fn room_key(
+    pub(in crate::playback) fn room_key(
         &mut self,
         event: &KeyDownEvent,
         cx: &mut Context<Self>,
@@ -225,7 +225,7 @@ impl Player {
         let key = event.keystroke.key.as_str();
         let mods = event.keystroke.modifiers;
         let chat = room.showing(Pane::Chat) || (room.menu.is_none() && room.inline_chat());
-        if chat && room.chat.key(key, mods.platform, cx) {
+        if chat && room.chat.key(key, mods.secondary(cx), cx) {
             cx.notify();
             return true;
         }
@@ -275,7 +275,12 @@ impl Player {
         true
     }
 
-    pub(in crate::macos) fn room_body(&self, mut body: Div, p: Palette, cx: &Context<Self>) -> Div {
+    pub(in crate::playback) fn room_body(
+        &self,
+        mut body: Div,
+        p: Palette,
+        cx: &Context<Self>,
+    ) -> Div {
         let Some(room) = &self.room else {
             return body;
         };
@@ -288,7 +293,7 @@ impl Player {
         body
     }
 
-    pub(in crate::macos) fn room_controls(
+    pub(in crate::playback) fn room_controls(
         &self,
         mut bar: Div,
         width: f32,

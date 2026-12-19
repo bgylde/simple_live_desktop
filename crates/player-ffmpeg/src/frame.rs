@@ -1,5 +1,7 @@
 use crate::{MediaError, av, decode::VideoCodec};
-use player_core::{ColorMatrix, Plane, Yuv420, pts_micros};
+#[cfg(not(target_os = "linux"))]
+use player_core::Yuv420 as VideoView;
+use player_core::{ColorMatrix, Plane, pts_micros};
 use std::{
     mem::{self, MaybeUninit},
     slice,
@@ -118,7 +120,7 @@ pub(crate) struct FrameInfo {
     pub codec: VideoCodec,
     pub pts: Option<i64>,
     pub duration: i64,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     fps: [u32; 2],
     pub matrix: ColorMatrix,
     pub full_range: bool,
@@ -168,7 +170,7 @@ impl FrameInfo {
             codec: timing.codec,
             pts,
             duration,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             fps: timing.fps,
             matrix,
             full_range,
@@ -177,16 +179,52 @@ impl FrameInfo {
     }
 }
 
+/// Linux 的 swscale 可直接读取硬解回传的交错 UV，也可读取软件解码的独立 U、V。
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy)]
+pub enum Chroma<'a> {
+    Planar(Plane<'a>, Plane<'a>),
+    Interleaved(Plane<'a>),
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy)]
+pub struct VideoView<'a> {
+    pub width: u32,
+    pub height: u32,
+    pub y: Plane<'a>,
+    pub chroma: Chroma<'a>,
+    pub matrix: ColorMatrix,
+    pub full_range: bool,
+    pub sar: [u32; 2],
+}
+
+#[cfg(target_os = "linux")]
+impl VideoView<'_> {
+    pub fn validate(&self) -> bool {
+        let (cw, ch) = (self.width.div_ceil(2), self.height.div_ceil(2));
+        let size = |p: Plane<'_>| (p.width(), p.height());
+        !self.sar.contains(&0)
+            && size(self.y) == (self.width, self.height)
+            && match self.chroma {
+                Chroma::Planar(u, v) => size(u) == (cw, ch) && size(v) == (cw, ch),
+                Chroma::Interleaved(uv) => {
+                    cw.checked_mul(2) == Some(uv.width()) && uv.height() == ch
+                }
+            }
+    }
+}
+
 /// 独占帧头并保持引用计数，接收者仅能在本帧存活时借用 YUV 数据。
 pub struct Frame {
     lease: Lease,
     info: FrameInfo,
     pixel_format: &'static str,
-    #[cfg(target_os = "macos")]
-    videotoolbox: bool,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    hardware: Option<&'static str>,
 }
 
-// SAFETY: 只允许原生 H.264 或 HEVC 软解或从 VideoToolbox 复制的、有 AVBufferRef 支持的 CPU 帧。
+// SAFETY: 只允许原生 H.264 或 HEVC 软解或从硬件表面复制的、有 AVBufferRef 支持的 CPU 帧。
 // AVFrame 独占且不共享可变数据，AVBuffer 引用计数跨线程安全。没有自定义分配器、
 // 硬件表面或线程绑定回调。所有借用均短于帧，转移所有权后原线程不再使用帧头。
 unsafe impl Send for Frame {}
@@ -194,25 +232,32 @@ unsafe impl Send for Frame {}
 impl Frame {
     pub(crate) fn new(lease: Lease, info: FrameInfo) -> Result<Self, MediaError> {
         let f = lease.data();
-        let jpeg = f.format == av::AVPixelFormat::AV_PIX_FMT_YUVJ420P as i32;
-        if (!jpeg && f.format != av::AVPixelFormat::AV_PIX_FMT_YUV420P as i32)
-            || !f.hw_frames_ctx.is_null()
-        {
-            return Err(MediaError::new(
-                "decode",
-                "pixel_format",
-                "仅支持 8 位 YUV420P 软件帧",
-            ));
+        use av::AVPixelFormat::*;
+        if !f.hw_frames_ctx.is_null() {
+            return Err(MediaError::decode("硬件帧尚未回读"));
         }
+        let pixel_format = match f.format {
+            n if n == AV_PIX_FMT_YUV420P as i32 => "yuv420p",
+            n if n == AV_PIX_FMT_YUVJ420P as i32 => "yuvj420p",
+            #[cfg(target_os = "linux")]
+            n if n == AV_PIX_FMT_NV12 as i32 => "nv12",
+            _ => {
+                return Err(MediaError::new(
+                    "decode",
+                    "pixel_format",
+                    "仅支持 8 位 4:2:0 视频帧",
+                ));
+            }
+        };
         if f.crop_left | f.crop_right | f.crop_top | f.crop_bottom != 0 {
             return Err(MediaError::decode("仍有未应用的裁剪"));
         }
         let frame = Self {
             lease,
             info,
-            pixel_format: if jpeg { "yuvj420p" } else { "yuv420p" },
-            #[cfg(target_os = "macos")]
-            videotoolbox: false,
+            pixel_format,
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            hardware: None,
         };
         if !frame.checked_view().is_some_and(|v| v.validate()) {
             return Err(MediaError::decode("视频平面超出缓冲范围"));
@@ -220,27 +265,38 @@ impl Frame {
         Ok(frame)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub(crate) fn downloaded(
         mut lease: Lease,
         info: FrameInfo,
         cpu: RawFrame,
+        hardware: &'static str,
     ) -> Result<Self, MediaError> {
         // 交付前在解码线程释放硬件引用，保留原始时间、颜色和像素比例。
         lease.raw = cpu;
         let mut frame = Self::new(lease, info)?;
-        frame.videotoolbox = true;
+        frame.hardware = Some(hardware);
         Ok(frame)
     }
 
-    /// 仅从实际交付的硬件帧标记后端，自动回退后返回 false。
+    /// 仅记录实际交付此帧的硬件后端，自动回退软解后返回 None。
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub fn hardware_name(&self) -> Option<&'static str> {
+        self.hardware
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub fn is_hardware(&self) -> bool {
+        self.hardware.is_some()
+    }
+
     #[cfg(target_os = "macos")]
     pub fn is_videotoolbox(&self) -> bool {
-        self.videotoolbox
+        self.hardware == Some("videotoolbox")
     }
 
     /// 读取当前视频轨道的帧率，避免在播放中为信息面板再次打开文件。
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub fn source_fps(&self) -> Option<f64> {
         let [n, d] = self.info.fps;
         (n > 0 && d > 0).then(|| f64::from(n) / f64::from(d))
@@ -263,23 +319,29 @@ impl Frame {
         self.info.duration
     }
 
-    pub fn view(&self) -> Yuv420<'_> {
+    pub fn view(&self) -> VideoView<'_> {
         // new 已验证，之后没有能更改缓冲或几何信息的接口。
         self.checked_view().expect("已验证的只读视频帧")
     }
 
-    fn checked_view(&self) -> Option<Yuv420<'_>> {
+    fn checked_view(&self) -> Option<VideoView<'_>> {
         let f = self.lease.data();
         let (width, height) = (f.width as u32, f.height as u32);
         let (cw, ch) = (width.div_ceil(2), height.div_ceil(2));
-        Some(Yuv420 {
+        let y = self.plane(0, width, height)?;
+        Some(VideoView {
             width,
             height,
-            planes: [
-                self.plane(0, width, height)?,
-                self.plane(1, cw, ch)?,
-                self.plane(2, cw, ch)?,
-            ],
+            #[cfg(not(target_os = "linux"))]
+            planes: [y, self.plane(1, cw, ch)?, self.plane(2, cw, ch)?],
+            #[cfg(target_os = "linux")]
+            y,
+            #[cfg(target_os = "linux")]
+            chroma: if f.format == av::AVPixelFormat::AV_PIX_FMT_NV12 as i32 {
+                Chroma::Interleaved(self.plane(1, cw.checked_mul(2)?, ch)?)
+            } else {
+                Chroma::Planar(self.plane(1, cw, ch)?, self.plane(2, cw, ch)?)
+            },
             matrix: self.info.matrix,
             full_range: self.info.full_range,
             sar: self.info.sar,
@@ -301,7 +363,7 @@ impl Frame {
         let bytes = unsafe {
             slice::from_raw_parts(storage.data.add(start).cast::<MaybeUninit<u8>>(), len)
         };
-        // SAFETY: 仅接收原生解码成功且没有损坏标志的 YUV420P 帧。每行前 width 个
+        // SAFETY: 仅接收原生解码或硬解回读成功的 CPU 帧。每行前 width 个
         // 可见像素均由解码器写入，行间未初始化的填充不属于可见像素。
         unsafe { Plane::from_storage(bytes, stride, width, height) }
     }

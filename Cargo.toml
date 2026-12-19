@@ -46,6 +46,11 @@ simple_live_store = { path = "crates/simple_live_store" }
 simple_live_sync = { path = "crates/simple_live_sync" }
 
 gpui = { version = "=0.3.0", default-features = false }
+gpui_platform = { version = "=0.3.0", default-features = false }
+ffmpeg-sys-next = { version = "=8.1.0", default-features = false }
+libpulse-binding = "2.30"
+oo7 = { version = "=0.7.3", default-features = false, features = ["async-std", "native_crypto"] }
+smol = "2"
 getrandom = "0.4"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "server"] }

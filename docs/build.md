@@ -68,6 +68,98 @@ sh tools/release-macos.sh
 
 输出位于 `target/packages/`。默认使用本机临时签名，未接入 Developer ID 或 Apple 公证。当前 GitHub 工作流只生成 Apple Silicon 的 macOS 安装包。
 
+## Linux x86_64
+
+Linux 版使用 GPUI 的 Wayland 或 X11 后端，音频连接 PulseAudio 或 PipeWire 的 PulseAudio 兼容服务。桌面环境需要安装中文字体。以下以 Ubuntu 24.04 为例，适用于原生 Ubuntu 和 Windows 上已启用 WSLg 的 WSL2 Ubuntu。请在 Linux 终端中操作。
+
+### 使用安装包
+
+在仅包含本次下载的目录中，运行 `sudo apt install ./simple_live_desktop-*-linux-x64.deb` 后可在应用菜单中找到 Simple Live，终端命令为 `simple_live_desktop`。便携版可用 `tar -xzf simple_live_desktop-*-linux-x64.tar.gz` 解压，再运行 `./simple_live_desktop/simple_live_desktop`。两种包都自带私有 FFmpeg 库。保留便携版的 `lib/` 目录，无需自行设置 `LD_LIBRARY_PATH`。
+
+发行构建以 Ubuntu 24.04 的 glibc 和 OpenSSL 3 为基线。较旧系统可以尝试从源码构建。便携包依赖系统的 libpulse、libva、字体、Wayland 和 X11 客户端库以及 Vulkan 或 OpenGL 图形驱动。依赖列表见[打包脚本](../tools/package-linux.sh)内的 `Depends`。
+
+### 从源码构建
+
+```sh
+sudo apt update
+sudo apt install build-essential pkg-config curl ca-certificates clang llvm libclang-dev nasm libssl-dev \
+    libva-dev libffmpeg-nvenc-dev libpulse-dev libfontconfig1-dev libfreetype-dev \
+    libwayland-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+    libegl1 libgl1-mesa-dri libvulkan1 mesa-vulkan-drivers fonts-noto-cjk
+```
+
+安装 [rustup](https://rustup.rs/) 后从仓库根目录构建。脚本校验与其他平台同一版本的 FFmpeg 源码，构建包含 libswscale、NVDEC 和 VA-API 的共享库。构建不需要连接显卡，运行时硬解依赖主机的驱动和设备权限。
+
+```sh
+export FFMPEG_DIR="$PWD/target/ffmpeg-linux"
+export LIBCLANG_PATH="$(llvm-config --libdir)"
+export LD_LIBRARY_PATH="$FFMPEG_DIR/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+sh tools/build-ffmpeg-linux.sh
+cargo build --locked --release --workspace
+cargo run --locked --release -- --offline --data-dir target/test-profile
+```
+
+新终端中重新执行三个 `export` 即可复用 SDK。若没有 `llvm-config`，可直接将 `LIBCLANG_PATH` 设为包含 `libclang.so` 的目录，例如 `/usr/lib/llvm-18/lib`。也可以用 `FFMPEG_ARCHIVE` 指定已下载的同一份源代码归档。运行时要能找到与构建头文件版本匹配的动态库。
+
+### 在 WSL2 中运行
+
+在 WSL2 中建议将仓库或至少编译缓存放在 Linux 文件系统中。Windows 挂载目录中的工作区可在上述构建步骤前设置 `CARGO_TARGET_DIR="$HOME/.cache/simple_live_desktop/target/build"` 并导出，`FFMPEG_DIR` 同样可以指向 Linux 文件系统中的绝对路径。
+
+如果默认窗口使用 `llvmpipe`，在具备 `/dev/dxg` 和 Mesa D3D12 的 WSLg 上可对单个进程尝试 X11 加速。双显卡可将 `NVIDIA` 换成 `AMD`，此变量只选择 Mesa 的渲染设备。原生 Linux 通常无需指定这些变量。
+
+```sh
+env -u WAYLAND_DISPLAY GALLIUM_DRIVER=d3d12 MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA \
+    cargo run --locked --release -- --offline --data-dir target/test-profile
+```
+
+WSLg 刚启动或音频通道中断时，播放器会自动尝试重连并跳过已过时的音频。退出时 `audio_failed` 为真表示当时仍无可用音频。以下静音测试检查输出时钟、暂停恢复、连续断开、流停读和取消，无需媒体文件。
+
+```sh
+cargo test --locked --release -p player-ui --lib playback::audio::tests -- --ignored
+```
+
+### 播放验证
+
+使用本地 H.264 或 HEVC Main 8 位 4:2:0 文件，带 AAC 音轨时可一并检查声音。以下示例假定文件位于 `target/fixtures/video.mp4`。
+
+```sh
+export SIMPLE_LIVE_DESKTOP_LINUX_FIXTURE="$PWD/target/fixtures/video.mp4"
+cargo run --locked --release -p player-ui --bin player-demo -- \
+    --input "$SIMPLE_LIVE_DESKTOP_LINUX_FIXTURE" --decoder auto --muted --seconds 10
+cargo test --locked --release -p player-ffmpeg fixture_linux_hardware -- --ignored --nocapture
+```
+
+按 I 查看解码器、渲染设备和跳帧数，空格暂停或恢复，F 切换全屏，T 切换紧凑小窗，Esc 返回，Ctrl+W 关闭窗口。小窗是否置顶由窗口管理器控制。自动模式会先尝试 NVDEC 和 VA-API，硬解不可用时可回退软件解码。`--decoder hardware` 要求硬解成功，`--decoder software` 强制软解。VA-API 需要能访问 DRM 渲染节点和匹配的驱动。解码器将硬解帧回读至内存，swscale 直接将 NV12 缩放并转成 BGRA，再由 GPUI 合成视频与弹幕。退出时检查 `decoder`、`hardware_frames`、`gpu`、`software_renderer` 和 `submitted_frames`，分别确认解码与窗口渲染路径。
+
+### 打包与离线验收
+
+在上述依赖基础上，准备 Python 3.11 或更新版本、Rust 标准库许可和打包工具。脚本会构建 FFmpeg，测试工作区，构建默认特性的客户端，在副本中写入相对动态库路径，验证两种成品，并将包、FFmpeg 源码及 SHA-256 校验文件写入 `target/packages/`。可设置 `FFMPEG_ARCHIVE` 复用源码归档。只想重新打包已构建的同版本程序和 SDK 时，运行 `sh tools/package-linux.sh`。
+
+```sh
+sudo apt install python3 binutils dpkg gzip patchelf desktop-file-utils
+rustup component add rust-docs
+sh tools/release-linux.sh
+```
+
+下列检查使用隔离的 D-Bus 和临时密钥环，并在虚拟 X11 桌面上分别从两种包启动客户端，播放合成视频、暂停恢复、打开信息面板、返回目录及关闭。测试不连接直播站点，无需登录。使用系统 Python 以加载 Ubuntu 的 Xlib 模块。
+
+```sh
+sudo apt install dbus libglib2.0-bin gnome-keyring libsecret-tools xvfb xauth xdotool python3-xlib ffmpeg
+sh tools/check-linux-keyring.sh
+xvfb-run -a -s '-noreset -screen 0 1600x900x24' /usr/bin/python3 -I -B tools/check-linux-player.py
+```
+
+### 本地数据与凭据
+
+默认数据目录为 `$XDG_DATA_HOME/simple_live_desktop`。若该变量为空或使用相对路径，则回退到 `~/.local/share/simple_live_desktop`。测试时可指定独立的 `--data-dir`。
+
+保存登录和使用 WebDAV 系统凭据需要会话 D-Bus、Secret Service 及已解锁的默认密钥环。缺少密钥环时仍可使用本次扫码会话。WebDAV 可使用 `libsecret-tools` 提供的 `secret-tool`，将下方示例的服务名替换为界面复制的凭据名称，再按提示输入密码。每个 HTTPS 来源只保留一条凭据。
+
+```sh
+secret-tool store --label='Simple Live WebDAV' \
+    service 'simple_live_desktop/WebDAV/https://dav.example' username '用户名'
+```
+
 ## 测试与本地数据
 
 ```sh
@@ -96,7 +188,7 @@ git tag -a 1.0.1 -m "Simple Live 1.0.1"
 git push origin 1.0.1
 ```
 
-Windows 和 macOS 分别构建、测试并上传暂存附件。两端全部成功后，发布任务在 Linux 上校验安装包、便携 ZIP 和两份 FFmpeg 源码归档，再用 GitHub CLI 生成发布说明并创建 Release。标签与工作区版本不一致时，工作流会在编译前失败。
+Windows、macOS 和 Linux 分别构建、测试并上传暂存附件。三个平台全部成功后，发布任务校验安装包、便携包和三份 FFmpeg 源码归档，再用 GitHub CLI 生成发布说明并创建 Release。标签与工作区版本不一致时，工作流会在编译前失败。
 
 ### 发布前复核
 

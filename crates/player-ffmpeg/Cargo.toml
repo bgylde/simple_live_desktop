@@ -9,8 +9,8 @@ publish.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = ["Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common"] }
 
-[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+[target.'cfg(any(windows, target_os = "macos", target_os = "linux"))'.dependencies]
 player-core.workspace = true
 player-net.workspace = true
-ffmpeg-sys-next = { version = "=8.1.0", default-features = false, features = ["avformat", "avcodec", "swresample"] }
+ffmpeg-sys-next = { workspace = true, features = ["avformat", "avcodec", "swresample"] }
 serde = { version = "1", features = ["derive"] }
