@@ -76,13 +76,13 @@ pub fn run(options: Options) -> Result<()> {
     let pending = screenshots.clone();
     let joins = workers.clone();
     let has_video = options.input.is_some() || options.live.is_some();
-    let title = if options.live.is_some() {
-        "simple_live_desktop    直播播放"
+    let title = simple_live_fluent::caption::window_title(if options.live.is_some() {
+        "直播播放"
     } else if options.input.is_some() {
-        "simple_live_desktop    本地播放"
+        "本地播放"
     } else {
-        "simple_live_desktop    湖畔落日  ·  合成测试  —  测试主播"
-    };
+        "湖畔落日  ·  合成测试  —  测试主播"
+    });
     let outcome = Failure::default();
     let failure = outcome.clone();
     crate::run_application(move |cx: &mut App| {

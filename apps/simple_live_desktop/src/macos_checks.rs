@@ -230,7 +230,7 @@ fn run(dir: Option<PathBuf>, w: &Window, cx: &Context<Home>) {
                 }
                 // 仅修改临时场景。搜索框、展开的侧栏和深色外观分别读回。
                 match name {
-                    "home" => h.input.replace_value("聚合直播"),
+                    "home" => h.input.replace_value(APP_NAME),
                     "search" => h.input.replace_value(""),
                     "sidebar" => h.prefs.theme = Theme::Dark,
                     "dark" => h.prefs.theme = Theme::Light,

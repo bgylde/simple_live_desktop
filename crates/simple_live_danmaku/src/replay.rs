@@ -49,7 +49,7 @@ const SHORT: &[&str] = &[
 const CHAT: &[&str] = &[
     "这片晚霞太美了",
     "远处还有飞鸟",
-    "simple_live_desktop · 弹幕测试",
+    "Simple Live · 弹幕测试",
     "画面很清楚",
     "等到星星出来吧",
     "好像一张明信片",

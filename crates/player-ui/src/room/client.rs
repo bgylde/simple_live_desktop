@@ -35,7 +35,7 @@ pub struct PreparedStation {
 
 fn room_caption(title: &str, anchor: &str) -> String {
     match (title.trim(), anchor.trim()) {
-        ("", "") => "聚合直播".into(),
+        ("", "") => simple_live_fluent::APP_NAME.into(),
         ("", name) | (name, "") => name.into(),
         (name, user) if name == user => name.into(),
         (name, user) => format!("{name} - {user}"),
@@ -43,13 +43,6 @@ fn room_caption(title: &str, anchor: &str) -> String {
 }
 
 impl PreparedStation {
-    fn title(&self) -> String {
-        format!(
-            "{}  —  {}  ·  聚合直播",
-            self.station.room.title, self.station.room.anchor
-        )
-    }
-
     pub fn avatar_url(&self) -> &str {
         &self.station.room.avatar
     }
@@ -238,7 +231,7 @@ impl PlayerHost {
         );
         let session = self.allocate(options.metrics.as_deref())?;
         let lease = host::Lease(session.clone());
-        window.set_window_title("本地播放  ·  聚合直播");
+        window.set_window_title(&simple_live_fluent::caption::window_title("本地播放"));
         window.set_background_appearance(WindowBackgroundAppearance::Transparent);
         let view = cx.new(move |cx| {
             let mut room = Room::new(
@@ -310,7 +303,7 @@ impl PlayerHost {
         cx: &mut App,
         back: Option<ReturnToHome>,
     ) -> Result<gpui::AnyView> {
-        let title = prepared.title();
+        let title = prepared.station.window_title();
         let build = self.build(prepared, avatar, options, back)?;
         window.set_window_title(&title);
         window.set_background_appearance(WindowBackgroundAppearance::Transparent);
@@ -324,7 +317,7 @@ impl PlayerHost {
         options: Options,
         cx: &mut App,
     ) -> Result<()> {
-        let title = prepared.title();
+        let title = prepared.station.window_title();
         let build = self.build(prepared, avatar, options, None)?;
         let failure = self.open_error();
         let bounds = Bounds::centered(None, size(px(1280.), px(720.)), cx);
@@ -822,5 +815,5 @@ fn caption_joins_available_room_metadata_without_stray_separators() {
     assert_eq!(room_caption("  ", "主播"), "主播");
     assert_eq!(room_caption("直播标题", ""), "直播标题");
     assert_eq!(room_caption("主播", "主播"), "主播");
-    assert_eq!(room_caption("", ""), "聚合直播");
+    assert_eq!(room_caption("", ""), "Simple Live");
 }

@@ -588,7 +588,7 @@ impl Home {
             PAGES
                 .iter()
                 .position(|page| *page == self.page)
-                .map_or("聚合直播", |i| LINKS[i].0)
+                .map_or(APP_NAME, |i| LINKS[i].0)
                 .into()
         };
         let tool = |id, name: &'static str, icon: Icon, action| {

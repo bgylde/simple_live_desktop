@@ -15,8 +15,9 @@ Set-StrictMode -Version Latest
 if (!$IsWindows -or ![Environment]::Is64BitProcess) { throw '打包需要 x64 Windows PowerShell 7.2+' }
 $root = [IO.Path]::GetFullPath("$PSScriptRoot/..")
 $package = 'simple_live_desktop'
-$binary = "$package-cli.exe"
-$launcher = "$package.exe"
+$displayName = 'Simple Live'
+$binary = "$displayName CLI.exe"
+$launcher = "$displayName.exe"
 $appRoot = "$root/apps/$package"
 $meta = & cargo metadata --locked --offline --no-deps --format-version 1 --manifest-path "$root/Cargo.toml" |
     ConvertFrom-Json
@@ -27,7 +28,7 @@ $numericVersion = $Matches[1]
 $namePrefix = "$package-$version-windows-x64"
 if (!$FFmpegDir) { $FFmpegDir = "$root/target/ffmpeg-windows/sdk" }
 $sdk = (Resolve-Path -LiteralPath $FFmpegDir).Path
-$exe = (Get-Item -LiteralPath "$($meta.target_directory)/release/$launcher").FullName
+$exe = (Get-Item -LiteralPath "$($meta.target_directory)/release/$package.exe").FullName
 if (!$SkipInstaller) {
     if (!$IsccPath) {
         $compiler = Get-Command ISCC.exe -ErrorAction SilentlyContinue
@@ -92,8 +93,10 @@ function New-Launcher {
     Push-Location -LiteralPath $work
     try {
         $env:PATH = "$tools;$originalPath"
-        & "$kits/bin/$kitVersion/x64/rc.exe" /nologo "/i$appRoot" "/fo$work/desktop.res" "$appRoot/desktop.rc" | Out-Host
-        if ($LASTEXITCODE -ne 0) { throw '应用图标编译失败' }
+        $resources = @('/nologo', "/dVERSION_NUM=$($numericVersion.Replace('.',',')),0", "/dVERSION_TEXT=$version",
+            "/i$appRoot", "/fo$work/desktop.res", "$appRoot/desktop.rc")
+        & "$kits/bin/$kitVersion/x64/rc.exe" @resources | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw '应用资源编译失败' }
         & "$tools/cl.exe" @options | Out-Host
         if ($LASTEXITCODE -ne 0) { throw '静态启动器编译失败' }
     } finally {
@@ -170,6 +173,12 @@ foreach ($name in $ffmpeg) {
     if ($name -notin $imports[$binary]) { throw "播放器未动态导入 $name" }
 }
 New-Launcher
+foreach ($name in $launcher, $binary) {
+    $info = (Get-Item -LiteralPath "$stage/$name").VersionInfo
+    if ($info.ProductName -cne $displayName -or $info.FileDescription -cne $displayName -or $info.ProductVersion -cne $version) {
+        throw "应用名称或版本资源不符，请重新构建 $name"
+    }
+}
 $imports[$launcher] = @(Get-Imports "$stage/$launcher")
 foreach ($dep in $imports[$launcher]) {
     if ($dep -notin $system -and $dep -notmatch '^(api|ext)-ms-win-') { throw "启动器引入了非系统依赖 $dep" }
@@ -189,13 +198,15 @@ $files = @(Get-ChildItem -LiteralPath $stage -File -Recurse | Sort-Object FullNa
 } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath "$stage/manifest.json"
 # 启动器重置 PATH，并由 Windows 加载随包 DLL。--help 不创建窗口或访问站点。
 $help = & "$stage/$launcher" --help | Out-String
-if ($LASTEXITCODE -ne 0 -or $help -notmatch '--offline') { throw "无法启动打包后的客户端，退出码 $LASTEXITCODE" }
+if ($LASTEXITCODE -ne 0 -or $help -notmatch '--offline' -or ($help -split '\r?\n')[0] -cne "$displayName $version") {
+    throw "打包后的客户端启动失败或名称、版本不符，退出码 $LASTEXITCODE"
+}
 
 $zip = "$dist/$namePrefix.zip"
 [IO.Compression.ZipFile]::CreateFromDirectory($stage, $zip, [IO.Compression.CompressionLevel]::SmallestSize, $false)
 if (!$SkipInstaller) {
     $compilerOptions = @(
-        '/Qp', "/DAppVersion=$version", "/DVersionInfo=$numericVersion", "/DStage=$stage",
+        '/Qp', "/DDisplayName=$displayName", "/DAppVersion=$version", "/DVersionInfo=$numericVersion", "/DStage=$stage",
         "/O$dist", "/F$namePrefix-setup", "$PSScriptRoot/package/windows.iss"
     )
     & $IsccPath @compilerOptions | Out-Host

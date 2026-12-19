@@ -244,7 +244,8 @@ if __name__ == "__main__":
         native_fixture(work)
         raise SystemExit(0)
     exe = args.demo.resolve(strict=True)
-    require(exe.name.lower() in ("simple_live_desktop.exe", "simple_live_desktop-cli.exe"), "需要桌面程序本体")
+    require(exe.name.lower() in ("simple_live_desktop.exe", "simple_live_desktop-cli.exe", "simple live cli.exe"),
+            "需要桌面程序本体")
     folder = ROOT / "target/logs" / datetime.now().strftime("uwp-settings-%Y%m%d-%H%M%S-%f")
     folder.mkdir(parents=True)
     report = {"passed": False, "sha256": sha256(exe.read_bytes()).hexdigest(), "checks": []}

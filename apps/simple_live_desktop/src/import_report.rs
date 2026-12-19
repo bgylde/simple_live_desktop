@@ -149,7 +149,7 @@ impl Home {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(580.), px(330.))),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("UWP 导入明细  ·  simple_live_desktop".into()),
+                    title: Some(simple_live_fluent::caption::window_title("UWP 导入明细").into()),
                     ..Default::default()
                 }),
                 ..Default::default()

@@ -587,7 +587,7 @@ fn mini_transitions_clear_active_and_queued_without_resetting_history() {
 #[test]
 fn replay_blocked_id_shared_by_chat_and_overlay() {
     let mut e = Engine::replay(16, 42);
-    e.block("simple_live_desktop");
+    e.block("Simple Live");
     for scale in [1., 1.25, 2.] {
         let view = Viewport { scale, ..FULL };
         let batch = e.frame(Duration::ZERO, 1, view, Settings::default(), width);
@@ -699,7 +699,7 @@ fn replay_keywords_survive_generation_changes_and_reflow_without_double_counting
     let mut e = Engine::replay(16, 42);
     let settings = Settings::default();
     assert_eq!(e.frame(Duration::ZERO, 1, FULL, settings, width).len(), 16);
-    let mut words = ["飞鸟", "晚霞", "simple_live_desktop", "弹幕"].map(String::from);
+    let mut words = ["飞鸟", "晚霞", "Simple Live", "弹幕"].map(String::from);
     e.block_many(&words);
     assert_eq!((e.active().len(), e.chat().len()), (12, 12));
     let revision = e.chat_revision();

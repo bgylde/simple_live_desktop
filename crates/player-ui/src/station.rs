@@ -14,6 +14,13 @@ pub struct Station {
 }
 
 impl Station {
+    pub(crate) fn window_title(&self) -> String {
+        simple_live_fluent::caption::window_title(format_args!(
+            "{}  —  {}",
+            self.room.title, self.room.anchor
+        ))
+    }
+
     pub(crate) fn saved(&self) -> simple_live_store::Room {
         let r = &self.room;
         simple_live_store::Room {

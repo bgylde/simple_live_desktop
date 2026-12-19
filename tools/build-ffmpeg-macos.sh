@@ -52,7 +52,7 @@ notice="$prefix/share/licenses/ffmpeg"
 mkdir -p "$notice"
 install -m 644 COPYING.LGPLv2.1 LICENSE.md "$builder" "$notice/"
 cat > "$notice/SOURCE.txt" <<EOF
-simple_live_desktop 使用 FFmpeg 动态库。许可正文见 COPYING.LGPLv2.1。
+Simple Live 使用 FFmpeg 动态库。许可正文见 COPYING.LGPLv2.1。
 上游源码 $url
 发行附件 ffmpeg-macos-source.tar.gz
 SHA-256 $hash

@@ -35,7 +35,7 @@ use video::Picture;
 pub use client::{PreparedStation, opening_surface};
 pub use session::PlayerHost;
 
-use simple_live_fluent::{Icon, caption};
+use simple_live_fluent::{APP_NAME, Icon, caption};
 gpui::actions!(
     simple_live_desktop,
     [
@@ -88,16 +88,16 @@ pub(crate) fn install_menu(cx: &mut App) {
         KeyBinding::new("cmd-f", FindRoom, None),
     ]);
     cx.set_menus([
-        Menu::new("聚合直播").items([
+        Menu::new(APP_NAME).items([
             #[cfg(feature = "client")]
             MenuItem::action("设置…", ShowPreferences),
             #[cfg(feature = "client")]
             MenuItem::separator(),
-            MenuItem::action("隐藏聚合直播", HideApp),
+            MenuItem::action(format!("隐藏 {APP_NAME}"), HideApp),
             MenuItem::action("隐藏其他", HideOthers),
             MenuItem::action("全部显示", ShowAll),
             MenuItem::separator(),
-            MenuItem::action("退出聚合直播", Quit),
+            MenuItem::action(format!("退出 {APP_NAME}"), Quit),
         ]),
         Menu::new("显示").items([
             #[cfg(feature = "client")]
@@ -178,7 +178,7 @@ pub fn run(options: Options) -> Result<()> {
         let window_error = error.clone();
         let opening = cx.open_window(
             WindowOptions {
-                titlebar: Some(caption::titlebar("simple_live_desktop  ·  播放器")),
+                titlebar: Some(caption::titlebar(APP_NAME)),
                 focus: activate,
                 inactive_frame_interval: None,
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -186,7 +186,7 @@ pub fn run(options: Options) -> Result<()> {
                 ..Default::default()
             },
             move |w, cx| {
-                w.set_window_title("simple_live_desktop  ·  播放器");
+                w.set_window_title(&caption::window_title("播放器"));
                 cx.new(|cx| playback.mount(None, Some(window_error), w, cx))
             },
         );
@@ -248,8 +248,10 @@ impl Playback {
             mouse: window.mouse_position(),
             title: match window.window_title() {
                 name if !name.trim().is_empty() => name.into(),
-                _ if matches!(&self.source, Source::Local(_)) => "本地播放  ·  聚合直播".into(),
-                _ => "直播间  ·  聚合直播".into(),
+                _ if matches!(&self.source, Source::Local(_)) => {
+                    caption::window_title("本地播放").into()
+                }
+                _ => caption::window_title("直播间").into(),
             },
             previous_samples: 0,
             last_failure: None,

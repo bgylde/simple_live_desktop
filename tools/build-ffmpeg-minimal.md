@@ -1,6 +1,6 @@
-# simple_live_desktop 的 Windows FFmpeg 动态库
+# Simple Live 的 Windows FFmpeg 动态库
 
-simple_live_desktop 使用 [FFmpeg](https://ffmpeg.org/) 的库，按 [GNU LGPL 2.1 或更高版本](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html) 提供。安装后的许可证全文见同目录 `COPYING.LGPLv2.1`，上游组件说明见 `LICENSE.md`。这四个 DLL 可按相同 ABI 替换，替换后可直接运行 `simple_live_desktop-cli.exe`。此构建没有修改 FFmpeg 源码。
+Simple Live 使用 [FFmpeg](https://ffmpeg.org/) 的库，按 [GNU LGPL 2.1 或更高版本](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html) 提供。安装后的许可证全文见同目录 `COPYING.LGPLv2.1`，上游组件说明见 `LICENSE.md`。这四个 DLL 可按相同 ABI 替换，替换后可直接运行 `Simple Live CLI.exe`。此构建没有修改 FFmpeg 源码。
 
 ## 版本和源码
 

@@ -12,11 +12,11 @@ static constexpr FileEntry payload[] = {
 };
 
 static int error(bool interactive, const wchar_t* problem, const wchar_t* name) {
-    std::wstring text = std::wstring(L"simple_live_desktop: ") + problem + L": " + name +
+    std::wstring text = std::wstring(L"Simple Live: ") + problem + L": " + name +
         L"\nPlease reinstall or extract the complete Windows x64 ZIP again.";
     fwprintf(stderr, L"%ls\n", text.c_str());
     if (interactive) MessageBoxW(nullptr, (text + L"\n请重新安装，或完整解压 Windows x64 版本。").c_str(),
-                                 L"simple_live_desktop 启动失败", MB_ICONERROR | MB_OK);
+                                 L"Simple Live 启动失败", MB_ICONERROR | MB_OK);
     return 8;
 }
 
@@ -61,7 +61,7 @@ int wmain(int argc, wchar_t**) {
     const auto verify_start = timings ? Clock::now() : Clock::time_point{};
     wchar_t name[32768];
     const DWORD n = GetModuleFileNameW(nullptr, name, _countof(name));
-    if (!n || n == _countof(name)) return error(interactive, L"Path error", L"simple_live_desktop.exe");
+    if (!n || n == _countof(name)) return error(interactive, L"Path error", L"Simple Live.exe");
     std::wstring folder(name);
     folder.resize(folder.find_last_of(L"\\") + 1);
     HANDLE files[_countof(payload)]{};
@@ -76,7 +76,7 @@ int wmain(int argc, wchar_t**) {
     }
     // 沿用原始参数的 UTF-16 引号与转义，包括含空格的路径。不经过 shell，也不打印输入。
     const auto verified = timings ? Clock::now() : Clock::time_point{};
-    constexpr auto binary = L"simple_live_desktop-cli.exe";
+    constexpr auto binary = L"Simple Live CLI.exe";
     constexpr DWORD flags = CREATE_NO_WINDOW;
     const auto exe = folder + binary;
     std::wstring command = L"\"" + exe + L"\"";
@@ -128,10 +128,10 @@ int wmain(int argc, wchar_t**) {
     CloseHandle(process.hProcess);
     if (interactive && code != 0) {
         // 不把数据库路径、用户输入或子进程的原始诊断转发到弹窗。
-        const auto title = L"simple_live_desktop 桌面程序异常退出（退出码 " + std::to_wstring(code) + L"）";
+        const auto title = L"Simple Live 桌面程序异常退出（退出码 " + std::to_wstring(code) + L"）";
         MessageBoxW(nullptr,
             L"请确认本地数据目录可写，并检查显卡驱动是否支持 D3D11。\n\n"
-            L"如需查看详细错误，请在应用目录打开终端，运行 .\\simple_live_desktop-cli.exe。",
+            L"如需查看详细错误，请在应用目录打开 PowerShell，运行 & '.\\Simple Live CLI.exe'。",
             title.c_str(), MB_ICONERROR | MB_OK);
     }
     return static_cast<int>(code);

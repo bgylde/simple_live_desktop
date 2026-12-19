@@ -8,6 +8,9 @@ mod macos;
 pub mod number_box;
 pub mod text_field;
 
+/// 仅用于界面。包名、数据目录和系统凭据沿用各自的稳定标识。
+pub const APP_NAME: &str = "Simple Live";
+
 use gpui::{
     Animation, AnimationExt, Context, Div, ElementId, Render, Rgba, Role, Stateful, Window, div,
     prelude::*, px, rgb,

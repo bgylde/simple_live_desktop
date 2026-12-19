@@ -50,7 +50,7 @@ impl Home {
                 w.remove_window();
                 return;
             }
-            w.set_window_title("simple_live_desktop  ·  聚合直播");
+            w.set_window_title(APP_NAME);
         }
         if matches!(action, Action::SubmitQuery)
             && (self.input.composing() || self.form.editing() || self.remote.field.is_some())

@@ -251,7 +251,7 @@ impl Row {
             Self::Limit => ("互动自动清理", "互动聊天到指定条数自动清理"),
             Self::Keywords => ("屏蔽关键字", ""),
             Self::About => (
-                env!("CARGO_PKG_NAME"),
+                APP_NAME,
                 concat!(
                     "版本 ",
                     env!("CARGO_PKG_VERSION"),

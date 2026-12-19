@@ -2,10 +2,9 @@ use crate::model::platform;
 use std::{ffi::OsString, path::PathBuf};
 
 const HELP: &str = concat!(
-    env!("CARGO_PKG_NAME"),
-    " ",
+    "Simple Live ",
     env!("CARGO_PKG_VERSION"),
-    " · 聚合直播\n",
+    "\n",
     "  --site bilibili|douyu|huya|douyin\n",
     "  --room 房间号、公开链接或分享文案\n",
     "  --new-window  本次启动使用独立播放窗口\n",

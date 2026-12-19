@@ -40,7 +40,7 @@ cargo build --release --locked --offline -p simple_live_desktop
 
 默认输出到 `target/packages/windows-*/dist/`。可用 `-IsccPath` 指定 `ISCC.exe`，或用 `-SkipInstaller` 只制作便携版与源码附件。使用 `-OutputDir` 时需要指定尚不存在的目录。
 
-安装版和便携版共用同一套文件。启动器 `simple_live_desktop.exe` 校验主程序与 DLL。命令行调试、查看完整错误或测试兼容的动态库时可直接运行 `simple_live_desktop-cli.exe`。仅复制单个 EXE 无法启动客户端。
+安装版和便携版共用同一套文件。启动器 `Simple Live.exe` 校验主程序与 DLL。命令行调试、查看完整错误或测试兼容的动态库时，可在应用目录中运行 `& '.\Simple Live CLI.exe' --help`。仅复制单个 EXE 无法启动客户端。
 
 ## macOS · Apple Silicon
 
@@ -72,7 +72,7 @@ cargo run --locked --release -p player-ui --bin player-demo -- --self-test
 cargo run --locked --release -- --offline --data-dir target/test-profile
 ```
 
-- Windows 打包后可执行 `python -I -B -X utf8 tools/check-uwp-settings.py --demo <随包的 simple_live_desktop-cli.exe 路径>`，验证合成设置快照的预览、提交和拒绝行为。
+- Windows 打包后可执行 `python -I -B -X utf8 tools/check-uwp-settings.py --demo "target/windows-release/files/Simple Live CLI.exe"`，将路径替换为实际打包目录，验证合成设置快照的预览、提交和拒绝行为。
 - 在 PATH 里另有支持 AAC 编码的 `ffmpeg` 命令时，可运行 `python -I -B -X utf8 tools/check-aac-resume.py`，脚本会用合成音频验证恢复播放。
 - 默认测试不需要旧仓库。少数标有 `#[ignore]` 的旧版互通测试还需要本地 UWP x64 构建，运行时将 `SIMPLE_LIVE_DESKTOP_UWP_DIR` 指向原 UWP 项目目录。媒体样本测试约定从 `target/fixtures/` 读取输入。
 - 客户端默认在 Windows 的 `%LOCALAPPDATA%\simple_live_desktop` 或 macOS 的 `~/Library/Application Support/simple_live_desktop` 存储 `simple_live_desktop.sqlite3`。旧版 Rust 开发目录和系统凭据不会自动迁移。可先从旧版本导出列表，再在新版导入。
@@ -86,7 +86,7 @@ cargo run --locked --release -- --offline --data-dir target/test-profile
 3. 在该提交上创建并推送同名版本标签。以下示例对应工作区版本 `1.0.0`，会触发公开发布。
 
 ```sh
-git tag -a 1.0.0 -m "simple_live_desktop 1.0.0"
+git tag -a 1.0.0 -m "Simple Live 1.0.0"
 git push origin 1.0.0
 ```
 

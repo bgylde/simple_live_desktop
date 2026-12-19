@@ -34,7 +34,7 @@ struct Request(Owned<HANDLE>);
 
 impl Request {
     fn acquire() -> Result<Self> {
-        let mut reason: Vec<u16> = "simple_live_desktop 正在播放视频\0"
+        let mut reason: Vec<u16> = format!("{} 正在播放视频\0", simple_live_fluent::APP_NAME)
             .encode_utf16()
             .collect();
         let context = REASON_CONTEXT {

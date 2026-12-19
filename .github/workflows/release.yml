@@ -91,7 +91,7 @@ jobs:
           }
           Expand-Archive -LiteralPath $zip -DestinationPath $dir
           & ./tools/package-windows.ps1 -OutputDir target/windows-release -IsccPath "$dir/tools/ISCC.exe"
-          python -I -B -X utf8 tools/check-uwp-settings.py --demo target/windows-release/files/simple_live_desktop-cli.exe
+          python -I -B -X utf8 tools/check-uwp-settings.py --demo "target/windows-release/files/Simple Live CLI.exe"
       - name: 编译、测试并验证 macOS 磁盘映像
         if: runner.os == 'macOS'
         run: |
@@ -131,5 +131,5 @@ jobs:
             sha256sum --check --strict "$file.sha256"
           done
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "simple_live_desktop $GITHUB_REF_NAME" --generate-notes \
+            --title "Simple Live $GITHUB_REF_NAME" --generate-notes \
             "${files[@]}" "${files[@]/%/.sha256}"

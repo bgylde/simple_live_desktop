@@ -324,7 +324,10 @@ fn save(
     let millis = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
     let dir = PathBuf::from("screenshots");
     fs::create_dir_all(&dir)?;
-    let path = dir.join(format!("simple_live_desktop-{millis}-{kind}.png"));
+    let path = dir.join(format!(
+        "{}-{millis}-{kind}.png",
+        simple_live_fluent::APP_NAME
+    ));
     let file = File::create_new(&path)?;
     let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width, height);
     encoder.set_color(png::ColorType::Rgb);

@@ -231,7 +231,7 @@ impl PlayerHost {
             "需要本地媒体文件"
         );
         let startup = Player::prepare(options, self.clone())?;
-        w.set_window_title("本地播放  ·  聚合直播");
+        w.set_window_title(&simple_live_fluent::caption::window_title("本地播放"));
         Ok(cx
             .new(|cx| startup.mount(Some(Box::new(back)), None, w, cx))
             .into())
@@ -287,10 +287,7 @@ impl PlayerHost {
             automatic: None,
         }));
         let startup = Player::prepare(options, self.clone())?;
-        w.set_window_title(&format!(
-            "{}  —  {}  ·  聚合直播",
-            station.room.title, station.room.anchor
-        ));
+        w.set_window_title(&station.window_title());
         Ok(cx
             .new(|cx| {
                 let mut player = startup.mount(back, None, w, cx);

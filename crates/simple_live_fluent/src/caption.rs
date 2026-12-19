@@ -6,6 +6,11 @@ use gpui::{AnyElement, Div, Image, ImageFormat, Rgba, SharedString, Window, div,
 use gpui::{WindowControlArea, img, rgb, rgba};
 use std::sync::{Arc, OnceLock};
 
+/// 系统窗口列表中的标题。应用内的工具栏仍可只显示当前页面名。
+pub fn window_title(page: impl std::fmt::Display) -> String {
+    format!("{page}  ·  {}", crate::APP_NAME)
+}
+
 #[cfg(windows)]
 pub const HEIGHT: f32 = 32.;
 #[cfg(target_os = "macos")]

@@ -35,7 +35,10 @@ mod transition;
 #[cfg(any(windows, target_os = "macos"))]
 mod view;
 #[cfg(any(windows, target_os = "macos"))]
-use simple_live_fluent::backdrop::{Backdrop, Material, State as MaterialState};
+use simple_live_fluent::{
+    APP_NAME,
+    backdrop::{Backdrop, Material, State as MaterialState},
+};
 
 #[cfg(not(any(windows, target_os = "macos")))]
 fn main() {
@@ -154,10 +157,10 @@ fn main() -> anyhow::Result<()> {
                 inactive_frame_interval: None,
                 window_min_size: Some(size(px(480.), px(320.))),
                 #[cfg(target_os = "macos")]
-                titlebar: Some(simple_live_fluent::caption::titlebar("聚合直播")),
+                titlebar: Some(simple_live_fluent::caption::titlebar(APP_NAME)),
                 #[cfg(windows)]
                 titlebar: Some(TitlebarOptions {
-                    title: Some("simple_live_desktop  ·  聚合直播".into()),
+                    title: Some(APP_NAME.into()),
                     appears_transparent: true,
                     ..Default::default()
                 }),
@@ -365,7 +368,7 @@ impl Home {
             offline: args.offline,
             window: window.window_handle(),
             player: None,
-            caption: simple_live_fluent::caption::Caption::new("聚合直播"),
+            caption: simple_live_fluent::caption::Caption::new(APP_NAME),
             force_new_window: args.new_window,
             force_muted: args.muted,
             metrics: args.metrics,
@@ -616,7 +619,7 @@ impl Home {
             return;
         }
         self.after_room_close(cx);
-        window.set_window_title("simple_live_desktop  ·  聚合直播");
+        window.set_window_title(APP_NAME);
         // GPUI 0.3 的 Transparent 写入旧版 AccentPolicy，而 Mica 只更新
         // DWMWA_SYSTEMBACKDROP_TYPE。先撤销视频窗口的透明策略，再恢复材质，
         // 否则即使 DWM 回报 Mica，标题栏和导航底色仍可能为黑色。

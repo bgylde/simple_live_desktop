@@ -278,7 +278,7 @@ impl Panel {
             avatar: None,
             logo: Arc::new(Image::from_bytes(ImageFormat::Png, LOGO.to_vec())),
             width: (super::DEFAULT_SIDEBAR - 2. * super::SIDE_INSET) as u16,
-            host_name: "simple_live_desktop · 测试直播间".into(),
+            host_name: "Simple Live · 测试直播间".into(),
             station: None,
             popularity: None,
             status: "模拟互动".into(),

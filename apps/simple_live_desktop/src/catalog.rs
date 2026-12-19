@@ -302,7 +302,7 @@ impl Home {
             self.caption = match &target.page {
                 Page::Area(area) => Caption::with_logo(area.name.clone(), self.icons[site].clone()),
                 Page::Search(_) => Caption::new("直播间搜索"),
-                _ => Caption::new("聚合直播"),
+                _ => Caption::new(APP_NAME),
             };
         }
         self.page = target.page.clone();

@@ -24,9 +24,10 @@ case "$version" in ''|*[!0-9.]*) fail "Expected a numeric workspace version" ;; 
 
 # Never modify the Cargo binary, SDK symlinks or an earlier bundle.
 out=$(mktemp -d "$PWD/target/simple_live_desktop-macos.XXXXXX")
-app="$out/image/simple_live_desktop.app"
+app_name="Simple Live"
+app="$out/image/$app_name.app"
 contents="$app/Contents"
-exe="$contents/MacOS/simple_live_desktop"
+exe="$contents/MacOS/$app_name"
 frameworks="$contents/Frameworks"
 icons="$out/simple_live_desktop.iconset"
 mkdir -p "$contents/MacOS" "$frameworks" "$contents/Resources" "$icons"
@@ -47,12 +48,12 @@ cat > "$contents/Info.plist" <<EOF
 <plist version="1.0">
 <dict>
     <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
-    <key>CFBundleExecutable</key><string>simple_live_desktop</string>
+    <key>CFBundleExecutable</key><string>$app_name</string>
     <key>CFBundleIconFile</key><string>simple_live_desktop.icns</string>
     <key>CFBundleIdentifier</key><string>io.github.xiaoyaocz.simple-live-desktop</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-    <key>CFBundleName</key><string>simple_live_desktop</string>
-    <key>CFBundleDisplayName</key><string>simple_live_desktop</string>
+    <key>CFBundleName</key><string>$app_name</string>
+    <key>CFBundleDisplayName</key><string>$app_name</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$version</string>
     <key>CFBundleVersion</key><string>$version</string>
@@ -120,5 +121,6 @@ for lib in "$frameworks"/*.dylib; do
 done
 codesign --force --sign - --timestamp=none "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
-env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin "$exe" --help >/dev/null
+help=$(env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin "$exe" --help)
+[ "$(printf '%s\n' "$help" | head -n 1)" = "$app_name $version" ] || fail "Unexpected application name or version"
 printf '%s\n' "$app"

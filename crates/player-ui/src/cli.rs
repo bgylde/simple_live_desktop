@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 #[cfg(target_os = "macos")]
 pub const HELP: &str = "\
-simple_live_desktop player-demo · macOS
+Simple Live player-demo · macOS
   --self-test
   --input FILE --probe
   --input FILE --decode-only [--pts NEW_FILE]
@@ -15,7 +15,7 @@ simple_live_desktop player-demo · macOS
 
 #[cfg(not(target_os = "macos"))]
 pub const HELP: &str = "\
-simple_live_desktop player-demo · Windows
+Simple Live player-demo · Windows
   --help
   --self-test                 内存会话自检，Windows 同时核对 FFmpeg 运行库
   --pattern [窗口选项]         Windows D3D11 动态测试图

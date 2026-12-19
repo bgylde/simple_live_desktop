@@ -1,10 +1,10 @@
 <div align="center">
 
-<img src="crates/player-ui/assets/simple_live_desktop.png" width="112" height="112" alt="simple_live_desktop 图标">
+<img src="crates/player-ui/assets/simple_live_desktop.png" width="112" height="112" alt="Simple Live 图标">
 
-# Simple Live Desktop
+# Simple Live
 
-**用 Rust 重写的聚合直播客户端，专注于快速启动和流畅播放**
+**用 Rust 重写的多平台直播客户端，专注于快速启动和流畅播放**
 
 [![Windows x64](https://img.shields.io/badge/Windows-x64-0078D4)](#下载与安装)
 [![macOS Apple Silicon](https://img.shields.io/badge/macOS-Apple%20Silicon-333333?logo=apple)](#下载与安装)
@@ -15,7 +15,7 @@
 
 </div>
 
-Simple Live Desktop 由AI使用Rust编写。
+Simple Live 桌面版由 AI 使用 Rust 编写。
 
 桌面端用 Rust 重写后，界面由 GPUI 绘制，播放器通过 FFmpeg 调用系统硬件解码。性能优化的目标是缩短启动时间，让高帧率直播和弹幕同时流畅显示，并降低长时间观看时的 CPU 和内存占用。
 
@@ -65,7 +65,7 @@ Simple Live Desktop 由AI使用Rust编写。
 
 | 客户端 | 启动时间 | 平均 CPU | CPU P95 | 平均内存 | 峰值内存 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Simple Live Desktop 0.1.0（Rust） | 782 ms | 2.15% | 2.64% | 150.8 MiB | 156.0 MiB |
+| Simple Live 0.1.0（Rust） | 782 ms | 2.15% | 2.64% | 150.8 MiB | 156.0 MiB |
 | 聚合直播 UWP 2.3.6 | 862 ms | 2.38% | 6.54% | 364.7 MiB | 393.9 MiB |
 | Simple Live 1.11.5（Flutter） | 1583 ms | 6.00% | 7.03% | 542.4 MiB | 602.6 MiB |
 
@@ -81,9 +81,11 @@ Simple Live Desktop 由AI使用Rust编写。
 
 | 系统 | 下载文件 | 使用方式 |
 | --- | --- | --- |
-| Windows x64 | `*-windows-x64-setup.exe` | 运行安装程序，从开始菜单打开 |
-| Windows x64 免安装版 | `*-windows-x64.zip` | 完整解压，双击 `simple_live_desktop.exe` |
-| macOS · Apple Silicon | `*-macos-arm64.dmg` | 打开磁盘映像，将应用拖入“应用程序” |
+| Windows x64 | `*-windows-x64-setup.exe` | 运行安装程序，从开始菜单打开 Simple Live |
+| Windows x64 免安装版 | `*-windows-x64.zip` | 完整解压，双击 `Simple Live.exe` |
+| macOS · Apple Silicon | `*-macos-arm64.dmg` | 打开磁盘映像，将 `Simple Live.app` 拖入“应用程序” |
+
+Windows 安装版可直接覆盖升级，安装程序会更新旧快捷方式。macOS 上的 Flutter 版与 Rust 版同名，若要同时保留，请将两版放在不同文件夹中。
 
 Windows 需要支持 D3D11 的图形设备。播放器优先使用 Windows D3D11VA 或 macOS VideoToolbox，遇到兼容性问题可以在设置里切换到软件解码。安装包已包含所需的 FFmpeg 动态库。
 

@@ -52,20 +52,24 @@ cargo build --locked --release -p simple_live_desktop >&2
 app=$(sh tools/package-macos.sh)
 stage=$(dirname "$app")
 out=$(dirname "$stage")
+app_name=$(basename "$app" .app)
 version=$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")
 dmg="simple_live_desktop-$version-macos-$arch.dmg"
 ln -s /Applications "$stage/Applications"
-hdiutil create -srcfolder "$stage" -volname simple_live_desktop -fs HFS+ -format UDZO "$out/$dmg" >&2
+hdiutil create -srcfolder "$stage" -volname "$app_name" -fs HFS+ -format UDZO "$out/$dmg" >&2
 hdiutil verify "$out/$dmg" >&2
 (
     volume=$(mktemp -d "$out/verify.XXXXXX")
     hdiutil attach -nobrowse -readonly -mountpoint "$volume" "$out/$dmg" >&2
     trap 'hdiutil detach "$volume" >&2' 0
     test "$(readlink "$volume/Applications")" = /Applications
-    copy="$volume/simple_live_desktop.app"
+    copy="$volume/$app_name.app"
+    for key in CFBundleName CFBundleDisplayName CFBundleExecutable; do
+        test "$(plutil -extract "$key" raw "$copy/Contents/Info.plist")" = "$app_name"
+    done
     codesign --verify --deep --strict "$copy"
-    cmp "$app/Contents/MacOS/simple_live_desktop" "$copy/Contents/MacOS/simple_live_desktop"
-    env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin "$copy/Contents/MacOS/simple_live_desktop" --help >/dev/null
+    cmp "$app/Contents/MacOS/$app_name" "$copy/Contents/MacOS/$app_name"
+    env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin "$copy/Contents/MacOS/$app_name" --help >/dev/null
 )
 packages="$CARGO_TARGET_DIR/packages"
 mkdir -p "$packages"

@@ -159,10 +159,10 @@ impl Home {
         let opening = cx.open_window(
             WindowOptions {
                 #[cfg(target_os = "macos")]
-                titlebar: Some(simple_live_fluent::caption::titlebar("聚合直播")),
+                titlebar: Some(simple_live_fluent::caption::titlebar(APP_NAME)),
                 #[cfg(windows)]
                 titlebar: Some(TitlebarOptions {
-                    title: Some("聚合直播".into()),
+                    title: Some(APP_NAME.into()),
                     appears_transparent: true,
                     ..Default::default()
                 }),
@@ -421,11 +421,12 @@ impl Home {
         let page = self.opening.as_mut().expect("opening page");
         if let Some(token) = page.after_paint.take() {
             self.focus.focus(w, cx);
-            w.set_window_title(if page.target.title.is_empty() {
+            let title = if page.target.title.is_empty() {
                 SITES[page.target.index].1
             } else {
                 &page.target.title
-            });
+            };
+            w.set_window_title(&simple_live_fluent::caption::window_title(title));
             if self.catalog.fixture {
                 println!("room_entry=mounted");
             }
