@@ -194,6 +194,8 @@ pub(super) enum Row {
     Limit,
     Keywords,
     About,
+    CheckUpdates,
+    AutoUpdateCheck,
     Import,
     Report,
 }
@@ -217,11 +219,13 @@ const ROWS: &[Row] = &[
     Row::Limit,
     Row::Keywords,
     Row::About,
+    Row::CheckUpdates,
+    Row::AutoUpdateCheck,
     Row::Import,
     Row::Report,
 ];
 
-fn rows(hide_account: bool) -> impl Iterator<Item = Row> + Clone {
+fn rows(hide_account: bool) -> impl DoubleEndedIterator<Item = Row> + Clone {
     ROWS.iter()
         .copied()
         .filter(|&r| cfg!(windows) || !matches!(r, Row::Import | Row::Report))
@@ -259,6 +263,8 @@ impl Row {
                     env!("CARGO_PKG_LICENSE")
                 ),
             ),
+            Self::CheckUpdates => ("版本更新", "检查 GitHub 上的最新正式版"),
+            Self::AutoUpdateCheck => ("启动时自动检查更新", "发现新版本时提醒我"),
             Self::Import => ("导入 UWP 数据", ""),
             Self::Report => ("UWP 导入记录", ""),
         }

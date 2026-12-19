@@ -786,6 +786,7 @@ impl Render for Home {
                 trace_motion,
             ));
         }
+        self.show_update_if_ready(window, cx);
         let pane = self.sync_pane(window, cx);
         if self.expanded
             && self.notice.as_deref() == Some(entry::EMPTY_QUERY)

@@ -5296,6 +5296,7 @@ dependencies = [
  "player-ui",
  "qrcode",
  "reqwest",
+ "semver",
  "serde_json",
  "simple_live_chat",
  "simple_live_fluent",

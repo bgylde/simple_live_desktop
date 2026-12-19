@@ -26,6 +26,7 @@ const OPTIONS: &[(&str, &[&str])] = &[
     ("navigation", &["left", "top"]),
     ("new_window", &["0", "1"]),
     ("mouse_back", &["1", "0"]),
+    ("auto_update_check", &["1", "0"]),
     ("muted", &["0", "1"]),
     #[cfg(windows)]
     ("material", &["mica", "alt", "solid"]),

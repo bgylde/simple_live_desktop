@@ -33,6 +33,8 @@ mod settings;
 #[cfg(any(windows, target_os = "macos"))]
 mod transition;
 #[cfg(any(windows, target_os = "macos"))]
+mod updates;
+#[cfg(any(windows, target_os = "macos"))]
 mod view;
 #[cfg(any(windows, target_os = "macos"))]
 use simple_live_fluent::{
@@ -180,6 +182,7 @@ fn main() -> anyhow::Result<()> {
                     if startup_login {
                         home.restore_account(cx);
                     }
+                    home.schedule_update_check(cx);
                     home
                 })
             },
@@ -208,6 +211,7 @@ struct Prefs {
     new_window: bool,
     gamepad: bool,
     mouse_back: bool,
+    auto_update_check: bool,
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -229,6 +233,7 @@ impl Prefs {
             new_window: store.setting("new_window")?.as_deref() == Some("1"),
             gamepad: cfg!(windows) && store.setting("gamepad")?.as_deref() == Some("1"),
             mouse_back: store.setting("mouse_back")?.as_deref() != Some("0"),
+            auto_update_check: store.setting("auto_update_check")?.as_deref() != Some("0"),
         })
     }
 }
@@ -311,6 +316,7 @@ struct Home {
     preview_sample: bool,
     error: Option<String>,
     notice: Option<String>,
+    updates: updates::Updates,
     form: settings::Form,
     importing: bool,
     exchange: exchange::Transfer,
@@ -403,6 +409,7 @@ impl Home {
                 && std::env::var("SIMPLE_LIVE_DESKTOP_CHECK_DOUYU_PREVIEW").as_deref() == Ok("1"),
             error: None,
             notice: None,
+            updates: Default::default(),
             importing: false,
             exchange: Default::default(),
             account: login::Account::new(separate.is_none() && args.data.is_none()),
@@ -424,6 +431,9 @@ impl Home {
         cx.observe_window_activation(window, |h, w, cx| {
             if w.is_window_active() {
                 h.sync_motion(cx);
+                if h.updates.has_prompt() {
+                    cx.notify();
+                }
             } else {
                 h.catalog.stop_motion();
             }

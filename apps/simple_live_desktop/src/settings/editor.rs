@@ -146,6 +146,10 @@ impl Home {
                     Row::Gamepad => ("gamepad", &mut self.prefs.gamepad),
                     Row::NewWindow => ("new_window", &mut self.prefs.new_window),
                     Row::Muted => ("muted", &mut self.prefs.muted),
+                    Row::AutoUpdateCheck => {
+                        ("auto_update_check", &mut self.prefs.auto_update_check)
+                    }
+                    Row::CheckUpdates => return self.check_for_updates(true, cx),
                     Row::SuperChat | Row::Danmaku => {
                         let mut player = self.form.player.clone();
                         if row == Row::SuperChat {
@@ -248,16 +252,17 @@ impl Home {
         if row == Some(Row::Keywords) && self.keyword_key(key, event.is_held, w, cx) {
             return true;
         }
-        if key == "tab"
-            && row.as_ref()
-                == (if mods.shift {
-                    ROWS.first()
-                } else {
-                    ROWS.last()
-                })
-        {
-            self.select_setting(None);
-            return false;
+        if key == "tab" {
+            let mut visible = rows(self.hide_account());
+            let edge = if mods.shift {
+                visible.next()
+            } else {
+                visible.next_back()
+            };
+            if row == edge {
+                self.select_setting(None);
+                return false;
+            }
         }
         let action = match key {
             "escape" if !self.hide_account() && !event.is_held && self.account.can_cancel() => {
@@ -357,7 +362,7 @@ mod tests {
             let last = if cfg!(windows) {
                 Row::Report
             } else {
-                Row::About
+                Row::AutoUpdateCheck
             };
             assert!(next_row(offline, None, ROWS.len() as i32) == last);
             assert!(
@@ -365,6 +370,22 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn update_controls_follow_about_and_preserve_windows_import_navigation() {
+        for hidden in [false, true] {
+            for (from, to) in [
+                (Row::About, Row::CheckUpdates),
+                (Row::CheckUpdates, Row::AutoUpdateCheck),
+                #[cfg(windows)]
+                (Row::AutoUpdateCheck, Row::Import),
+            ] {
+                assert!(next_row(hidden, Some(from), 1) == to);
+                assert!(next_row(hidden, Some(to), -1) == from);
+            }
+        }
+    }
+
     #[test]
     fn number_box_bounds_match_the_store() {
         let mut player = PlayerDefaults::default();

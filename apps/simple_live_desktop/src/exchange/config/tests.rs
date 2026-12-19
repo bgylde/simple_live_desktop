@@ -65,6 +65,7 @@ fn desktop_roundtrip_preserves_ranges_order_and_omits_private_fields() -> Result
     from.set_setting("theme", "contrast")?;
     from.set_setting("navigation", "top")?;
     from.set_setting("new_window", "1")?;
+    from.set_setting("auto_update_check", "0")?;
     from.set_setting("WebDAVUser", "private")?;
     from.set_setting("danmaku", "0")?;
     from.set_setting(
@@ -92,6 +93,7 @@ fn desktop_roundtrip_preserves_ranges_order_and_omits_private_fields() -> Result
     assert_eq!(target.setting("theme")?.as_deref(), Some("contrast"));
     assert_eq!(target.setting("navigation")?.as_deref(), Some("top"));
     assert_eq!(target.setting("new_window")?.as_deref(), Some("1"));
+    assert_eq!(target.setting("auto_update_check")?.as_deref(), Some("0"));
     assert_eq!(target.player_defaults()?, from.player_defaults()?);
     let (_, row) = local_player(&target)?;
     assert_eq!(row["danmaku"]["scale"], 20);

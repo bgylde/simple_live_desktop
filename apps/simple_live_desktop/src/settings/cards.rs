@@ -45,13 +45,16 @@ impl Home {
                 _ => None,
             };
             let (name, help) = row.caption();
-            #[cfg(windows)]
-            let help = if row == Row::Combo(Field::Material) {
-                self.material_state
+            let help: gpui::SharedString = match row {
+                #[cfg(windows)]
+                Row::Combo(Field::Material) => self
+                    .material_state
                     .and_then(|(_, s)| s.fallback)
                     .unwrap_or_default()
-            } else {
-                help
+                    .into(),
+                Row::CheckUpdates if self.offline => "离线模式下无法检查更新".into(),
+                Row::CheckUpdates => self.updates.status().unwrap_or(help).to_owned().into(),
+                _ => help.into(),
             };
             let p = self.palette;
             let text = div()
@@ -65,7 +68,7 @@ impl Home {
                             .line_height(px(18.))
                             .text_color(p.dim)
                             .truncate()
-                            .child(help),
+                            .child(help.clone()),
                     )
                 });
             let compact = width < 365.;
@@ -88,6 +91,7 @@ impl Home {
                 Row::Muted => Some(self.prefs.muted),
                 Row::Danmaku => Some(self.form.player.danmaku),
                 Row::SuperChat => Some(self.form.player.keep_super_chat),
+                Row::AutoUpdateCheck => Some(self.prefs.auto_update_check),
                 _ => None,
             };
             if let Some(enabled) = enabled {
@@ -121,6 +125,21 @@ impl Home {
                                 .child("项目主页"),
                             )
                         }),
+                    Row::CheckUpdates => {
+                        let checking = self.updates.checking();
+                        let label = if checking {
+                            "检查中…"
+                        } else {
+                            "检查更新"
+                        };
+                        content.child(
+                            self.button("check-updates", label, row.action(), cx)
+                                .aria_description(help)
+                                .bg(p.hover)
+                                .when(checking || self.offline, |el| el.opacity(0.55))
+                                .child(label),
+                        )
+                    }
                     Row::Import => content.child(
                         self.button("import", "选择快照", row.action(), cx)
                             .bg(p.hover)
@@ -140,7 +159,7 @@ impl Home {
             }
             let last = matches!(
                 row,
-                Row::MouseBack | Row::Muted | Row::Keywords | Row::About
+                Row::MouseBack | Row::Muted | Row::Keywords | Row::AutoUpdateCheck
             );
             let mut card = div()
                 .px(px(10.))
