@@ -1,0 +1,14 @@
+<html><script>
+var TT_ROOM_DATA = {"profileRoom":"1234","isOn":true,"isPayRoom":0,"isSecret":0,"isRedirectHuya":0,"totalCount":"101","introduction":"测试房间","screenshot":"//huyaimg.msstatic.com/poster.png"};
+var TT_PROFILE_INFO = {"profileRoom":1234,"nick":"测试主播","yyid":123,"avatar":"https://huyaimg.msstatic.com/icon.png"};
+var hyPlayerConfig = {stream: {
+    "data":[{"gameLiveInfo":{"profileRoom":1234},
+        "gameStreamInfoList":[
+            {"sCdnType":"TX","lChannelId":111,"lSubChannelId":222},
+            {"sCdnType":"HS","sStreamName":"synthetic","sFlvUrl":"http://fixture.huya.com/public","sFlvUrlSuffix":"flv","sFlvAntiCode":"wsTime=f4865700&wsSecret=fixture"}
+        ]}],
+    "vMultiStreamInfo":[{"iBitRate":0,"iCodecType":0,"sDisplayName":"原画"},
+        {"iBitRate":2000,"iCodecType":0,"sDisplayName":"超清"},
+        {"iBitRate":1000,"iCodecType":1,"sDisplayName":"其他"}]
+}, notData:function(){ throw new Error('must not execute') }};
+</script></html>

@@ -1,0 +1,837 @@
+//! 互动连接由房间持有，换清晰度或线路时不重连。消息仅在窗口内保留。
+use crate::{Palette, Station};
+use gpui::{
+    App, Bounds, ClipboardItem, ContentMask, Div, FollowMode, LineLayout, ListAlignment, ListState,
+    Pixels, SharedString, StyledText, TextRun, Window, canvas, div, font, list, point, prelude::*,
+    px, rgb,
+};
+use simple_live_chat::{Chat, Message, Placement, State};
+use simple_live_danmaku::{
+    Effect, Engine, Kind, MAX_BATCH, Message as Comment, Settings, Style, Viewport,
+};
+use simple_live_fluent::Icon;
+use simple_live_sites::Interaction;
+use simple_live_store::PlayerDefaults;
+use std::{
+    cell::{Cell, RefCell},
+    collections::{HashMap, VecDeque},
+    rc::Rc,
+    sync::Arc,
+    time::{Instant, SystemTime, UNIX_EPOCH},
+};
+
+pub(super) struct Panel {
+    chat: Option<Chat>,
+    state: Option<State>,
+    transcript: Transcript,
+}
+
+struct Transcript {
+    prefs: PlayerDefaults,
+    list: ListState,
+    rows: Rc<RefCell<VecDeque<Row>>>,
+    checked_at: u64,
+    serial: u64,
+    selection: Rc<Cell<Option<u64>>>,
+    popularity: Option<u32>,
+    overlay: Option<Rc<RefCell<Overlay>>>,
+}
+
+struct Row {
+    id: u64,
+    text: SharedString,
+    prefix: usize,
+    paid_until: Option<u64>,
+}
+
+impl Panel {
+    pub(super) fn font_size(&self) -> u16 {
+        self.transcript.prefs.font_size
+    }
+
+    pub(super) fn set_font_size(&mut self, size: u16) {
+        let view = &mut self.transcript;
+        let size = size.clamp(10, 64);
+        if view.prefs.font_size != size {
+            view.prefs.font_size = size;
+            let follow = view.list.is_following_tail();
+            let position = view.list.logical_scroll_top();
+            view.list.reset(view.rows.borrow().len());
+            if follow {
+                view.list.set_follow_mode(FollowMode::Tail);
+            } else {
+                view.list.scroll_to(position);
+            }
+        }
+    }
+
+    pub(super) fn set_style(&mut self, style: Settings) {
+        if let Some(screen) = &self.transcript.overlay {
+            screen.borrow_mut().style = style;
+        }
+    }
+
+    pub(super) fn key(&self, key: &str, command: bool, cx: &mut App) -> bool {
+        let view = &self.transcript;
+        if command {
+            if key != "c" {
+                return false;
+            }
+            let Some(text) = view.selected_text() else {
+                return false;
+            };
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            return true;
+        }
+        let list = &view.list;
+        match key {
+            "home" if list.item_count() > 0 => {
+                list.pause_following_tail();
+                list.scroll_to_reveal_item(0);
+            }
+            "end" => view.latest(),
+            "pageup" | "pagedown" if list.item_count() > 0 => {
+                let page = list.viewport_bounds().size.height.max(px(30.));
+                if key == "pageup" {
+                    list.pause_following_tail();
+                    if list.logical_scroll_top().item_ix == list.item_count() {
+                        list.scroll_by(-page);
+                    }
+                    list.scroll_by(-page + px(24.));
+                } else if -list.scroll_px_offset_for_scrollbar().y + page
+                    >= list.max_offset_for_scrollbar().y
+                {
+                    view.latest();
+                } else {
+                    list.scroll_by(page - px(24.));
+                }
+            }
+            "escape" if view.selection.take().is_some() => {}
+            _ => return false,
+        }
+        true
+    }
+
+    pub(super) fn new(station: &Station, prefs: PlayerDefaults) -> Self {
+        let room = &station.room;
+        let connection = match (room.site.as_str(), station.chat_params.as_ref()) {
+            ("bilibili", _) => Some(Chat::connect(&room.id)),
+            ("douyu", _) => Some(Chat::douyu(&room.id)),
+            ("huya", Some(Interaction::Huya(channel))) => {
+                Some(Chat::huya_channel(&room.id, *channel))
+            }
+            ("huya", _) => Some(Chat::huya(&room.id)),
+            ("douyin", Some(Interaction::Douyin(endpoint))) => Some(Chat::douyin_guest(endpoint)),
+            ("douyin", Some(Interaction::DouyinFetch(guest))) => Some(Chat::douyin_fetch(guest)),
+            _ => None,
+        };
+        let (chat, state) = match connection {
+            Some(Ok(chat)) => (Some(chat), Some(State::Connecting)),
+            Some(Err(error)) => (None, Some(State::Failed(error))),
+            None => (None, None),
+        };
+        Self {
+            chat,
+            state,
+            transcript: Transcript::new(prefs),
+        }
+    }
+
+    pub(super) fn poll(&mut self) -> bool {
+        let Some(chat) = &self.chat else { return false };
+        let state = chat.state();
+        let changed = self.state.replace(state) != Some(state);
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        self.transcript
+            .receive(std::iter::from_fn(|| chat.try_recv()), now)
+            || changed
+    }
+
+    /// 暂停、换源和关闭弹幕都释放旧轨道。侧栏继续接收，恢复时不回放历史。
+    pub(super) fn enable_overlay(&mut self, enabled: bool) {
+        let overlay = &mut self.transcript.overlay;
+        if enabled {
+            overlay.get_or_insert_with(Overlay::new);
+        } else {
+            *overlay = None;
+        }
+    }
+
+    pub(super) fn overlay(&mut self, w: &mut Window, aspect: f32, cx: &App) -> Div {
+        let layer = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .overflow_hidden();
+        let Some(screen) = &self.transcript.overlay else {
+            return layer;
+        };
+        let opacity = {
+            let mut state = screen.borrow_mut();
+            state.reduced_motion = cx.reduce_motion();
+            if !state.engine.screen_due(state.started.elapsed(), 0) {
+                return layer;
+            }
+            f32::from(state.style.opacity) / 100.
+        };
+        // 旧帧的绘制回调不能延长已关闭弹幕层的寿命。
+        let weak = Rc::downgrade(screen);
+        let scale = w.scale_factor();
+        layer.opacity(opacity).child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    let Some(screen) = weak.upgrade() else { return };
+                    let clip = super::video_bounds(bounds, aspect);
+                    if clip.size.width <= px(1.) || clip.size.height <= px(1.) {
+                        return;
+                    }
+                    window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+                        screen.borrow_mut().paint(clip, scale, window);
+                    });
+                },
+            )
+            .size_full(),
+        )
+    }
+
+    pub(super) fn render(&self, palette: Palette) -> Div {
+        let transcript = &self.transcript;
+        let empty = transcript.list.item_count() == 0;
+        let status: Option<SharedString> = match self.state {
+            None => Some("当前房间未提供公开互动入口".into()),
+            Some(State::Connecting) => Some("正在连接互动服务…".into()),
+            Some(State::Reconnecting) => Some("连接中断，正在重连…".into()),
+            Some(State::Failed(err)) => Some(err.to_string().into()),
+            Some(State::Connected) if empty => Some("已连接，等待新消息".into()),
+            Some(State::Connected) => None,
+        };
+        let selected = transcript.selected_text();
+        let header = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .px(px(12.))
+            .h(px(40.))
+            .border_b_1()
+            .border_color(palette.line)
+            .child("实时互动")
+            .child(div().flex_1())
+            .when(
+                selected.is_none() && transcript.list.is_following_tail(),
+                |el| {
+                    if let Some(heat) = transcript.popularity {
+                        el.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(palette.dim)
+                                .child(format!("热度 {heat}")),
+                        )
+                    } else if status.is_none() {
+                        el.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(palette.dim)
+                                .child("已连接"),
+                        )
+                    } else {
+                        el
+                    }
+                },
+            )
+            .when_some(selected, |bar, text| {
+                bar.child(
+                    simple_live_fluent::button(
+                        "chat-copy",
+                        "复制选中消息",
+                        palette.hover,
+                        palette.selected,
+                    )
+                    .w(px(28.))
+                    .px_0()
+                    .tooltip(|_, cx| cx.new(|_| simple_live_fluent::Tip("复制消息  ⌘C")).into())
+                    .child(Icon::Copy.glyph(15.))
+                    .on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                    }),
+                )
+            })
+            .when(!empty && !transcript.list.is_following_tail(), |bar| {
+                let list = transcript.list.clone();
+                let selection = transcript.selection.clone();
+                bar.child(
+                    simple_live_fluent::button(
+                        "mac-chat-tail",
+                        "回到最新",
+                        palette.hover,
+                        palette.selected,
+                    )
+                    .text_size(px(12.))
+                    .text_color(palette.accent)
+                    .child("回到最新 ↓")
+                    .on_click(move |_, window, _| {
+                        selection.set(None);
+                        list.set_follow_mode(FollowMode::Tail);
+                        window.refresh();
+                    }),
+                )
+            });
+        div()
+            .size_full()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .font_family(simple_live_fluent::UI_FONT)
+            .text_size(px(14.))
+            .text_color(palette.text)
+            .bg(palette.surface)
+            .border_l_1()
+            .border_color(palette.line)
+            .child(header)
+            .when_some(status, |pane, description| {
+                pane.child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .justify_center()
+                        .py(px(12.))
+                        .text_size(px(13.))
+                        .text_color(palette.dim)
+                        .child(description),
+                )
+            })
+            .when(!empty, |pane| pane.child(transcript.view(palette)))
+    }
+}
+
+impl Transcript {
+    fn new(prefs: PlayerDefaults) -> Self {
+        let list = ListState::new(0, ListAlignment::Top, px(60.));
+        list.set_follow_mode(FollowMode::Tail);
+        Self {
+            overlay: prefs.danmaku.then(Overlay::new),
+            prefs,
+            list,
+            rows: Rc::default(),
+            checked_at: 0,
+            selection: Rc::default(),
+            serial: 0,
+            popularity: None,
+        }
+    }
+
+    fn selected_text(&self) -> Option<String> {
+        let id = self.selection.get()?;
+        self.rows
+            .borrow()
+            .iter()
+            .find(|row| row.id == id)
+            .map(|row| row.text.to_string())
+    }
+
+    fn latest(&self) {
+        self.selection.set(None);
+        self.list.set_follow_mode(FollowMode::Tail);
+    }
+
+    fn receive(&mut self, messages: impl Iterator<Item = Message>, now: u64) -> bool {
+        let mut rows = self.rows.borrow_mut();
+        let before = rows.len();
+        let popularity = self.popularity;
+        if !self.prefs.keep_super_chat && self.checked_at != now {
+            self.checked_at = now;
+            for i in (0..rows.len()).rev() {
+                if rows[i].paid_until.is_some_and(|end| end <= now) {
+                    rows.remove(i);
+                    self.list.splice(i..i + 1, 0);
+                }
+            }
+        }
+        let old = rows.len();
+        let limit = usize::from(self.prefs.limit);
+        let mut added = 0;
+        let mut overlay = self.overlay.as_ref().map(|screen| screen.borrow_mut());
+        let mut batch = Vec::new();
+        // 热度更新和被屏蔽的消息也占用轮询预算，避免高峰时阻塞视频刷新。
+        for event in messages.take(MAX_BATCH) {
+            let (user, text, paid) = match &event {
+                Message::Popularity(n) => {
+                    self.popularity = Some(*n);
+                    continue;
+                }
+                Message::Danmaku { user, text, .. } => (user, text, None),
+                Message::SuperChat {
+                    user,
+                    text,
+                    price,
+                    end_time,
+                    ..
+                } => {
+                    if !self.prefs.keep_super_chat && *end_time <= now {
+                        continue;
+                    }
+                    (user, text, Some((*price, *end_time)))
+                }
+            };
+            if limit == 0
+                || self
+                    .prefs
+                    .keywords
+                    .iter()
+                    .any(|word| user.contains(word) || text.contains(word))
+            {
+                continue;
+            }
+            if let Some(screen) = &mut overlay
+                && let Message::Danmaku {
+                    placement, color, ..
+                } = &event
+            {
+                batch.push(screen.comment(text, *placement, *color));
+            }
+            let mut line = match paid {
+                Some((price, _)) => format!("¥{price}  {user}  "),
+                None if !user.is_empty() => format!("{user}  "),
+                None => String::new(),
+            };
+            let prefix = line.len();
+            line.push_str(text);
+            if rows.len() == limit {
+                rows.pop_front();
+            }
+            self.serial += 1;
+            rows.push_back(Row {
+                id: self.serial,
+                text: line.into(),
+                prefix,
+                paid_until: paid.map(|(_, end)| end),
+            });
+            added += 1;
+        }
+        if let Some(screen) = &mut overlay
+            && !batch.is_empty()
+        {
+            let elapsed = screen.started.elapsed();
+            let _ = screen.engine.ingest(elapsed, &batch);
+        }
+        if self
+            .selection
+            .get()
+            .is_some_and(|id| !rows.iter().any(|r| r.id == id))
+        {
+            self.selection.set(None);
+        }
+        if added == 0 {
+            return before != old || self.popularity != popularity;
+        }
+        // 一轮收到的消息可能比上限还多。只为最终保留的新增行计算高度。
+        let retained = rows.len().saturating_sub(added);
+        if retained < old {
+            self.list.splice(0..old - retained, 0);
+        }
+        self.list.splice(retained..retained, rows.len() - retained);
+        true
+    }
+
+    fn view(&self, palette: Palette) -> impl IntoElement {
+        let rows = self.rows.clone();
+        let size = f32::from(self.prefs.font_size);
+        let selection = self.selection.clone();
+        let history = self.list.clone();
+        list(self.list.clone(), move |index, _, _| {
+            let rows = rows.borrow();
+            let Some(row) = rows.get(index) else {
+                return div().into_any_element();
+            };
+            let paid = row.paid_until.is_some();
+            let color = if paid { palette.accent } else { palette.dim };
+            let mut text = StyledText::new(row.text.clone());
+            if row.prefix > 0 {
+                text = text.with_highlights([(0..row.prefix, color.into())]);
+            }
+            let id = row.id;
+            let selected = selection.get() == Some(id);
+            let selected_row = selection.clone();
+            let scroll = history.clone();
+            div()
+                .id(("message", id))
+                .cursor_pointer()
+                .hover(move |style| style.bg(palette.hover))
+                .w_full()
+                .px(px(12.))
+                .py(px(4.))
+                .text_size(px(size))
+                .line_height(px((size * 1.45).ceil()))
+                .whitespace_normal()
+                .when(paid || selected, |el| el.bg(palette.selected))
+                .when(selected, |el| {
+                    el.border_l_2().border_color(palette.accent).pl(px(10.))
+                })
+                .on_click(move |_, w, _| {
+                    selected_row.set((!selected).then_some(id));
+                    if !selected {
+                        scroll.pause_following_tail();
+                    }
+                    w.refresh();
+                })
+                .child(text)
+                .into_any_element()
+        })
+        .w_full()
+        .flex_1()
+        .min_h_0()
+    }
+}
+
+struct Overlay {
+    started: Instant,
+    serial: u64,
+    reduced_motion: bool,
+    style: Settings,
+    engine: Engine,
+    lines: HashMap<u64, CachedLine>,
+}
+
+struct CachedLine {
+    layout: Arc<LineLayout>,
+    visible: bool,
+}
+
+impl Overlay {
+    fn new() -> Rc<RefCell<Self>> {
+        let mut engine = Engine::default();
+        // 侧栏已单独保留完整消息，排轨引擎只需画面队列。
+        engine.set_chat_limit(1);
+        Rc::new(RefCell::new(Self {
+            started: Instant::now(),
+            serial: 0,
+            reduced_motion: false,
+            style: Settings::default(),
+            engine,
+            lines: HashMap::new(),
+        }))
+    }
+
+    fn comment(&mut self, text: &str, placement: Placement, rgb: u32) -> Comment {
+        self.serial += 1;
+        Comment {
+            user: None,
+            id: self.serial,
+            generation: 0,
+            at: self.started.elapsed(),
+            text: text.into(),
+            kind: match placement {
+                Placement::Scroll if !self.reduced_motion => Kind::Scroll,
+                Placement::Top | Placement::Scroll => Kind::Top,
+                Placement::Bottom => Kind::Bottom,
+            },
+            style: Style {
+                rgb,
+                ..Default::default()
+            },
+            priority: 0,
+        }
+    }
+
+    fn paint(&mut self, clip: Bounds<Pixels>, scale: f32, window: &mut Window) {
+        let view = Viewport {
+            width: clip.size.width.into(),
+            height: clip.size.height.into(),
+            scale,
+        };
+        let settings = self.style;
+        let lines = &mut self.lines;
+        let batch = self
+            .engine
+            .frame(self.started.elapsed(), 0, view, settings, |msg, size| {
+                // 仅在入场和几何变化时排版，轨道计算与实际绘制共用同一份字形。
+                let run = TextRun {
+                    len: msg.text.len(),
+                    font: if settings.bold {
+                        font(simple_live_fluent::UI_FONT).bold()
+                    } else {
+                        font(simple_live_fluent::UI_FONT)
+                    },
+                    ..Default::default()
+                };
+                let layout = window.text_system().layout_line(
+                    SharedString::from(msg.text.clone()),
+                    px(f32::from(size)),
+                    &[run],
+                    None,
+                );
+                let width = layout.width;
+                lines.insert(
+                    msg.id,
+                    CachedLine {
+                        layout,
+                        visible: false,
+                    },
+                );
+                width.into()
+            });
+        // GPUI 会在同层按图集重排。先绘制轮廓，再提交正文，彩色 emoji 只画一次。
+        let offsets: &[(f32, f32)] = match settings.effect {
+            Effect::Outline => &[(-1., 0.), (1., 0.), (0., -1.), (0., 1.)],
+            Effect::Shadow => &[(-1., 1.), (1., 1.), (0., 1.), (0., 2.)],
+            Effect::Projection => &[(1., 1.)],
+            Effect::None => &[],
+        };
+        for outline in [true, false] {
+            if outline && offsets.is_empty() {
+                continue;
+            }
+            window.paint_layer(|window| {
+                for item in batch {
+                    let Some(line) = lines.get_mut(&item.message.id) else {
+                        continue;
+                    };
+                    line.visible = true;
+                    let layout = &line.layout;
+                    let baseline = (px(item.line_height) - layout.ascent - layout.descent) * 0.5
+                        + layout.ascent;
+                    let origin = clip.origin + point(px(item.x), px(item.y) + baseline);
+                    let fill = rgb(if settings.colored {
+                        item.screen_rgb(&settings)
+                    } else {
+                        0xffffff
+                    });
+                    let edge = if fill.r * 0.299 + fill.g * 0.587 + fill.b * 0.114 < 0.28 {
+                        rgb(0xffffff)
+                    } else {
+                        rgb(0)
+                    };
+                    let edge =
+                        gpui::Hsla::from(edge).opacity(if settings.effect == Effect::Shadow {
+                            0.32
+                        } else {
+                            1.
+                        });
+                    let slack = layout.font_size * 2.;
+                    for run in &layout.runs {
+                        for glyph in &run.glyphs {
+                            let pos = origin + glyph.position;
+                            if pos.x < clip.left() - slack || pos.x > clip.right() + slack {
+                                continue;
+                            }
+                            if glyph.is_emoji {
+                                if !outline {
+                                    let _ = window.paint_emoji(
+                                        pos,
+                                        run.font_id,
+                                        glyph.id,
+                                        layout.font_size,
+                                    );
+                                }
+                            } else if outline {
+                                for &(x, y) in offsets {
+                                    let _ = window.paint_glyph(
+                                        pos + point(px(x), px(y)),
+                                        run.font_id,
+                                        glyph.id,
+                                        layout.font_size,
+                                        edge,
+                                    );
+                                }
+                            } else {
+                                let _ = window.paint_glyph(
+                                    pos,
+                                    run.font_id,
+                                    glyph.id,
+                                    layout.font_size,
+                                    fill.into(),
+                                );
+                            }
+                        }
+                    }
+                }
+            });
+        }
+        lines.retain(|_, line| std::mem::take(&mut line.visible));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(user: &str, text: String) -> Message {
+        Message::Danmaku {
+            user: user.into(),
+            text,
+            color: 0xffffff,
+            placement: Default::default(),
+        }
+    }
+
+    #[test]
+    fn selection_tracks_a_message_not_its_changing_row_index() {
+        let mut view = Transcript::new(PlayerDefaults {
+            limit: 40,
+            ..Default::default()
+        });
+        view.receive((0..40).map(|n| line("观众", format!("消息 {n}"))), 1);
+        let id = view.rows.borrow()[1].id;
+        view.selection.set(Some(id));
+        view.receive(std::iter::once(line("其他用户", "消息 40".into())), 2);
+        assert_eq!(view.selected_text().as_deref(), Some("观众  消息 1"));
+        view.receive(std::iter::once(line("其他用户", "消息 41".into())), 3);
+        assert_eq!(view.selection.get(), None);
+        assert_eq!(view.selected_text(), None);
+    }
+
+    #[test]
+    fn text_resize_does_not_change_the_transcript_or_reenable_following() {
+        let mut panel = Panel {
+            chat: None,
+            state: None,
+            transcript: Transcript::new(PlayerDefaults::default()),
+        };
+        panel
+            .transcript
+            .receive(std::iter::once(line("主播", "测试".into())), 1);
+        panel.transcript.list.pause_following_tail();
+        panel.set_font_size(100);
+        assert_eq!(panel.font_size(), 64);
+        assert_eq!(panel.transcript.list.item_count(), 1);
+        assert!(!panel.transcript.list.is_following_tail());
+        panel.transcript.latest();
+        assert!(panel.transcript.list.is_following_tail());
+    }
+
+    #[test]
+    fn overlay_clips_to_video_and_never_extends_into_controls() {
+        use crate::macos::video_bounds;
+        use gpui::size;
+        let bounds = Bounds::new(point(px(10.), px(50.)), size(px(600.), px(400.)));
+        assert_eq!(video_bounds(bounds, 1.5), bounds);
+        assert_eq!(
+            video_bounds(bounds, 2.),
+            Bounds::new(point(px(10.), px(100.)), size(px(600.), px(300.)))
+        );
+        assert_eq!(
+            video_bounds(bounds, 0.5),
+            Bounds::new(point(px(210.), px(50.)), size(px(200.), px(400.)))
+        );
+    }
+
+    #[test]
+    fn overlay_uses_filtered_live_positions_and_never_replays_disabled_messages() {
+        let mut panel = Panel {
+            chat: None,
+            state: None,
+            transcript: Transcript::new(PlayerDefaults {
+                keywords: vec!["屏蔽".into()],
+                ..Default::default()
+            }),
+        };
+        let comment = |placement| Message::Danmaku {
+            user: "主播".into(),
+            text: "新消息".into(),
+            color: 0xffaabb,
+            placement,
+        };
+        let events = [
+            line("甲", "屏蔽".into()),
+            line("屏蔽", "乙".into()),
+            comment(Placement::Top),
+            comment(Placement::Bottom),
+            comment(Placement::Scroll),
+        ];
+        panel.transcript.receive(events.into_iter(), 1);
+        let previous = Rc::downgrade(panel.transcript.overlay.as_ref().unwrap());
+        panel.enable_overlay(true);
+        {
+            let shared = previous.upgrade().unwrap();
+            let mut overlay = shared.borrow_mut();
+            assert_eq!(overlay.engine.queued(), 3);
+            let view = Viewport {
+                width: 640.,
+                height: 360.,
+                scale: 2.,
+            };
+            let at = overlay.started.elapsed();
+            let settings = Settings::default();
+            let frame = overlay.engine.frame(at, 0, view, settings, |_, _| 80.);
+            assert_eq!(frame.len(), 3);
+            assert!(frame[0].y < frame[1].y);
+            assert_eq!(frame[0].x, frame[1].x);
+            assert_eq!(frame[2].screen_rgb(&settings), 0xffaabb);
+            let start = frame[2].x;
+            let at = at + std::time::Duration::from_secs(1);
+            let frame = overlay.engine.frame(at, 0, view, settings, |_, _| 80.);
+            assert!(frame[2].x < start);
+        }
+        panel.enable_overlay(false);
+        assert!(previous.upgrade().is_none());
+        panel
+            .transcript
+            .receive(std::iter::once(comment(Placement::Scroll)), 2);
+        panel.enable_overlay(true);
+        assert_eq!(panel.transcript.list.item_count(), 4);
+        let overlay = panel.transcript.overlay.as_ref().unwrap().borrow();
+        assert_eq!(overlay.engine.queued(), 0);
+        assert!(overlay.engine.active().is_empty());
+    }
+
+    #[test]
+    fn budget_includes_skipped_events_and_retains_latest_accepted_rows() {
+        let mut view = Transcript::new(PlayerDefaults {
+            limit: 40,
+            keywords: vec!["屏蔽".into()],
+            ..Default::default()
+        });
+        let mut events = (0..MAX_BATCH)
+            .map(|i| match i % 3 {
+                0 => Message::Popularity(12),
+                1 => line("屏蔽", i.to_string()),
+                _ => line("用户", "屏蔽词".into()),
+            })
+            .chain((0..70).map(|i| line("用户", i.to_string())));
+        assert!(view.receive(&mut events, 1));
+        assert_eq!(view.popularity, Some(12));
+        assert_eq!(view.list.item_count(), 0);
+        assert!(view.receive(&mut events, 1));
+        assert!(view.list.is_following_tail());
+        view.list.pause_following_tail();
+        assert!(view.receive(events, 2));
+        assert!(!view.list.is_following_tail());
+        let rows = view.rows.borrow();
+        assert_eq!(view.list.item_count(), 40);
+        assert_eq!(rows.len(), 40);
+        assert_eq!(&rows[0].text[rows[0].prefix..], "30");
+        assert_eq!(&rows[39].text[rows[39].prefix..], "69");
+    }
+
+    #[test]
+    fn paid_messages_follow_filter_and_expire_without_new_traffic() {
+        let mut view = Transcript::new(PlayerDefaults {
+            keep_super_chat: false,
+            keywords: vec!["忽略".into()],
+            ..Default::default()
+        });
+        let paid = |user: &str| Message::SuperChat {
+            id: None,
+            avatar: None,
+            user: user.into(),
+            text: "留言".into(),
+            price: 30,
+            start_time: 1,
+            end_time: 10,
+            color: 0,
+            bottom_color: 0,
+        };
+        let events = [paid("忽略"), paid("甲"), line("乙", "弹幕".into())];
+        assert!(view.receive(events.into_iter(), 9));
+        assert_eq!(view.list.item_count(), 2);
+        assert!(view.receive(std::iter::empty(), 10));
+        assert_eq!(view.list.item_count(), 1);
+        assert!(view.rows.borrow()[0].text.ends_with("弹幕"));
+        assert!(!view.receive(std::iter::once(paid("甲")), 11));
+    }
+}

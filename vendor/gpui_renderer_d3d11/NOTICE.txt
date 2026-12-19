@@ -1,0 +1,7 @@
+AllLive uses gpui_renderer_d3d11 0.3.0 from https://github.com/zed-industries/gpui
+Revision 531fd5df2f7fb9c6f8406f885c5254dfa5755ba9, licensed under Apache-2.0.
+Upstream .crate SHA-256 45d177a9bb51b2ce8ec40209b89bee463d9571e4cb6844546ee8455512e07447
+
+AllLive modified DirectComposition::new in src/directx_renderer.rs to use
+the upper HWND target. This leaves the lower target available for video.
+The source, normalized Cargo manifest and build script are included.

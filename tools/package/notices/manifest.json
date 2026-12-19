@@ -1,0 +1,426 @@
+{
+  "spdx_revision": "d46e94e2c78ceede1cfc63cfa0396472d2798d4c",
+  "packages": [
+    {
+      "name": "accesskit",
+      "version": "0.24.1",
+      "license": "MIT OR Apache-2.0",
+      "repository": "https://github.com/AccessKit/accesskit",
+      "commit": "a55d3e1a18bb9ef0e4bccc9083fb13c3e0ad8969",
+      "manifest_sha256": "02750928b55d11d2110957ae426010243e5bd4a93e6453e2b0ebde1df1d87994",
+      "texts": {
+        "upstream/accesskit/LICENSE-APACHE.txt": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+        "upstream/accesskit/LICENSE-MIT.txt": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+        "upstream/accesskit/AUTHORS.txt": "3bab8c36f6a85657504aaefb37c7ff34e29b8c917290f3d28a1f0920c992e502",
+        "upstream/accesskit/LICENSE.chromium.txt": "845022e0c1db1abb41a6ba4cd3c4b674ec290f3359d9d3c78ae558d4c0ed9308"
+      }
+    },
+    {
+      "name": "accesskit_consumer",
+      "version": "0.38.0",
+      "license": "MIT OR Apache-2.0",
+      "repository": "https://github.com/AccessKit/accesskit",
+      "commit": "c88605b96d04431f9c3c792464a0f2f253480e94",
+      "manifest_sha256": "4b531b28c87e4e0b463da36f5163318163a240611ca92c5f8d96aa74f6ce8646",
+      "texts": {
+        "upstream/accesskit/LICENSE-APACHE.txt": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+        "upstream/accesskit/LICENSE-MIT.txt": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+        "upstream/accesskit/AUTHORS.txt": "3bab8c36f6a85657504aaefb37c7ff34e29b8c917290f3d28a1f0920c992e502",
+        "upstream/accesskit/LICENSE.chromium.txt": "845022e0c1db1abb41a6ba4cd3c4b674ec290f3359d9d3c78ae558d4c0ed9308"
+      }
+    },
+    {
+      "name": "accesskit_macos",
+      "version": "0.26.3",
+      "license": "MIT OR Apache-2.0",
+      "repository": "https://github.com/AccessKit/accesskit",
+      "commit": "c88605b96d04431f9c3c792464a0f2f253480e94",
+      "manifest_sha256": "70cde3ab1dd8d81531739be5a30efa30d0e80d2dbd4bc766e00d7f142b1314bd",
+      "texts": {
+        "upstream/accesskit/LICENSE-APACHE.txt": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+        "upstream/accesskit/LICENSE-MIT.txt": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+        "upstream/accesskit/AUTHORS.txt": "3bab8c36f6a85657504aaefb37c7ff34e29b8c917290f3d28a1f0920c992e502",
+        "upstream/accesskit/LICENSE.chromium.txt": "845022e0c1db1abb41a6ba4cd3c4b674ec290f3359d9d3c78ae558d4c0ed9308"
+      }
+    },
+    {
+      "name": "accesskit_windows",
+      "version": "0.34.0",
+      "license": "MIT OR Apache-2.0",
+      "repository": "https://github.com/AccessKit/accesskit",
+      "commit": "c88605b96d04431f9c3c792464a0f2f253480e94",
+      "manifest_sha256": "71d45e050aab4e968e634c93e161f7fd3609d8b783374ca07e52e3f4b619bd97",
+      "texts": {
+        "upstream/accesskit/LICENSE-APACHE.txt": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+        "upstream/accesskit/LICENSE-MIT.txt": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+        "upstream/accesskit/AUTHORS.txt": "3bab8c36f6a85657504aaefb37c7ff34e29b8c917290f3d28a1f0920c992e502",
+        "upstream/accesskit/LICENSE.chromium.txt": "845022e0c1db1abb41a6ba4cd3c4b674ec290f3359d9d3c78ae558d4c0ed9308"
+      }
+    },
+    {
+      "name": "alloc-stdlib",
+      "version": "0.2.4",
+      "license": "BSD-3-Clause",
+      "repository": "https://github.com/dropbox/rust-alloc-no-stdlib",
+      "commit": "ae42d22078b98549e987d2f03d12df7b984fde47",
+      "crate_sha256": "0e76a019e91224d279006ff972f1e984179a6e9feb050adba6ce8274aef23195",
+      "manifest_path": "alloc-stdlib/Cargo.toml",
+      "manifest_sha256": "77cff698112ee833c7c2e2b42c2b51677502ee04ca4a0c213155e3494a80fec3",
+      "texts": {
+        "upstream/rust-alloc-no-stdlib/LICENSE.txt": "c0c56f26d9c051cac4d200c34c84e7ae9aaa853e01a982a1df08b09931e518ae"
+      }
+    },
+    {
+      "name": "block2",
+      "version": "0.6.2",
+      "license": "MIT",
+      "repository": "https://github.com/madsmtm/objc2",
+      "commit": "b4167b582b2f75f9a1be75495c41b765344fd03c",
+      "manifest_sha256": "d18aec0c39956f1a29b6d157c13ec51ce53d7c2a2982c307528215f8870720ac",
+      "review": "上游 LICENSE.md 仅引用 MIT 条款。已附 SPDX 参考文本，版权归属及 Apple SDK 条款待复核。",
+      "texts": {
+        "upstream/objc2/LICENSE.md.txt": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+        "spdx/MIT.txt": "b05785f9f18e6716bab63424b11454513b9943a222595b70411009202fc592b5"
+      }
+    },
+    {
+      "name": "dispatch2",
+      "version": "0.3.1",
+      "license": "Zlib OR Apache-2.0 OR MIT",
+      "repository": "https://github.com/madsmtm/objc2",
+      "commit": "8852b424193ca41602281b3d7540d7c8ed51e49a",
+      "manifest_sha256": "f6aeef4bfe348b9e65e33db2bfb079be4149f9ab0f4b0b3bf3f5d04c144545af",
+      "review": "上游 LICENSE.md 提及 Apple SDK 派生绑定的分发条件。附 Apache-2.0 参考文本，SDK 条款待复核。",
+      "texts": {
+        "upstream/objc2/LICENSE.md.txt": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+        "spdx/Apache-2.0.txt": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+      }
+    },
+    {
+      "name": "ffmpeg-sys-next",
+      "version": "8.1.0",
+      "license": "WTFPL",
+      "repository": "https://github.com/zmwangx/rust-ffmpeg-sys",
+      "commit": "6ab3d0d81e50c2c4039824b21829c4300cea24d7",
+      "crate_sha256": "a314bc0e022a33a99567ed4bd2576bd58ffd8fcff7891c29194cfecc26a62547",
+      "manifest_path": "Cargo.toml",
+      "manifest_sha256": "a851debf56a6454beaf0489e1119c6756f54cee279cc693159d3b0416fe71a2c",
+      "review": "对应提交的 Cargo.toml 声明 WTFPL，未找到独立许可原文。已附该声明和 SPDX 参考文本，绑定和随附头文件范围待复核。",
+      "texts": {
+        "spdx/WTFPL.txt": "13d8825a59e5e546d41e8711405d0f335a9934362a47c04a3b4280fa7932dc4a"
+      }
+    },
+    {
+      "name": "lyon_geom",
+      "version": "1.0.20",
+      "license": "MIT OR Apache-2.0",
+      "repository": "https://github.com/nical/lyon",
+      "commit": "db98d26a1a90076a7a894262dcb51117eef643c8",
+      "manifest_sha256": "7312cd6146fe6a06dbbb854078e5899fd0ed543f119727faf658057d65cc89b5",
+      "texts": {
+        "upstream/lyon/LICENSE-APACHE.txt": "216486f29671a4262efe32af6d84a75bef398127f8c5f369b5c8305983887a06",
+        "upstream/lyon/LICENSE-MIT.txt": "80f275e90d799911ed3830a7f242a2ef5a4ade2092fe0aa07bfb2d2cf2f2b95e",
+        "spdx/Apache-2.0.txt": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+      }
+    },
+    {
+      "name": "lyon_path",
+      "version": "1.0.19",
+      "license": "MIT OR Apache-2.0",
+      "repository": "https://github.com/nical/lyon",
+      "commit": "56219c95c658d4f39de7b190d98e57d5773ba241",
+      "manifest_sha256": "f32c18792650c570d5751f9a7b4748931aafa96b88c08565a9a5c23fa3bd73c5",
+      "texts": {
+        "upstream/lyon/LICENSE-APACHE.txt": "216486f29671a4262efe32af6d84a75bef398127f8c5f369b5c8305983887a06",
+        "upstream/lyon/LICENSE-MIT.txt": "80f275e90d799911ed3830a7f242a2ef5a4ade2092fe0aa07bfb2d2cf2f2b95e",
+        "spdx/Apache-2.0.txt": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+      }
+    },
+    {
+      "name": "objc-sys",
+      "version": "0.3.5",
+      "license": "MIT",
+      "repository": "https://github.com/madsmtm/objc2",
+      "commit": "4fc083f1c6d6784577e38b0ee8dbd344481e2fd2",
+      "manifest_sha256": "74549438077d4118843db137dffd9ff97b7aa66064888e4802b59d417bad5a3d",
+      "texts": {
+        "upstream/objc2/LICENSE.txt.txt": "e353f37b12aefbb9f9b29490e837cfee05d9bda70804b3562839a3285c1df1e5"
+      }
+    },
+    {
+      "name": "objc2",
+      "version": "0.5.3",
+      "license": "MIT",
+      "repository": "https://github.com/madsmtm/objc2",
+      "commit": "5237cbf081d04ef75a1f6a207b4018e7c1ae7438",
+      "manifest_sha256": "109beb28ac18968cdc895d0443d5cb423cebe3dab278ed5f4a9d4b747717ed50",
+      "texts": {
+        "upstream/objc2/LICENSE.txt.txt": "e353f37b12aefbb9f9b29490e837cfee05d9bda70804b3562839a3285c1df1e5"
+      }
+    },
+    {
+      "name": "objc2",
+      "version": "0.6.5",
+      "license": "MIT",
+      "repository": "https://github.com/madsmtm/objc2",
+      "commit": "d7d2fa23ceaa5e6096c923b081040e5d81b3b9df",
+      "manifest_sha256": "4a1e1561612efc4a8aea4dd574c781f6215fa5416696425227558fc782353cba",
+      "review": "上游 LICENSE.md 仅引用 MIT 条款。已附 SPDX 参考文本，版权归属及 Apple SDK 条款待复核。",
+      "texts": {
+        "upstream/objc2/LICENSE.md.txt": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+        "spdx/MIT.txt": "b05785f9f18e6716bab63424b11454513b9943a222595b70411009202fc592b5"
+      }
+    },
+    {
+      "name": "objc2-app-kit",
+      "version": "0.2.2",
+      "license": "MIT",
+      "repository": "https://github.com/madsmtm/objc2",
+      "commit": "e282618be4c3a3b9542957e0c8540e9588472ce8",
+      "manifest_sha256": "c3eaa164165dbf92f9061727d8cb4eb25a3a88136161a1041d7cd9e8e731b0bd",
+      "texts": {
+        "upstream/objc2/LICENSE.txt.txt": "e353f37b12aefbb9f9b29490e837cfee05d9bda70804b3562839a3285c1df1e5"
+      }
+    },
+    {
+      "name": "objc2-app-kit",
+      "version": "0.3.2",
+      "license": "Zlib OR Apache-2.0 OR MIT",
+      "repository": "https://github.com/madsmtm/objc2",
+      "commit": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+      "manifest_sha256": "a15eb82815ce282d59a2f5be179556695ce678790129c30e1d86567c1e2c684e",
+      "review": "上游 LICENSE.md 提及 Apple SDK 派生绑定的分发条件。附 Apache-2.0 参考文本，SDK 条款待复核。",
+      "texts": {
+        "upstream/objc2/LICENSE.md.txt": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+        "spdx/Apache-2.0.txt": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+      }
+    },
+    {
+      "name": "objc2-core-foundation",
+      "version": "0.3.2",
+      "license": "Zlib OR Apache-2.0 OR MIT",
+      "repository": "https://github.com/madsmtm/objc2",
+      "commit": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+      "manifest_sha256": "44cd6a4440c3ea1ba85df240ab9b9e7a95da3a5873ce623ac426ac5acfbe507f",
+      "review": "上游 LICENSE.md 提及 Apple SDK 派生绑定的分发条件。附 Apache-2.0 参考文本，SDK 条款待复核。",
+      "texts": {
+        "upstream/objc2/LICENSE.md.txt": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+        "spdx/Apache-2.0.txt": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+      }
+    },
+    {
+      "name": "objc2-core-graphics",
+      "version": "0.3.2",
+      "license": "Zlib OR Apache-2.0 OR MIT",
+      "repository": "https://github.com/madsmtm/objc2",
+      "commit": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+      "manifest_sha256": "8156455095991b7501f4fa30bdf29c5a541a41e3c479558e757932b07d0b16d1",
+      "review": "上游 LICENSE.md 提及 Apple SDK 派生绑定的分发条件。附 Apache-2.0 参考文本，SDK 条款待复核。",
+      "texts": {
+        "upstream/objc2/LICENSE.md.txt": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+        "spdx/Apache-2.0.txt": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+      }
+    },
+    {
+      "name": "objc2-core-text",
+      "version": "0.3.2",
+      "license": "Zlib OR Apache-2.0 OR MIT",
+      "repository": "https://github.com/madsmtm/objc2",
+      "commit": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+      "manifest_sha256": "03598c2d46443f2cff2d4898c72d78b8be884768ef946f42515babe773faf021",
+      "review": "上游 LICENSE.md 提及 Apple SDK 派生绑定的分发条件。附 Apache-2.0 参考文本，SDK 条款待复核。",
+      "texts": {
+        "upstream/objc2/LICENSE.md.txt": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+        "spdx/Apache-2.0.txt": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+      }
+    },
+    {
+      "name": "objc2-core-video",
+      "version": "0.3.2",
+      "license": "Zlib OR Apache-2.0 OR MIT",
+      "repository": "https://github.com/madsmtm/objc2",
+      "commit": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+      "manifest_sha256": "c961e5eee0d41058ca7ffce667ae9afac95bf5689bbf01d9ccca3ce340ca8dbf",
+      "review": "上游 LICENSE.md 提及 Apple SDK 派生绑定的分发条件。附 Apache-2.0 参考文本，SDK 条款待复核。",
+      "texts": {
+        "upstream/objc2/LICENSE.md.txt": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+        "spdx/Apache-2.0.txt": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+      }
+    },
+    {
+      "name": "objc2-encode",
+      "version": "4.1.0",
+      "license": "MIT",
+      "repository": "https://github.com/madsmtm/objc2",
+      "commit": "8d214f5477365ffcbcbb7de058c86ed9a518efb7",
+      "manifest_sha256": "12972b1faf213492f9e78226f23642c461284b739f7be5437d9401465a2869a6",
+      "review": "上游 LICENSE.md 仅引用 MIT 条款。已附 SPDX 参考文本，版权归属及 Apple SDK 条款待复核。",
+      "texts": {
+        "upstream/objc2/LICENSE.md.txt": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+        "spdx/MIT.txt": "b05785f9f18e6716bab63424b11454513b9943a222595b70411009202fc592b5"
+      }
+    },
+    {
+      "name": "objc2-foundation",
+      "version": "0.2.2",
+      "license": "MIT",
+      "repository": "https://github.com/madsmtm/objc2",
+      "commit": "e282618be4c3a3b9542957e0c8540e9588472ce8",
+      "manifest_sha256": "c12fb6b79564b3fec289a1c72b17014be9c698126bfb65e26fc07084f712524b",
+      "texts": {
+        "upstream/objc2/LICENSE.txt.txt": "e353f37b12aefbb9f9b29490e837cfee05d9bda70804b3562839a3285c1df1e5"
+      }
+    },
+    {
+      "name": "objc2-foundation",
+      "version": "0.3.2",
+      "license": "MIT",
+      "repository": "https://github.com/madsmtm/objc2",
+      "commit": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+      "manifest_sha256": "71158540d55a9b5ce073c856347f0ed1e0e71f4210cfb48a82b1f0e505ba6a50",
+      "review": "上游 LICENSE.md 仅引用 MIT 条款。已附 SPDX 参考文本，版权归属及 Apple SDK 条款待复核。",
+      "texts": {
+        "upstream/objc2/LICENSE.md.txt": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+        "spdx/MIT.txt": "b05785f9f18e6716bab63424b11454513b9943a222595b70411009202fc592b5"
+      }
+    },
+    {
+      "name": "objc2-metal",
+      "version": "0.3.2",
+      "license": "Zlib OR Apache-2.0 OR MIT",
+      "repository": "https://github.com/madsmtm/objc2",
+      "commit": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+      "manifest_sha256": "aeaa98ce9f8fb6e92e995b794f49f3a5d0c2a40f443dc2427154b356f5a1b8f8",
+      "review": "上游 LICENSE.md 提及 Apple SDK 派生绑定的分发条件。附 Apache-2.0 参考文本，SDK 条款待复核。",
+      "texts": {
+        "upstream/objc2/LICENSE.md.txt": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+        "spdx/Apache-2.0.txt": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+      }
+    },
+    {
+      "name": "objc2-quartz-core",
+      "version": "0.3.2",
+      "license": "Zlib OR Apache-2.0 OR MIT",
+      "repository": "https://github.com/madsmtm/objc2",
+      "commit": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+      "manifest_sha256": "ca303efdd2bcb7958d3e0a08f9b7adb327a2942d0730cda5991365c48016f4d4",
+      "review": "上游 LICENSE.md 提及 Apple SDK 派生绑定的分发条件。附 Apache-2.0 参考文本，SDK 条款待复核。",
+      "texts": {
+        "upstream/objc2/LICENSE.md.txt": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+        "spdx/Apache-2.0.txt": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+      }
+    },
+    {
+      "name": "objc2-security",
+      "version": "0.3.2",
+      "license": "Zlib OR Apache-2.0 OR MIT",
+      "repository": "https://github.com/madsmtm/objc2",
+      "commit": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+      "manifest_sha256": "e7cf64a82716823985ecc156f57c06c378f1294c1b2fb8c14d66098541741d20",
+      "review": "上游 LICENSE.md 提及 Apple SDK 派生绑定的分发条件。附 Apache-2.0 参考文本，SDK 条款待复核。",
+      "texts": {
+        "upstream/objc2/LICENSE.md.txt": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+        "spdx/Apache-2.0.txt": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+      }
+    },
+    {
+      "name": "objc2-uniform-type-identifiers",
+      "version": "0.3.2",
+      "license": "Zlib OR Apache-2.0 OR MIT",
+      "repository": "https://github.com/madsmtm/objc2",
+      "commit": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+      "manifest_sha256": "8a470d6ead6b17700aa7a65c8ec94b5f440ea26590cb1ec8a132eb2c9c0a8cab",
+      "review": "上游 LICENSE.md 提及 Apple SDK 派生绑定的分发条件。附 Apache-2.0 参考文本，SDK 条款待复核。",
+      "texts": {
+        "upstream/objc2/LICENSE.md.txt": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+        "spdx/Apache-2.0.txt": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+      }
+    },
+    {
+      "name": "objc2-user-notifications",
+      "version": "0.3.2",
+      "license": "Zlib OR Apache-2.0 OR MIT",
+      "repository": "https://github.com/madsmtm/objc2",
+      "commit": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+      "manifest_sha256": "f389b8f73362305f31fbc4583b6048818f5d7abfe18f884d1058532d5396e3a0",
+      "review": "上游 LICENSE.md 提及 Apple SDK 派生绑定的分发条件。附 Apache-2.0 参考文本，SDK 条款待复核。",
+      "texts": {
+        "upstream/objc2/LICENSE.md.txt": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+        "spdx/Apache-2.0.txt": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+      }
+    },
+    {
+      "name": "pathfinder_geometry",
+      "version": "0.5.1",
+      "license": "MIT/Apache-2.0",
+      "repository": "https://github.com/servo/pathfinder",
+      "commit": "a5e98fac00f433fe2ff4b2135383d82491b8bfc5",
+      "manifest_sha256": "fdcc9be8eb9a2f08cd416fffc6e6c3d5c3311a9d06a2b8210e16e38ac91e9f78",
+      "review": "未能在上游定位对应提交。附有发布包中的版权行及其源码所列的 Apache-2.0 许可参考文本。",
+      "texts": {
+        "spdx/Apache-2.0.txt": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+      }
+    },
+    {
+      "name": "pathfinder_simd",
+      "version": "0.5.7",
+      "license": "MIT OR Apache-2.0",
+      "repository": "https://github.com/servo/pathfinder",
+      "commit": "c1baff34ca00e0fa77d9f5ca015dbbdc0b5268c0",
+      "manifest_sha256": "730ee58ac022c9273ef0b4c5d9d82f9783c906b017dbab8ddede86e70fb6a6f7",
+      "texts": {
+        "upstream/pathfinder/LICENSE-MIT.txt": "0621878e61f0d0fda054bcbe02df75192c28bde1ecc8289cbd86aeba2dd72720",
+        "upstream/pathfinder/LICENSE-APACHE.txt": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+      }
+    },
+    {
+      "name": "profiling",
+      "version": "1.0.18",
+      "license": "MIT OR Apache-2.0",
+      "repository": "https://github.com/aclysma/profiling",
+      "commit": "8271551172eb6fa4cba47369aedd93790c623df9",
+      "manifest_sha256": "5c2cc51af406c9e636730400d7fd1293c3cc3ef294421113c6af826bb2d47c1b",
+      "texts": {
+        "upstream/profiling/LICENSE-APACHE.txt": "10d30a673cd5e9349bdc02aeb48f14b3386d27d0da32df8f0a555d4aa16aa551",
+        "upstream/profiling/LICENSE-MIT.txt": "c8167fdeeed46d3f244d3f85c5bf998ce889343691c32be2c61a8bc4b5c08333"
+      }
+    },
+    {
+      "name": "seahash",
+      "version": "4.1.0",
+      "license": "MIT",
+      "repository": "https://gitlab.redox-os.org/redox-os/seahash",
+      "commit": "94b632aeac099031c373599313d5b5f0acbbaec0",
+      "crate_sha256": "1c107b6f4780854c8b126e228ea8869f4d7b71260f962fefb57b996b8959ba6b",
+      "manifest_path": "Cargo.toml",
+      "manifest_sha256": "dd213de338ca98b7ef7a2562bcf4e4214d215d1a8277750a6a72b4e809c8d0dd",
+      "review": "对应提交的 Cargo.toml 声明 MIT，未找到独立许可原文或版权行。已附该声明和 SPDX 模板，模板占位符保留原样，版权归属待复核。",
+      "texts": {
+        "spdx/MIT.txt": "b05785f9f18e6716bab63424b11454513b9943a222595b70411009202fc592b5"
+      }
+    },
+    {
+      "name": "svg_fmt",
+      "version": "0.4.5",
+      "license": "MIT/Apache-2.0",
+      "repository": "https://github.com/nical/rust_debug",
+      "commit": "93f414cd572b5c2781df93dbdc068ed13443d05a",
+      "manifest_sha256": "1ec9c98196c4e873d78f2e07c0803679266835efb6ecd223f0bc67a4ae39ed29",
+      "texts": {
+        "upstream/rust_debug/LICENSE.txt": "7e98bed7f100747aaae7d82ab94fbe6b76fd6b84b09a3aaa413bff8196d0fbb1",
+        "spdx/Apache-2.0.txt": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+      }
+    },
+    {
+      "name": "taffy",
+      "version": "0.16.1",
+      "license": "MIT",
+      "repository": "https://github.com/DioxusLabs/taffy",
+      "commit": "d0ab9cf7344d702d2d24774d31e5237bde989c14",
+      "manifest_sha256": "757df0a1f458fb05d51a798de5528adc133ce5d93ff08e97ebf5bed50df6c95d",
+      "texts": {
+        "upstream/taffy/LICENSE.txt": "f97daf1a0124413dccf399a4e6626b4b74acd05282f80b6d64ac82225650b77a"
+      }
+    }
+  ]
+}

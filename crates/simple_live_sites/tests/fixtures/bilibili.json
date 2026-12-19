@@ -1,0 +1,36 @@
+{
+  "areas": [
+    {"id":1,"name":"测试分区","list":[{"id":"10","name":"子分区","pic":"//i0.hdslb.com/icon.png"}]}
+  ],
+  "page": {
+    "has_more":1,
+    "list":[
+      {"roomid":"1234","title":"测试房间","cover":"https://i0.hdslb.com/test.jpg","online":13},
+      {"roomid":1234,"title":"重复"}
+    ]
+  },
+  "search":{"result":{"live_room":[{"roomid":1234,"title":"弹<em class='keyword'>幕</em>与&lt;测试&gt;"}]},"numPages":2},
+  "room":{"room_id":1234,"short_id":42,"live_status":1,"title":"直播间","description":"<p>介绍</p>"},
+  "anchor":{"room_id":1234,"info":{"uid":99,"uname":"测试主播","face":"//i1.hdslb.com/face.jpg"}},
+  "playing":{
+    "room_id":1234,"live_status":1,
+    "playurl_info":{"playurl":{
+      "g_qn_desc":[{"qn":10000,"desc":"原画"},{"qn":250,"desc":"超清"},{"qn":150,"desc":"高清"}],
+      "stream":[
+        {"protocol_name":"http_hls"},
+        {"protocol_name":"http_stream","format":[
+          {"format_name":"fmp4"},
+          {"format_name":"flv","codec":[
+            {"codec_name":"hevc"},
+            {"codec_name":"avc","current_qn":250,"accept_qn":[10000,400,250,150,150],
+              "base_url":"/fixture.flv?test=only",
+              "url_info":[
+                {"host":"https://fixture.bilivideo.com","extra":"&expires=1"},
+                {"host":"https://fixture.bilivideo.com","extra":"&expires=4102444800","stream_ttl":0}
+              ]}
+          ]}
+        ]}
+      ]
+    }}
+  }
+}

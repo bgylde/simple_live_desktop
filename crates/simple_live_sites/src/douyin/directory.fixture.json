@@ -1,0 +1,38 @@
+{
+  "categoryData": [
+    {
+      "partition": { "type": 4, "id_str": "109", "title": "示例分类" },
+      "sub_partition": [
+        { "partition": { "type": 1, "id_str": "217", "title": "示例主题" } }
+      ]
+    }
+  ],
+  "partitionData": {},
+  "roomsData": {
+    "count": 15,
+    "offset": 15,
+    "data": [
+      {
+        "web_rid": "101",
+        "room": {
+          "id_str": "90000000000000101",
+          "title": "合成演示甲",
+          "owner": {"nickname": "测试甲"},
+          "cover": {"url_list":[]},
+          "room_view_stats": {"display_value":"234"},
+          "stream_url": {"private_fixture": true}
+        },
+        "requestId": "private_fixture",
+        "streamSrc": "private_fixture"
+      },
+      {
+        "web_rid": "102",
+        "room": {
+          "title": "合成演示乙",
+          "owner": {"nickname": "测试乙"},
+          "room_view_stats": {"display_value":876}
+        }
+      }
+    ]
+  }
+}

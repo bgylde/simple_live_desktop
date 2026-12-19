@@ -1,0 +1,46 @@
+name: 问题反馈
+description: 反馈无法播放、界面异常或其他可复现的问题
+title: "[问题] "
+body:
+  - type: markdown
+    attributes:
+      value: 请先搜索已有问题。不要上传二维码、Cookie、签名直链、数据文件或包含个人信息的日志。
+  - type: input
+    id: version
+    attributes:
+      label: 客户端版本
+      placeholder: 例如 1.0.0 或源码提交号
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: 操作系统与设备
+      description: 如遇到播放问题，请同时填写显卡或芯片型号及硬件解码设置。
+    validations:
+      required: true
+  - type: dropdown
+    id: site
+    attributes:
+      label: 涉及的平台
+      multiple: true
+      options:
+        - 哔哩哔哩
+        - 斗鱼
+        - 虎牙
+        - 抖音
+        - 与直播平台无关
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 如需说明具体房间，请只提供公开房间号或不含查询参数的房间页链接。
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: 预期和实际结果
+      description: 请说明错误提示、出现频率，以及在原站能否正常播放。
+    validations:
+      required: true

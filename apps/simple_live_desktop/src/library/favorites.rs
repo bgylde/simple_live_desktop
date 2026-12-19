@@ -1,0 +1,784 @@
+//! 普通列表按滚动窗口查开播。筛选在播时只保存每批的命中位，不长期持有所有头像和房间。
+use super::super::*;
+use super::probe::{Key, Pool, Reply, Status};
+use crate::actions::Action;
+use gpui::{Div, div};
+use simple_live_store::{LibraryPage, Room};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
+
+#[cfg(test)]
+mod tests;
+
+const CACHE_SIZE: usize = (WINDOW_BATCHES + 1) * LIBRARY_PAGE_SIZE;
+const CACHE_TTL: Duration = Duration::from_secs(90);
+// 60 条按 250ms 间隔发起通常需要至少 15 秒。单个站点慢响应不能无限拖住排序。
+const BATCH_TIMEOUT: Duration = Duration::from_secs(30);
+type Rows = Vec<(Room, Option<String>)>;
+
+fn eligible(page: &Page, offline: bool, covered: bool) -> bool {
+    *page == Page::Favorites && !offline && !covered
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Command {
+    Live,
+    NextBatch,
+    Stop,
+    All,
+}
+
+struct Scan {
+    back: u32,
+    total: usize,
+    version: u64,
+    checked: usize,
+    unknown: usize,
+    hits: usize,
+    masks: Vec<u64>,
+}
+
+impl Scan {
+    fn new(back: u32, total: usize, version: u64) -> Self {
+        Self {
+            back,
+            total,
+            version,
+            checked: 0,
+            unknown: 0,
+            hits: 0,
+            masks: Vec::new(),
+        }
+    }
+
+    fn next(&self) -> Option<u32> {
+        (self.checked < self.total).then_some((self.checked / LIBRARY_PAGE_SIZE) as u32 + 1)
+    }
+
+    fn accepts(&self, page: &LibraryPage) -> bool {
+        Some(page.number) == self.next()
+            && page.total == self.total
+            && page.favorite_version == Some(self.version)
+    }
+
+    fn append(&mut self, rows: Rows, labels: &[Status]) {
+        const { assert!(LIBRARY_PAGE_SIZE <= u64::BITS as usize) };
+        // 每检查 60 间仅保留 8 字节命中位图。取消时不提交未完成的批次。
+        self.checked += rows.len();
+        let mut mask = 0;
+        for (i, status) in labels.iter().enumerate() {
+            match status {
+                Status::Live => {
+                    mask |= 1u64 << i;
+                    self.hits += 1;
+                }
+                Status::Unknown | Status::Pending => self.unknown += 1,
+                Status::Offline => {}
+            }
+        }
+        self.masks.push(mask);
+    }
+
+    fn window(&self, number: u32, batches: usize) -> Matches {
+        let number = number.min(
+            (self
+                .hits
+                .div_ceil(LIBRARY_PAGE_SIZE)
+                .saturating_sub(batches)
+                + 1) as u32,
+        );
+        let start = (number as usize - 1) * LIBRARY_PAGE_SIZE;
+        let mut skip = start;
+        let mut offsets = Vec::new();
+        for (batch, mask) in self.masks.iter().enumerate() {
+            let count = mask.count_ones() as usize;
+            if skip >= count {
+                skip -= count;
+                continue;
+            }
+            let mut bits = *mask;
+            while bits != 0 && offsets.len() < batches * LIBRARY_PAGE_SIZE {
+                if skip == 0 {
+                    offsets.push(batch * LIBRARY_PAGE_SIZE + bits.trailing_zeros() as usize);
+                } else {
+                    skip -= 1;
+                }
+                bits &= bits - 1;
+            }
+            if offsets.len() == batches * LIBRARY_PAGE_SIZE {
+                break;
+            }
+        }
+        Matches {
+            version: self.version,
+            number,
+            total: self.hits,
+            offsets,
+        }
+    }
+}
+
+pub(crate) struct Matches {
+    version: u64,
+    number: u32,
+    total: usize,
+    offsets: Vec<usize>,
+}
+
+impl Matches {
+    pub(crate) fn read(self, db: Database, stop: &AtomicBool) -> Result<Entries, String> {
+        let db = db.lock().map_err(|_| "本地数据库不可用")?;
+        let valid =
+            || !stop.load(Ordering::Acquire) && db.favorite_version().ok() == Some(self.version);
+        if !valid() {
+            return Err("关注已变化".into());
+        }
+        let mut rows = Vec::with_capacity(self.offsets.len());
+        let mut wanted = self.offsets.iter().copied().peekable();
+        while let Some(&start) = wanted.peek() {
+            if stop.load(Ordering::Acquire) {
+                return Err("已取消".into());
+            }
+            let rooms = db
+                .favorites(start, LIBRARY_PAGE_SIZE)
+                .map_err(|_| "读取关注失败")?;
+            if rooms.is_empty() {
+                return Err("关注已变化".into());
+            }
+            for (i, mut room) in rooms.into_iter().enumerate() {
+                if wanted.peek() == Some(&(start + i)) {
+                    room.title = String::new();
+                    room.cover = String::new();
+                    rows.push((room, None));
+                    wanted.next();
+                }
+            }
+        }
+        if !valid() {
+            return Err("关注已变化".into());
+        }
+        Ok(self.entries(rows))
+    }
+
+    fn entries(&self, rows: Rows) -> Entries {
+        let last = self.number + rows.len().div_ceil(LIBRARY_PAGE_SIZE).saturating_sub(1) as u32;
+        Entries {
+            library: Some(LibraryPage {
+                number: self.number,
+                total: self.total,
+                rows,
+                favorite_version: Some(self.version),
+            }),
+            more: (last as usize) < self.total.div_ceil(LIBRARY_PAGE_SIZE),
+            last_page: last,
+            ..Default::default()
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Favorites {
+    pub(super) menu: Option<super::menu::Flyout>,
+    pending: Pending,
+    pool: Option<Pool>,
+    cache: HashMap<Key, (Instant, Status)>,
+    labels: Vec<Status>,
+    scan: Option<Scan>,
+    stopped: bool,
+    focus: usize,
+    refresh_page: bool,
+    last_refresh: Option<Instant>,
+    // 仅显式窗口验收时在内存保留排序前的键，输出只使用位置序号。
+    trace_order: Option<Vec<(String, String)>>,
+}
+
+impl Favorites {
+    pub(crate) fn cancel(&mut self) {
+        self.pending.cancel();
+        self.trace_order = None;
+        self.mark_unfinished();
+    }
+
+    fn mark_unfinished(&mut self) {
+        for status in &mut self.labels {
+            if *status == Status::Pending {
+                *status = Status::Unknown;
+            }
+        }
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.menu = None;
+        self.cancel();
+        self.labels.clear();
+        self.scan = None;
+        self.stopped = false;
+        self.focus = 0;
+        self.refresh_page = false;
+    }
+
+    pub(crate) fn checked_count(&self) -> usize {
+        self.scan.as_ref().map_or(0, |s| s.checked)
+    }
+
+    pub(crate) fn checking(&self) -> bool {
+        self.pending.busy()
+    }
+
+    pub(crate) fn scanning(&self) -> bool {
+        self.scan.is_some()
+    }
+
+    pub(crate) fn matches(&self, first: u32, batches: usize) -> Option<Matches> {
+        self.scan.as_ref().map(|scan| scan.window(first, batches))
+    }
+
+    pub(super) fn focus_batch(&mut self, load: Load, top: usize, count: usize) {
+        let index = match load {
+            Load::Later => count.saturating_sub(1),
+            Load::Earlier => 0,
+            Load::Replace => top.min(count.saturating_sub(1)),
+        };
+        self.focus = index / LIBRARY_PAGE_SIZE * LIBRARY_PAGE_SIZE;
+    }
+
+    pub(crate) fn keep_checking(&self, old: Option<&LibraryPage>, new: &LibraryPage) -> bool {
+        self.pending.busy()
+            && !self.scanning()
+            && old.is_some_and(|page| {
+                page.number == new.number
+                    && page.total == new.total
+                    // 已完成的批次可能做过在播优先重排，取库顺序不再相同。
+                    && page.rows.len() == new.rows.len()
+                    && page.favorite_version.is_some()
+                    && page.favorite_version == new.favorite_version
+            })
+    }
+
+    fn begin_refresh(&mut self, now: Instant) -> bool {
+        if self
+            .last_refresh
+            .is_some_and(|time| now.saturating_duration_since(time) < Duration::from_secs(1))
+        {
+            return false;
+        }
+        self.last_refresh = Some(now);
+        // 本页仍在检查时只重新读库。未变的列表沿用原来的任务和截止时间。
+        if !self.pending.busy() || self.scanning() {
+            self.reset();
+            self.refresh_page = true;
+        }
+        true
+    }
+
+    pub(crate) fn shortcut(&self) -> Command {
+        match &self.scan {
+            None => Command::Live,
+            Some(scan) if scan.next().is_some() => Command::NextBatch,
+            Some(_) => Command::All,
+        }
+    }
+
+    pub(crate) fn empty_message(&self) -> &'static str {
+        if self.pending.busy() {
+            "正在检查本批关注…"
+        } else if self.scan.as_ref().is_some_and(|scan| scan.next().is_some()) {
+            "向下滚动继续检查"
+        } else if self.scan.as_ref().is_some_and(|scan| scan.unknown > 0) {
+            "未查到在播房间"
+        } else {
+            "暂无在播房间"
+        }
+    }
+
+    pub(super) fn status(&self, index: usize) -> Status {
+        if self.scanning() {
+            Status::Live
+        } else {
+            self.labels.get(index).copied().unwrap_or(Status::Unknown)
+        }
+    }
+
+    pub(super) fn report_visible_order(&mut self, list: &LibraryPage) {
+        if self.pending.busy() {
+            return;
+        }
+        let Some(before) = self.trace_order.take() else {
+            return;
+        };
+        let mut slots = Vec::with_capacity(list.rows.len());
+        for (i, (room, _)) in list.rows.iter().enumerate() {
+            let Some(slot) = before
+                .iter()
+                .position(|(s, id)| s == &room.site && id == &room.id)
+            else {
+                return;
+            };
+            let state = match self.status(i) {
+                Status::Live => 'L',
+                Status::Offline => 'O',
+                Status::Unknown => 'U',
+                Status::Pending => 'P',
+            };
+            slots.push(format!("{slot}{state}"));
+        }
+        println!("favorites_check displayed={}", slots.join(","));
+    }
+
+    fn plan(&mut self, rows: &Rows, now: Instant) -> Vec<(usize, Key)> {
+        self.cache
+            .retain(|_, (time, _)| now.saturating_duration_since(*time) < CACHE_TTL);
+        self.labels.clear();
+        let refresh = std::mem::take(&mut self.refresh_page);
+        let mut requests = vec![];
+        for (index, (room, _)) in rows.iter().enumerate() {
+            let Some(site) = platform(&room.site) else {
+                self.labels.push(Status::Unknown);
+                continue;
+            };
+            let key = Key {
+                site,
+                id: room.id.clone(),
+            };
+            let active =
+                self.scanning() || (self.focus..self.focus + LIBRARY_PAGE_SIZE).contains(&index);
+            if refresh && active {
+                self.cache.remove(&key);
+            }
+            if let Some((_, status)) = self.cache.get(&key) {
+                self.labels.push(*status);
+            } else if !active || self.stopped || !valid_room(&key.id) {
+                self.labels.push(Status::Unknown);
+            } else {
+                self.labels.push(Status::Pending);
+                requests.push((index, key));
+            }
+        }
+        requests
+    }
+
+    fn current(&self, token: &Arc<AtomicBool>) -> bool {
+        !token.load(Ordering::Acquire)
+            && self
+                .pending
+                .0
+                .as_ref()
+                .is_some_and(|p| Arc::ptr_eq(p, token))
+    }
+
+    fn record(&mut self, token: &Arc<AtomicBool>, reply: Reply) -> bool {
+        if !self.current(token) {
+            return false;
+        }
+        if self.trace_order.is_some() {
+            println!("favorites_check reply={}", reply.index);
+        }
+        self.labels[reply.index] = reply.status;
+        self.remember(reply.key, reply.status);
+        true
+    }
+
+    fn remember(&mut self, key: Key, status: Status) {
+        if self.cache.len() >= CACHE_SIZE
+            && let Some(oldest) = self
+                .cache
+                .iter()
+                .min_by_key(|(_, (time, _))| *time)
+                .map(|(key, _)| key.clone())
+        {
+            self.cache.remove(&oldest);
+        }
+        self.cache.insert(key, (Instant::now(), status));
+    }
+
+    fn complete(&mut self, rows: &Rows) {
+        self.pending.cancel();
+        // 超时余项也短期缓存为未知，窗口反复激活不会再自动提交同批慢请求。
+        for (index, (room, _)) in rows.iter().enumerate() {
+            if self.labels.get(index) == Some(&Status::Pending)
+                && let Some(site) = platform(&room.site)
+            {
+                self.labels[index] = Status::Unknown;
+                self.remember(
+                    Key {
+                        site,
+                        id: room.id.clone(),
+                    },
+                    Status::Unknown,
+                );
+            }
+        }
+    }
+}
+
+fn prioritize(rows: &mut Rows, labels: &mut Vec<Status>, selected: Option<usize>) -> Option<usize> {
+    // 在途响应按原下标回填，尚未完成的槽位必须固定。先整理相邻缓存命中，
+    // 全部返回后按已加载窗口整体稳定排序，不能让前一批离线房间挡住后续在播。
+    let mut ranked: Vec<_> = rows.drain(..).zip(labels.drain(..)).enumerate().collect();
+    for chunk in ranked.split_mut(|(_, (_, status))| *status == Status::Pending) {
+        chunk.sort_by_key(|(_, (_, status))| *status != Status::Live);
+    }
+    let mut next = None;
+    for (old, (row, status)) in ranked {
+        if Some(old) == selected {
+            next = Some(rows.len());
+        }
+        rows.push(row);
+        labels.push(status);
+    }
+    next
+}
+
+impl Home {
+    pub(crate) fn refresh_library(&mut self, cx: &mut Context<Self>) {
+        if self.page.library() && (self.loading.busy() || self.editing_list) {
+            return;
+        }
+        if self.page == Page::Favorites {
+            let back = self.favorites.scan.as_ref().map(|s| s.back);
+            if !self.favorites.begin_refresh(Instant::now()) {
+                return;
+            }
+            if let Some(number) = back {
+                self.number = number;
+                self.selected = None;
+                self.entries = Entries::default();
+                self.scroll = Default::default();
+            }
+        }
+        self.refresh(cx);
+    }
+
+    fn fixture_favorites(&self) -> bool {
+        cfg!(feature = "ui-checks")
+            && self.catalog.fixture
+            && self.offline
+            && std::env::var_os("SIMPLE_LIVE_DESKTOP_CHECK_FAVORITES_OFFLINE")
+                .is_some_and(|v| v == "1")
+    }
+
+    pub(crate) fn favorite_command(&mut self, command: Command, cx: &mut Context<Self>) {
+        if !eligible(
+            &self.page,
+            self.offline && !self.fixture_favorites(),
+            self.offair.is_some(),
+        ) || self.editing_list
+        {
+            return;
+        }
+        match command {
+            Command::Live if !self.favorites.scanning() && !self.loading.busy() => {
+                let Some(list) = &self.entries.library else {
+                    return;
+                };
+                let Some(version) = list.favorite_version else {
+                    return;
+                };
+                self.favorites.reset();
+                self.favorites.scan = Some(Scan::new(self.number, list.total, version));
+                self.number = 1;
+                self.selected = None;
+                self.scroll = Default::default();
+                self.entries = self.favorites.matches(1, 1).unwrap().entries(vec![]);
+                self.check_batch(cx);
+            }
+            Command::NextBatch if !self.favorites.pending.busy() && !self.loading.busy() => {
+                self.check_batch(cx)
+            }
+            Command::Stop if self.favorites.pending.busy() => {
+                self.favorites.cancel();
+                if !self.favorites.scanning() {
+                    self.favorites.stopped = true;
+                    let view = self.library_view();
+                    self.prioritize_page();
+                    self.restore_library_view(view, 0, false, cx);
+                } else {
+                    self.favorites.labels.clear();
+                }
+            }
+            Command::All => {
+                if let Some(scan) = &self.favorites.scan {
+                    self.number = scan.back;
+                    self.load(cx);
+                }
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    fn check_batch(&mut self, cx: &mut Context<Self>) {
+        let Some(index) = self.favorites.scan.as_ref().and_then(Scan::next) else {
+            return;
+        };
+        let db = self.db.clone();
+        let token = self.favorites.pending.begin();
+        let stop = token.clone();
+        cx.spawn(async move |this, cx| {
+            let page = cx
+                .background_executor()
+                .spawn(async move {
+                    let db = db.lock().ok()?;
+                    if stop.load(Ordering::Acquire) {
+                        return None;
+                    }
+                    db.library_page(false, index, LIBRARY_PAGE_SIZE).ok()
+                })
+                .await;
+            let _ = this.update(cx, |h, cx| {
+                if !h.favorites.current(&token) {
+                    return;
+                }
+                let Some(scan) = h.favorites.scan.as_ref() else {
+                    return;
+                };
+                match page {
+                    Some(list) if scan.accepts(&list) => {
+                        h.check_favorites(Some(list.rows), cx);
+                    }
+                    _ => h.invalidate_scan(cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn check_favorites(&mut self, batch: Option<Rows>, cx: &mut Context<Self>) {
+        // 离线像素验收只替换开播查询。数据库读取、跨批掩码、排序和滚动沿用实际路径。
+        #[cfg(feature = "ui-checks")]
+        if self.fixture_favorites()
+            && self.page == Page::Favorites
+            && self.offair.is_none()
+            && let Some(list) = &self.entries.library
+        {
+            let rows = batch.as_ref().unwrap_or(&list.rows);
+            self.favorites.labels = rows
+                .iter()
+                .map(|(room, _)| {
+                    if room.id.starts_with("fixture-live-") {
+                        Status::Live
+                    } else {
+                        Status::Offline
+                    }
+                })
+                .collect();
+            self.finish_checks(batch, cx);
+            return;
+        }
+        if !eligible(&self.page, self.offline, self.offair.is_some()) {
+            return;
+        }
+        let Some(list) = &self.entries.library else {
+            return;
+        };
+        let rows = batch.as_ref().unwrap_or(&list.rows);
+        let token = self.favorites.pending.begin();
+        let jobs = self.favorites.plan(rows, Instant::now());
+        self.favorites.trace_order = None;
+        if jobs.is_empty() {
+            self.finish_checks(batch, cx);
+            return;
+        }
+        if self.favorites.pool.is_none() {
+            self.favorites.pool = Pool::new();
+        }
+        let Some(pool) = &self.favorites.pool else {
+            self.finish_checks(batch, cx);
+            return;
+        };
+        if batch.is_none()
+            && std::env::var_os("SIMPLE_LIVE_DESKTOP_CHECK_FAVORITES").is_some_and(|v| v == "1")
+        {
+            self.favorites.trace_order = Some(
+                rows.iter()
+                    .map(|(r, _)| (r.site.clone(), r.id.clone()))
+                    .collect(),
+            );
+            let slots: Vec<_> = jobs.iter().map(|(slot, _)| slot.to_string()).collect();
+            println!("favorites_check queued={}", slots.join(","));
+        }
+        let mut replies = pool.submit(jobs, token.clone());
+        if batch.is_none() && rows.len() > LIBRARY_PAGE_SIZE {
+            self.prioritize_page();
+        }
+        let mut timeout = cx.background_executor().timer(BATCH_TIMEOUT);
+        cx.spawn(async move |this, cx| {
+            while let Some(first) = tokio::select! {
+                biased;
+                reply = replies.recv() => reply,
+                _ = &mut timeout => None,
+            } {
+                let keep = this.update(cx, |h, cx| {
+                    for reply in
+                        std::iter::once(first).chain(std::iter::from_fn(|| replies.try_recv().ok()))
+                    {
+                        if !h.favorites.record(&token, reply) {
+                            return false;
+                        }
+                    }
+                    cx.notify();
+                    true
+                });
+                if !matches!(keep, Ok(true)) {
+                    return;
+                }
+            }
+            let _ = this.update(cx, |h, cx| {
+                if h.favorites.current(&token) {
+                    let view = batch.is_none().then(|| h.library_view());
+                    h.finish_checks(batch, cx);
+                    if let Some(view) = view {
+                        h.restore_library_view(view, 0, false, cx);
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn invalidate_scan(&mut self, cx: &mut Context<Self>) {
+        if let Some(scan) = &self.favorites.scan {
+            self.number = scan.back;
+            self.notice = Some("关注列表已变化或暂时不可用，请重新检查".into());
+            self.load(cx);
+        }
+    }
+
+    fn finish_checks(&mut self, batch: Option<Rows>, cx: &mut Context<Self>) {
+        let Some(rows) = batch else {
+            if let Some(list) = &self.entries.library {
+                self.favorites.complete(&list.rows);
+            }
+            self.prioritize_page();
+            return;
+        };
+        self.favorites.complete(&rows);
+        // HTTP 期间不持有数据库锁。即使总数没变，替换一条关注也可能使整页边界移位。
+        let db = self.db.clone();
+        let token = self.favorites.pending.begin();
+        cx.spawn(async move |this, cx| {
+            let version = cx
+                .background_executor()
+                .spawn(async move { db.lock().ok()?.favorite_version().ok() })
+                .await;
+            let _ = this.update(cx, |h, cx| {
+                if !h.favorites.pending.finish(&token) {
+                    return;
+                }
+                if let Some(scan) = &mut h.favorites.scan
+                    && Some(scan.version) == version
+                {
+                    scan.append(rows, &h.favorites.labels);
+                    h.favorites.labels.clear();
+                    h.request_entries(Load::Later, cx);
+                } else {
+                    h.invalidate_scan(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn prioritize_page(&mut self) {
+        if let Some(list) = &mut self.entries.library
+            && list.rows.len() == self.favorites.labels.len()
+        {
+            self.selected = prioritize(&mut list.rows, &mut self.favorites.labels, self.selected);
+        }
+    }
+
+    pub(crate) fn favorite_tools(&self, width: f32, cx: &Context<Self>) -> Div {
+        let status = &self.favorites;
+        let compact = width < 560.;
+        let p = self.palette;
+        let tool = |label, icon, action, shortcut| {
+            let selected = self.navigation.matches(&action);
+            self.button(label, label, action, cx)
+                .aria_keyshortcuts(shortcut)
+                .bg(p.surface)
+                .border_1()
+                .border_color(if selected { p.accent } else { p.line })
+                .when(compact, |el| {
+                    el.w(px(32.))
+                        .px_0()
+                        .tooltip(move |_, cx| cx.new(|_| simple_live_fluent::Tip(label)).into())
+                })
+                .child(simple_live_fluent::glyph(icon, 14.))
+                .when(!compact, |el| el.child(label))
+        };
+        let mut bar = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(24.))
+                    .line_height(px(32.))
+                    .child("我的关注"),
+            );
+        if let Some(scan) = &status.scan {
+            bar = bar.child(
+                tool(
+                    "全部关注",
+                    "\u{e8b1}",
+                    Action::Favorites(Command::All),
+                    "Escape",
+                )
+                .aria_description(format!(
+                    "已查 {} / {}，未知 {}",
+                    scan.checked, scan.total, scan.unknown
+                )),
+            );
+        } else if (!self.offline || self.fixture_favorites())
+            && self
+                .entries
+                .library
+                .as_ref()
+                .is_some_and(|l| l.total > LIBRARY_PAGE_SIZE)
+        {
+            bar = bar.child(tool(
+                "筛选在播",
+                "\u{e71c}",
+                Action::Favorites(Command::Live),
+                if cfg!(target_os = "macos") {
+                    "Meta+L"
+                } else {
+                    "Control+L"
+                },
+            ));
+        }
+        if status.checking() {
+            bar.child(tool(
+                "停止检查",
+                "\u{e71a}",
+                Action::Favorites(Command::Stop),
+                if cfg!(target_os = "macos") {
+                    "Meta+S"
+                } else {
+                    "Control+S"
+                },
+            ))
+        } else {
+            bar.child(tool(
+                "刷新列表",
+                "\u{e72c}",
+                Action::FavoriteRefresh,
+                if cfg!(target_os = "macos") {
+                    "Meta+R"
+                } else {
+                    "Control+R"
+                },
+            ))
+        }
+    }
+}

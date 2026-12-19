@@ -1,0 +1,27 @@
+# 编译、测试、FFmpeg SDK 和安装包均写入 target/
+target/
+*.pdb
+*.log
+*.jsonl
+__pycache__/
+*.py[cod]
+
+# 本机工具与编辑器
+.vs/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.user
+
+# 凭据、备份与用户数据
+.env
+.env.*
+*.pfx
+*.p12
+*.key
+*.pem
+*.sqlite*
+*.db
+*.db-*
+settings.dat*

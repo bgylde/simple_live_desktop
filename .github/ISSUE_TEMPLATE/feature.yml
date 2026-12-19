@@ -1,0 +1,18 @@
+name: 功能建议
+description: 描述观看直播时希望改进的地方
+title: "[建议] "
+body:
+  - type: textarea
+    id: use-case
+    attributes:
+      label: 使用场景
+      description: 你在哪个平台上做什么操作，遇到了什么不便？
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 希望实现的操作
+      description: 可以附上去除个人信息的示意图。
+    validations:
+      required: true

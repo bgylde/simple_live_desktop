@@ -1,0 +1,44 @@
+{
+  "roomInfo": {
+    "web_rid": "123",
+    "room": {
+      "status": 2,
+      "mosaic_status": 0,
+      "paid_live_data": { "paid_type": 0 },
+      "stream_url": {
+        "live_core_sdk_data": {
+          "pull_data": {
+            "stream_data": "$1a",
+            "options": {
+              "qualities": [
+                { "level": 2, "sdk_key": "sd", "name": "标清", "disable": false },
+                { "level": 4, "sdk_key": "origin", "name": "原画", "disable": false },
+                { "level": 3, "sdk_key": "hd", "name": "高清", "disable": false },
+                { "level": 1, "sdk_key": "ld", "name": "流畅", "disable": true }
+              ]
+            }
+          }
+        }
+      }
+    }
+  },
+  "stream_data": {
+    "fixture": "纯合成测试",
+    "data": {
+      "origin": {
+        "main": { "flv": "http://fixture.douyinliving.com/live/a.flv?expire=4102444800", "sdk_params": "{\"VCodec\":\"h264\"}" },
+        "backup": { "flv": "http://fixture.douyinliving.com/live/b.flv", "sdk_params": "{\"VCodec\":\"h264\"}" }
+      },
+      "hd": {
+        "main": { "flv": "http://fixture.douyinliving.com/live/c.flv", "sdk_params": "{\"VCodec\":\"h265\"}" }
+      },
+      "sd": {
+        "main": { "flv": "http://fixture.douyinliving.com/live/d.flv", "sdk_params": "{\"VCodec\":\"h264\"}" },
+        "backup": { "flv": "http://fixture.douyinliving.com/live/d.flv", "sdk_params": "{\"VCodec\":\"h264\"}" }
+      },
+      "ld": {
+        "main": { "flv": "http://fixture.douyinliving.com/live/e.flv", "sdk_params": "{\"VCodec\":\"h264\"}" }
+      }
+    }
+  }
+}

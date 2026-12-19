@@ -1,0 +1,35 @@
+# 第三方许可与素材来源
+
+本项目沿用了 [AllLive](https://github.com/xiaoyaocz/AllLive) 的应用图标、部分界面素材和协议实现。原项目的 MIT 许可全文附在下方。站点名称、标志和截图中的直播封面归相应权利人所有，使用这些标志仅用于识别支持的平台。项目许可不授予第三方商标或直播内容的使用权。
+
+## 随程序分发的组件
+
+- 界面使用 [GPUI](https://github.com/zed-industries/gpui)。Windows 版对 D3D11 合成层做了小幅修改，见 [修改说明](vendor/gpui_renderer_d3d11/NOTICE.txt) 和 [Apache-2.0 许可](vendor/gpui_renderer_d3d11/LICENSE-APACHE)。
+- 播放器动态链接 [FFmpeg](https://ffmpeg.org/)。发行版使用 LGPL-2.1-or-later 构建，随包附上构建脚本与许可，匹配的源码归档与安装包在同一 Release 提供。
+- 各平台安装包中的 `licenses/` 目录包含 Rust 运行依赖清单、许可文本和原生运行库说明。macOS 对应目录位于应用包的 `Contents/Resources/` 下。
+
+## AllLive 的 MIT 许可
+
+~~~text
+MIT License
+
+Copyright (c) 2021 xiaoyaocz
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+~~~

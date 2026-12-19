@@ -1,0 +1,38 @@
+[package]
+name = "simple_live_desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# 仅供离线 UI 检查。发行包不包含 GPUI 的测试读回或截图触发器。
+ui-checks = ["player-ui/ui-checks", "dep:objc2", "dep:objc2-app-kit"]
+
+[dependencies]
+anyhow.workspace = true
+simple_live_store.workspace = true
+simple_live_sites.workspace = true
+simple_live_sync.workspace = true
+url = "2"
+tokio = { workspace = true, features = ["sync", "macros"] }
+reqwest.workspace = true
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+simple_live_chat.workspace = true
+simple_live_fluent.workspace = true
+player-ui = { workspace = true, features = ["client"] }
+qrcode = { version = "0.14", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+gpui = { workspace = true, features = ["windows-manifest"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui.workspace = true
+objc2 = { version = "=0.6.5", optional = true }
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSApplication", "NSWindow", "NSView", "NSButton", "NSControl", "NSResponder", "objc2-core-foundation"], optional = true }
+
+[build-dependencies]
+embed-resource = "=3.0.12"

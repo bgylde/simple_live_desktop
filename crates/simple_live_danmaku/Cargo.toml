@@ -1,0 +1,10 @@
+[package]
+name = "simple_live_danmaku"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+simple_live_exchange.workspace = true

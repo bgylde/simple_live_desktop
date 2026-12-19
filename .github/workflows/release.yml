@@ -1,0 +1,135 @@
+name: 发布桌面版
+
+on:
+  push:
+    tags:
+      - '[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: ${{ !github.event.deleted }}
+    name: 打包 ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-x64
+            runner: windows-2025
+            output: target/windows-release/dist
+          - platform: macos-arm64
+            runner: macos-15
+            output: target/packages
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - name: 校验标签与工作区版本
+        shell: python
+        run: |
+          import os, tomllib
+          with open("Cargo.toml", "rb") as file:
+              version = tomllib.load(file)["workspace"]["package"]["version"]
+          tag = os.environ["GITHUB_REF_NAME"]
+          if tag not in (version, f"v{version}"):
+              raise SystemExit(f"{tag} 与 Cargo.toml 中的 v{version} 不一致")
+      - name: 准备 Rust 工具链和标准库许可
+        shell: bash
+        run: |
+          rustup show active-toolchain
+          rustup component add rust-docs
+          cargo fmt --all --check
+      - name: 准备 MinGW 编译环境
+        if: runner.os == 'Windows'
+        id: msys
+        uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-binutils
+            mingw-w64-x86_64-winpthreads
+            bsdtar
+      - name: 编译并测试 Windows 客户端
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          MSYS_ROOT: ${{ steps.msys.outputs.msys2-location }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo fetch --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & ./tools/build-ffmpeg-minimal.ps1 -MsysRoot $env:MSYS_ROOT
+          & ./tools/prepare-windows.ps1
+          cargo test --workspace --release --locked --offline
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --release --locked --offline -p simple_live_desktop
+      - name: 制作 Windows 安装包与便携版
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Join-Path $env:RUNNER_TEMP 'inno.zip'
+          $dir = Join-Path $env:RUNNER_TEMP 'inno'
+          $url = 'https://api.nuget.org/v3-flatcontainer/tools.innosetup/6.7.3/tools.innosetup.6.7.3.nupkg'
+          Invoke-WebRequest -Uri $url -OutFile $zip -MaximumRetryCount 2
+          if ((Get-FileHash -LiteralPath $zip).Hash -ne 'F780898E402FF80612CC8D9FCB8C6E02932BD1CB4C900FFDAA31F9341CFB49F4') {
+            throw 'Inno Setup 下载校验失败'
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath $dir
+          & ./tools/package-windows.ps1 -OutputDir target/windows-release -IsccPath "$dir/tools/ISCC.exe"
+          python -I -B -X utf8 tools/check-uwp-settings.py --demo target/windows-release/files/simple_live_desktop-cli.exe
+      - name: 编译、测试并验证 macOS 磁盘映像
+        if: runner.os == 'macOS'
+        run: |
+          test "$(uname -m)" = arm64
+          sh tools/release-macos.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: packages-${{ matrix.platform }}
+          path: ${{ matrix.output }}/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    name: 发布 GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: packages-*
+          path: dist
+          merge-multiple: true
+      - name: 校验全部附件并发布
+        shell: bash
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          base="simple_live_desktop-${GITHUB_REF_NAME#v}"
+          files=("${base}-windows-x64-setup.exe" "${base}-windows-x64.zip" "${base}-macos-arm64.dmg"
+                 ffmpeg-windows-x64.tar.gz ffmpeg-macos-source.tar.gz)
+          for file in "${files[@]}"; do
+            test -s "$file"
+            sha256sum --check --strict "$file.sha256"
+          done
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "simple_live_desktop $GITHUB_REF_NAME" --generate-notes \
+            "${files[@]}" "${files[@]/%/.sha256}"

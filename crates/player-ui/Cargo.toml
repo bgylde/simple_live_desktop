@@ -1,0 +1,67 @@
+[package]
+name = "player-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "player-demo"
+path = "src/main.rs"
+
+[lib]
+name = "player_ui"
+
+[features]
+client = ["dep:simple_live_sites", "dep:simple_live_chat", "dep:simple_live_store", "dep:simple_live_danmaku", "windows/ApplicationModel_DataTransfer"]
+# 仅供隔离的离屏图像对照。默认播放器无需 GPUI 场景读回支持。
+ui-checks = ["dep:gpui_platform_windows", "dep:gpui_platform_macos"]
+# 仅供离线测试验证 GPUI 的消息处理，不改变 Windows 的显示缩放。
+dpi-test = []
+
+[dependencies]
+player-core.workspace = true
+player-net.workspace = true
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+simple_live_fluent.workspace = true
+anyhow.workspace = true
+simple_live_sites = { workspace = true, optional = true }
+simple_live_chat = { workspace = true, optional = true }
+simple_live_store = { workspace = true, optional = true }
+player-ffmpeg.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+async-channel = "2"
+block2 = "=0.6.2"
+simple_live_danmaku = { workspace = true, optional = true }
+gpui.workspace = true
+gpui_platform_macos = { version = "=0.3.0", default-features = false, features = ["test-support"], optional = true }
+# GPUI 的 Apple 后端默认没有文本系统。运行时编译 Metal 着色器，构建不需下载独立 Metal 工具链。
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit", "runtime_shaders"] }
+raw-window-handle.workspace = true
+objc2 = "=0.6.5"
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSWindow", "NSScreen", "NSView", "NSResponder", "objc2-core-foundation"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSNotification", "NSOperation", "NSString", "block2"] }
+objc2-core-foundation = { version = "=0.3.2", default-features = false, features = ["std", "CFDictionary", "CFCGTypes"] }
+objc2-core-video = { version = "=0.3.2", default-features = false, features = ["std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn"] }
+
+[target.'cfg(windows)'.dependencies]
+simple_live_danmaku.workspace = true
+gpui_platform_windows = { version = "=0.3.0", default-features = false, features = ["test-support"], optional = true }
+image = { version = "0.25", default-features = false }
+png = "0.18"
+player-audio.workspace = true
+player-renderer.workspace = true
+gpui = { workspace = true, features = ["windows-manifest"] }
+futures-channel = "0.3"
+gpui_platform = { version = "=0.3.0", default-features = false }
+raw-window-handle.workspace = true
+windows = { workspace = true, features = [
+    "Win32_UI_Input_XboxController", "Win32_System_SystemInformation", "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Dwm", "Win32_Graphics_DirectWrite", "Win32_Graphics_Direct3D", "Win32_System_WinRT_Direct3D11", "Win32_System_WinRT_Graphics_Capture",
+    "Win32_Security", "Win32_System_Time", "Win32_System_Power", "Win32_System_SystemServices", "Win32_System_Threading",
+    "Graphics_Capture", "Graphics_DirectX_Direct3D11", "UI_ViewManagement",
+] }

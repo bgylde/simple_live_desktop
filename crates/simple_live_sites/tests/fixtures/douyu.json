@@ -1,0 +1,13 @@
+{
+  "categories":{"code":0,"data":{"cate1Info":[{"cate1Id":1,"cate1Name":"测试"},{"cate1Id":3,"cate1Name":"测试二"}],"cate2Info":[{"cate1Id":"1","cate2Id":2,"cate2Name":"分区","icon":"//fixture.douyucdn.cn/icon.jpg"},{"cate1Id":3,"cate2Id":"5","cate2Name":"分区三"},{"cate1Id":1,"cate2Id":6,"cate2Name":"分区二","smallIcon":"//fixture.douyucdn.cn/example.jpg"},{"cate1Id":1,"cate2Id":6,"cate2Name":"重复"}]}},
+  "recommend":{"error":0,"data":{"pgcnt":2,"rl":[{"type":3},{"type":1,"rid":321,"rn":"房间","nn":"测试主播","ol":100,"rs16":"http://fixture.douyucdn.cn/cover.png"}]}},
+  "search":{"error":0,"data":{"total":21,"pageSize":20,"relateShow":[{"rid":321,"roomName":"直播","isLive":1,"hot":"1.2万"}]}},
+  "detail":{"room":{"room_id":321,"room_name":"直播","owner_name":"测试主播","show_status":1,"videoLoop":0,"is_password":"0","ban_display":0,"room_biz_all":{"hot":"1.2万","videoLoop":0},"multirates":[{"name":"蓝光10M","type":0}],"live_url":false},"room_args":{"live_url":0}},
+  "synthetic_lines":{"room":{"room_id":321,"show_status":1,"rate":0,"live_url":"https://fixture.douyucdn.cn/a.flv?expires=4102444800&marker=private_fixture","multirates":[
+    {"name":"原画","rate":0,"live_url":"https://fixture.douyucdn.cn/a.flv?expires=4102444800&marker=private_fixture"},
+    {"name":"原画","rate":0,"rtmp_url":"https://fixture.douyucdn.cn/live","rtmp_live":"b.flv?x=1&amp;expires=4102444800"},
+    {"name":"高清","rate":"2","codec":"H264","live_url":"https://fixture.douyucdn.cn/c.flv"},
+    {"name":"无地址","rate":3},
+    {"name":"仅标签","type":4,"live_url":"https://fixture.douyucdn.cn/d.flv"}
+  ]}}
+}

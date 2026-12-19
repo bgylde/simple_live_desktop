@@ -1,0 +1,24 @@
+[package]
+name = "simple_live_chat"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+simple_live_sites.workspace = true
+brotli-decompressor = "5"
+flate2 = "1"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+md5 = "0.8"
+reqwest.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["sync", "macros"] }
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+
+[target.'cfg(windows)'.dependencies]
+native-tls = "0.2"
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["native-tls"] }
+rustls.workspace = true
+webpki-roots = "1"

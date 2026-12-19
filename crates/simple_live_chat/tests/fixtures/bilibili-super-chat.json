@@ -1,0 +1,33 @@
+{
+  "code": 0,
+  "data": {
+    "list": [
+      {
+        "id": 42,
+        "user_info": {"uname": "测试二"},
+        "message": "样本二",
+        "price": 50,
+        "start_time": 1700000020,
+        "end_time": 1700000140
+      },
+      {
+        "uid": 999,
+        "user_info": {"uname": "无编号"},
+        "message": "缺少留言编号",
+        "price": 30,
+        "start_time": 1699999900,
+        "end_time": 1699999960
+      },
+      {
+        "id": "41",
+        "user_info": {"uname": " 测试\u202e访客 "},
+        "message": "样本\n一",
+        "price": "30",
+        "background_color": "#12abCD",
+        "background_bottom_color": "#334455",
+        "start_time": "1700000000",
+        "end_time": "1700000060"
+      }
+    ]
+  }
+}

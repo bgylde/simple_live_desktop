@@ -1,0 +1,7 @@
+* text=auto eol=lf
+*.png binary
+*.ico binary
+*.sh text eol=lf
+*.ps1 text eol=lf
+vendor/** -text -eol
+tools/package/notices/upstream/** -text -eol

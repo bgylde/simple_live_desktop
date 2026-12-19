@@ -1,0 +1,504 @@
+//! 用户主动发起的单文件 WebDAV 传输。阻塞入口应在后台执行。
+//! 上传必须消费该地址刚预览过的版本；取消或网络故障后不要自动重放 PUT。
+use reqwest::{
+    Client, RequestBuilder, Response,
+    header::{self, HeaderMap, HeaderValue},
+    redirect, retry,
+};
+use serde_json::value::RawValue;
+use simple_live_exchange::{List, decode_keywords, valid_room_item};
+use std::{
+    fmt,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
+use tokio::{runtime::Builder, time::timeout};
+use url::Url;
+use zeroize::Zeroizing;
+
+const LIMIT: usize = 8 * 1024 * 1024;
+const DEADLINE: Duration = Duration::from_secs(8);
+
+/// 错误不含请求地址、账号、凭据、JSON、ETag 或服务端响应文本。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    InvalidAddress,
+    Credential,
+    Unauthorized,
+    Redirect,
+    Conflict,
+    NoStrongEtag,
+    TooLarge,
+    InvalidJson,
+    Cancelled,
+    Timeout,
+    Network,
+    Server,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::InvalidAddress => "请填写 HTTPS 文件地址，不含账号、查询参数或片段",
+            #[cfg(target_os = "macos")]
+            Self::Credential => "请检查钥匙串访问权限和账号，确保此服务只有一个匹配的密码项",
+            #[cfg(not(target_os = "macos"))]
+            Self::Credential => "未找到可用的 Windows 普通凭据，或预览后账号已改变",
+            Self::Unauthorized => "服务拒绝访问，请检查账号和授权",
+            Self::Redirect => "同步不接受重定向，请填写最终文件地址",
+            Self::Conflict => "远端文件已改变或写入受限，请重新预览后确认",
+            Self::NoStrongEtag => "服务未提供强 ETag，只能下载",
+            Self::TooLarge => "同步文件超过 8 MiB",
+            Self::InvalidJson => "同步文件不是有效的 UTF-8 JSON",
+            Self::Cancelled => "同步已取消。如已发送上传请求，请重新预览确认结果",
+            Self::Timeout => "同步超时，请重新预览确认结果",
+            Self::Network => "同步连接失败，请检查网络与证书后重新预览",
+            Self::Server => "服务未确认同步结果，请重新预览",
+        })
+    }
+}
+
+impl std::error::Error for Error {}
+
+fn endpoint(input: &str) -> Result<Url, Error> {
+    let (scheme, rest) = input.split_once("://").ok_or(Error::InvalidAddress)?;
+    let authority = rest.split('/').next().unwrap_or_default();
+    // URL 解析可能归一化多余的斜杠、空用户名及控制字符，先检查原始形式。
+    if input.len() > 4096
+        || input.chars().any(|c| c.is_control() || c.is_whitespace())
+        || input.contains(['\\', '?', '#'])
+        || !scheme.eq_ignore_ascii_case("https")
+        || authority.is_empty()
+        || authority.contains('@')
+    {
+        return Err(Error::InvalidAddress);
+    }
+    let url = Url::parse(input).map_err(|_| Error::InvalidAddress)?;
+    if url.scheme() != "https"
+        || !url.has_host()
+        || url.port() == Some(0)
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || url.path().ends_with('/')
+    {
+        return Err(Error::InvalidAddress);
+    }
+    Ok(url)
+}
+
+fn target(url: &Url) -> String {
+    format!(
+        "simple_live_desktop/WebDAV/{}",
+        url.origin().ascii_serialization()
+    )
+}
+
+/// 返回系统凭据目标（macOS 钥匙串中的服务名称），不读取凭据。
+pub fn credential_target(url: &str) -> Result<String, Error> {
+    Ok(target(&endpoint(url)?))
+}
+
+struct Credentials {
+    user: Zeroizing<String>,
+    password: Zeroizing<String>,
+}
+
+// Windows“添加普通凭据”的密码为 UTF-16LE，有些写入方会在末尾保留一个 NUL。
+#[cfg(any(windows, test))]
+fn decode_password(blob: &[u8]) -> Result<Zeroizing<String>, Error> {
+    if !blob.len().is_multiple_of(2) {
+        return Err(Error::Credential);
+    }
+    let bytes = blob.strip_suffix(&[0, 0]).unwrap_or(blob);
+    let units = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .copied()
+        .map(u16::from_le_bytes);
+    let mut password = Zeroizing::new(String::with_capacity(bytes.len() * 2));
+    for ch in char::decode_utf16(units) {
+        let ch = ch.map_err(|_| Error::Credential)?;
+        if ch.is_control() {
+            return Err(Error::Credential);
+        }
+        password.push(ch);
+    }
+    if password.is_empty() {
+        return Err(Error::Credential);
+    }
+    Ok(password)
+}
+
+#[cfg(all(windows, not(test)))]
+fn credentials(url: &Url) -> Result<Credentials, Error> {
+    use keyring::{credential::CredentialApi, windows::WinCredential};
+    let name = target(url);
+    let item = WinCredential::new_with_target(Some(&name), "simple_live_desktop", "WebDAV")
+        .map_err(|_| Error::Credential)?;
+    // WinCredential 构造参数中的用户只是元数据，实际账号来自该目标的 Windows UserName。
+    let read_user = || {
+        item.get_credential()
+            .map(|entry| Zeroizing::new(entry.username))
+            .map_err(|_| Error::Credential)
+    };
+    let user = read_user()?;
+    if user.is_empty() || user.contains(':') || user.chars().any(char::is_control) {
+        return Err(Error::Credential);
+    }
+    let blob = Zeroizing::new(item.get_secret().map_err(|_| Error::Credential)?);
+    if user != read_user()? {
+        return Err(Error::Credential);
+    }
+    Ok(Credentials {
+        user,
+        password: decode_password(&blob)?,
+    })
+}
+
+// 钥匙串中每个 HTTPS 来源对应一个通用密码项，账户栏填写 WebDAV 用户名。
+// 只查询该服务的属性，不读取其他服务。匹配到多个账户时不猜测或轮流尝试。
+#[cfg(all(target_os = "macos", not(test)))]
+fn credentials(url: &Url) -> Result<Credentials, Error> {
+    use security_framework::{
+        item::{ItemClass, ItemSearchOptions, Limit},
+        passwords::{PasswordOptions, generic_password},
+    };
+    let service = target(url);
+    let entries = ItemSearchOptions::new()
+        .class(ItemClass::generic_password())
+        .service(&service)
+        .load_attributes(true)
+        .limit(Limit::All)
+        .search()
+        .map_err(|_| Error::Credential)?;
+    let [entry] = entries.as_slice() else {
+        return Err(Error::Credential);
+    };
+    let attrs = entry.simplify_dict().ok_or(Error::Credential)?;
+    keychain_entry(&service, attrs, |account| {
+        generic_password(PasswordOptions::new_generic_password(&service, account))
+            .map_err(|_| Error::Credential)
+    })
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn keychain_entry(
+    service: &str,
+    mut attrs: std::collections::HashMap<String, String>,
+    read: impl FnOnce(&str) -> Result<Vec<u8>, Error>,
+) -> Result<Credentials, Error> {
+    let user = Zeroizing::new(attrs.remove("acct").ok_or(Error::Credential)?);
+    if attrs.get("svce").map(String::as_str) != Some(service)
+        || user.is_empty()
+        || user.contains(':')
+        || user.chars().any(char::is_control)
+    {
+        return Err(Error::Credential);
+    }
+    let blob = Zeroizing::new(read(&user)?);
+    let password = std::str::from_utf8(&blob).map_err(|_| Error::Credential)?;
+    if password.is_empty() || password.chars().any(char::is_control) {
+        return Err(Error::Credential);
+    }
+    Ok(Credentials {
+        user,
+        password: Zeroizing::new(password.to_owned()),
+    })
+}
+
+#[cfg(any(not(any(windows, target_os = "macos")), test))]
+fn credentials(_: &Url) -> Result<Credentials, Error> {
+    Err(Error::Credential)
+}
+
+enum Condition {
+    Create,
+    Replace(HeaderValue),
+    ReadOnly,
+}
+
+fn condition(headers: &HeaderMap) -> Condition {
+    let mut tags = headers.get_all(header::ETAG).iter();
+    let Some(tag) = tags.next() else {
+        return Condition::ReadOnly;
+    };
+    let bytes = tag.as_bytes();
+    // 只接受单个强实体标签。弱标签、* 和标签列表都不能作为覆盖条件。
+    if tags.next().is_some()
+        || bytes.len() < 2
+        || !bytes.starts_with(b"\"")
+        || !bytes.ends_with(b"\"")
+        || !bytes[1..bytes.len() - 1]
+            .iter()
+            .all(|&b| matches!(b, 0x21 | 0x23..=0x7e | 0x80..=0xff))
+    {
+        return Condition::ReadOnly;
+    }
+    let mut value = tag.clone();
+    value.set_sensitive(true);
+    Condition::Replace(value)
+}
+
+/// 只在本次预览到确认之间持有地址、账号标识和远端版本，不持有密码。
+/// 业务层还需验证 JSON 结构并向用户展示差异。放弃同步时直接丢弃本对象。
+pub struct Preview {
+    url: Url,
+    account: Option<Zeroizing<String>>,
+    body: Option<Vec<u8>>,
+    condition: Condition,
+}
+
+impl fmt::Debug for Preview {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Preview([redacted])")
+    }
+}
+
+fn check(cancel: &AtomicBool) -> Result<(), Error> {
+    if cancel.load(Ordering::Acquire) {
+        Err(Error::Cancelled)
+    } else {
+        Ok(())
+    }
+}
+
+fn network(err: reqwest::Error) -> Error {
+    if err.is_timeout() {
+        Error::Timeout
+    } else {
+        Error::Network
+    }
+}
+
+fn status(code: u16) -> Error {
+    match code {
+        300..=399 => Error::Redirect,
+        401 | 403 | 407 => Error::Unauthorized,
+        408 | 504 => Error::Timeout,
+        409 | 412 | 423 | 428 => Error::Conflict,
+        413 => Error::TooLarge,
+        _ => Error::Server,
+    }
+}
+
+fn validate(body: &[u8]) -> Result<(), Error> {
+    if body.len() > LIMIT {
+        return Err(Error::TooLarge);
+    }
+    // 仅检查单一 JSON 值，不为任意远端数组构建第二份 DOM。
+    serde_json::from_slice::<&RawValue>(body.strip_prefix(b"\xef\xbb\xbf").unwrap_or(body))
+        .map(|_| ())
+        .map_err(|_| Error::InvalidJson)
+}
+
+/// 导入允许逐条跳过，整份替换则要求每行均符合所选 UWP 列表的字段约定。
+/// 返回 None 时只允许预览与追加，不以“零条新增”等同于远端空文件。
+pub fn list_len(data: &[u8], list: List) -> Option<usize> {
+    if list == List::Keywords {
+        return decode_keywords(data).map(|v| v.words.len() + v.duplicates);
+    }
+    if data.len() > LIMIT {
+        return None;
+    }
+    let data = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
+    let mut rest = data
+        .trim_ascii()
+        .strip_prefix(b"[")?
+        .strip_suffix(b"]")?
+        .trim_ascii();
+    let mut count = 0;
+    // 一次只解码一行，避免不可信数组在检查 5 万行上限前展开成整棵 JSON 树。
+    while !rest.is_empty() {
+        if count == 50_000 {
+            return None;
+        }
+        if count > 0 {
+            rest = rest.strip_prefix(b",")?.trim_ascii_start();
+        }
+        let raw = serde_json::Deserializer::from_slice(rest)
+            .into_iter::<&RawValue>()
+            .next()?
+            .ok()?
+            .get();
+        if raw.len() > 64 * 1024 {
+            return None;
+        }
+        let row: serde_json::Value = serde_json::from_str(raw).ok()?;
+        if !valid_room_item(&row, list) {
+            return None;
+        }
+        count += 1;
+        rest = rest[raw.len()..].trim_ascii_start();
+    }
+    Some(count)
+}
+
+fn client(url: &Url) -> Result<Client, Error> {
+    // 单元测试仅允许私有测试辅助函数连接本机模拟端点。公开入口始终要求 HTTPS。
+    if cfg!(test) && url.host_str() != Some("127.0.0.1") {
+        return Err(Error::InvalidAddress);
+    }
+    Client::builder()
+        .https_only(!cfg!(test))
+        .no_proxy()
+        .redirect(redirect::Policy::none())
+        .retry(retry::never())
+        .http1_only()
+        .no_gzip()
+        .no_brotli()
+        .no_deflate()
+        .no_zstd()
+        .timeout(DEADLINE)
+        .user_agent("simple_live_desktop/WebDAV")
+        .build()
+        .map_err(network)
+}
+
+fn authorize(request: RequestBuilder, auth: Option<&Credentials>) -> RequestBuilder {
+    let request = request.header(header::CACHE_CONTROL, "no-cache, no-store");
+    match auth {
+        Some(item) => request.basic_auth(item.user.as_str(), Some(item.password.as_str())),
+        None => request,
+    }
+}
+
+fn run<T>(
+    cancel: &AtomicBool,
+    operation: impl Future<Output = Result<T, Error>>,
+) -> Result<T, Error> {
+    check(cancel)?;
+    let runtime = Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .map_err(|_| Error::Network)?;
+    let result = runtime.block_on(async {
+        let mut pending = std::pin::pin!(operation);
+        loop {
+            check(cancel)?;
+            if let Ok(done) = timeout(Duration::from_millis(20), &mut pending).await {
+                return done;
+            }
+        }
+    });
+    // 不让系统 DNS 的阻塞调用延长取消等待。已发送的 PUT 可能已被服务器接受。
+    runtime.shutdown_background();
+    result
+}
+
+async fn read_body(mut response: Response, cancel: &AtomicBool) -> Result<Vec<u8>, Error> {
+    let size = response.content_length().unwrap_or_default();
+    if size > LIMIT as u64 {
+        return Err(Error::TooLarge);
+    }
+    let mut body = Vec::with_capacity(size as usize);
+    while let Some(chunk) = response.chunk().await.map_err(network)? {
+        check(cancel)?;
+        if chunk.len() > LIMIT - body.len() {
+            return Err(Error::TooLarge);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    validate(&body)?;
+    check(cancel)?;
+    Ok(body)
+}
+
+fn download(url: Url, auth: Option<Credentials>, cancel: &AtomicBool) -> Result<Preview, Error> {
+    run(cancel, async move {
+        let request = authorize(client(&url)?.get(url.clone()), auth.as_ref());
+        let account = auth.map(|item| item.user);
+        let response = request.send().await.map_err(network)?;
+        let (body, condition) = match response.status().as_u16() {
+            404 => (None, Condition::Create),
+            200 => {
+                let version = condition(response.headers());
+                (Some(read_body(response, cancel).await?), version)
+            }
+            code => return Err(status(code)),
+        };
+        Ok(Preview {
+            url,
+            account,
+            body,
+            condition,
+        })
+    })
+}
+
+/// 仅在用户确认读取后调用。匿名模式不会查询系统凭据。404 表示可条件新建。
+pub fn preview(url: &str, use_credential: bool, cancel: &AtomicBool) -> Result<Preview, Error> {
+    check(cancel)?;
+    let url = endpoint(url)?;
+    let auth = use_credential.then(|| credentials(&url)).transpose()?;
+    download(url, auth, cancel)
+}
+
+#[cfg(all(test, windows))]
+pub(crate) fn loopback_favorites(port: u16, cancel: &AtomicBool) -> Result<Preview, Error> {
+    let url = Url::parse(&format!("http://127.0.0.1:{port}/favorite.json")).unwrap();
+    download(url, None, cancel)
+}
+
+impl Preview {
+    /// None 表示远端文件不存在。
+    pub fn bytes(&self) -> Option<&[u8]> {
+        self.body.as_deref()
+    }
+
+    pub fn can_upload(&self) -> bool {
+        !matches!(self.condition, Condition::ReadOnly)
+    }
+
+    /// 仅在用户确认本次预览后调用。冲突、取消、超时后需重新预览，不能强制覆盖。
+    pub fn upload(self, json: Vec<u8>, cancel: &AtomicBool) -> Result<(), Error> {
+        self.upload_with(json, cancel, credentials)
+    }
+
+    fn upload_with(
+        self,
+        json: Vec<u8>,
+        cancel: &AtomicBool,
+        read: impl FnOnce(&Url) -> Result<Credentials, Error>,
+    ) -> Result<(), Error> {
+        check(cancel)?;
+        let (name, value) = match self.condition {
+            Condition::Create => (header::IF_NONE_MATCH, HeaderValue::from_static("*")),
+            Condition::Replace(tag) => (header::IF_MATCH, tag),
+            Condition::ReadOnly => return Err(Error::NoStrongEtag),
+        };
+        drop(self.body);
+        validate(&json)?;
+        let auth = match self.account {
+            Some(expected) => {
+                let current = read(&self.url)?;
+                if expected != current.user {
+                    return Err(Error::Credential);
+                }
+                Some(current)
+            }
+            None => None,
+        };
+        run(cancel, async move {
+            let request = authorize(client(&self.url)?.put(self.url), auth.as_ref());
+            drop(auth);
+            let response = request
+                .header(name, value)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(json)
+                .send()
+                .await
+                .map_err(network)?;
+            match response.status().as_u16() {
+                200 | 201 | 204 => Ok(()),
+                code => Err(status(code)),
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;
