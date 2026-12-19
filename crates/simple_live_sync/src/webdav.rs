@@ -1,5 +1,6 @@
-//! 用户主动发起的单文件 WebDAV 传输。阻塞入口应在后台执行。
+//! 用户主动发起的 WebDAV 列表和 Flutter 备份传输。阻塞入口应在后台执行。
 //! 上传必须消费该地址刚预览过的版本；取消或网络故障后不要自动重放 PUT。
+use crate::backup::{Backup, MAX_ARCHIVE};
 use reqwest::{
     Client, RequestBuilder, Response,
     header::{self, HeaderMap, HeaderValue},
@@ -30,6 +31,7 @@ pub enum Error {
     NoStrongEtag,
     TooLarge,
     InvalidJson,
+    InvalidArchive,
     Cancelled,
     Timeout,
     Network,
@@ -48,7 +50,8 @@ impl fmt::Display for Error {
             Self::Redirect => "同步不接受重定向，请填写最终文件地址",
             Self::Conflict => "远端文件已改变或写入受限，请重新预览后确认",
             Self::NoStrongEtag => "服务未提供强 ETag，只能下载",
-            Self::TooLarge => "同步文件超过 8 MiB",
+            Self::TooLarge => "同步文件超过大小限制（列表 8 MiB，备份 32 MiB）",
+            Self::InvalidArchive => "不是有效的 Simple Live ZIP 备份",
             Self::InvalidJson => "同步文件不是有效的 UTF-8 JSON",
             Self::Cancelled => "同步已取消。如已发送上传请求，请重新预览确认结果",
             Self::Timeout => "同步超时，请重新预览确认结果",
@@ -86,6 +89,35 @@ fn endpoint(input: &str) -> Result<Url, Error> {
         return Err(Error::InvalidAddress);
     }
     Ok(url)
+}
+
+/// Flutter 将 WebDAV 地址视为根目录，在其下读写 simple_live_app/backup.zip。
+/// 同时允许指定完整的 ZIP 路径或旧版客户端的单列表 JSON 文件。
+pub fn address(input: &str) -> Result<String, Error> {
+    let raw = input.trim();
+    let lower = raw.to_ascii_lowercase();
+    if lower.ends_with(".zip") || lower.ends_with(".json") {
+        return endpoint(raw).map(Into::into);
+    }
+    let root = raw.trim_end_matches('/');
+    let suffix = if root.ends_with("/simple_live_app") {
+        "/backup.zip"
+    } else {
+        "/simple_live_app/backup.zip"
+    };
+    let url = endpoint(&format!("{root}{suffix}"))?;
+    if url.path() == "/"
+        || raw
+            .split_once("://")
+            .is_none_or(|(_, rest)| rest.is_empty() || rest.starts_with('/'))
+    {
+        return Err(Error::InvalidAddress);
+    }
+    Ok(url.into())
+}
+
+fn archive(url: &Url) -> bool {
+    url.path().to_ascii_lowercase().ends_with(".zip")
 }
 
 fn target(url: &Url) -> String {
@@ -246,6 +278,7 @@ fn condition(headers: &HeaderMap) -> Condition {
 /// 业务层还需验证 JSON 结构并向用户展示差异。放弃同步时直接丢弃本对象。
 pub struct Preview {
     url: Url,
+    archive: bool,
     account: Option<Zeroizing<String>>,
     body: Option<Vec<u8>>,
     condition: Condition,
@@ -389,26 +422,34 @@ fn run<T>(
     result
 }
 
-async fn read_body(mut response: Response, cancel: &AtomicBool) -> Result<Vec<u8>, Error> {
+async fn read_body(
+    mut response: Response,
+    cancel: &AtomicBool,
+    is_zip: bool,
+) -> Result<Vec<u8>, Error> {
+    let limit = if is_zip { MAX_ARCHIVE } else { LIMIT };
     let size = response.content_length().unwrap_or_default();
-    if size > LIMIT as u64 {
+    if size > limit as u64 {
         return Err(Error::TooLarge);
     }
     let mut body = Vec::with_capacity(size as usize);
     while let Some(chunk) = response.chunk().await.map_err(network)? {
         check(cancel)?;
-        if chunk.len() > LIMIT - body.len() {
+        if chunk.len() > limit - body.len() {
             return Err(Error::TooLarge);
         }
         body.extend_from_slice(&chunk);
     }
-    validate(&body)?;
+    if !is_zip {
+        validate(&body)?;
+    }
     check(cancel)?;
     Ok(body)
 }
 
 fn download(url: Url, auth: Option<Credentials>, cancel: &AtomicBool) -> Result<Preview, Error> {
     run(cancel, async move {
+        let archive = archive(&url);
         let request = authorize(client(&url)?.get(url.clone()), auth.as_ref());
         let account = auth.map(|item| item.user);
         let response = request.send().await.map_err(network)?;
@@ -416,12 +457,13 @@ fn download(url: Url, auth: Option<Credentials>, cancel: &AtomicBool) -> Result<
             404 => (None, Condition::Create),
             200 => {
                 let version = condition(response.headers());
-                (Some(read_body(response, cancel).await?), version)
+                (Some(read_body(response, cancel, archive).await?), version)
             }
             code => return Err(status(code)),
         };
         Ok(Preview {
             url,
+            archive,
             account,
             body,
             condition,
@@ -471,7 +513,16 @@ impl Preview {
             Condition::ReadOnly => return Err(Error::NoStrongEtag),
         };
         drop(self.body);
-        validate(&json)?;
+        let content_type = if self.archive {
+            let backup = Backup::decode(&json).map_err(|_| Error::InvalidArchive)?;
+            if backup.has_other_files || !backup.recognized() {
+                return Err(Error::InvalidArchive);
+            }
+            "application/zip"
+        } else {
+            validate(&json)?;
+            "application/json"
+        };
         let auth = match self.account {
             Some(expected) => {
                 let current = read(&self.url)?;
@@ -483,11 +534,27 @@ impl Preview {
             None => None,
         };
         run(cancel, async move {
-            let request = authorize(client(&self.url)?.put(self.url), auth.as_ref());
+            let http = client(&self.url)?;
+            if name == header::IF_NONE_MATCH
+                && self.url.path().ends_with("/simple_live_app/backup.zip")
+            {
+                let folder = self.url.join("./").map_err(|_| Error::InvalidAddress)?;
+                let mkcol = reqwest::Method::from_bytes(b"MKCOL").map_err(|_| Error::Network)?;
+                let response = authorize(http.request(mkcol, folder), auth.as_ref())
+                    .send()
+                    .await
+                    .map_err(network)?;
+                match response.status().as_u16() {
+                    200..=299 | 405 => (),
+                    code => return Err(status(code)),
+                }
+                check(cancel)?;
+            }
+            let request = authorize(http.put(self.url), auth.as_ref());
             drop(auth);
             let response = request
                 .header(name, value)
-                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::CONTENT_TYPE, content_type)
                 .body(json)
                 .send()
                 .await

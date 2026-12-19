@@ -64,7 +64,12 @@ fn request(socket: &TcpStream) -> String {
     assert!(len < 4096);
     let mut body = vec![0; len];
     reader.read_exact(&mut body).unwrap();
-    data.push_str(std::str::from_utf8(&body).unwrap());
+    if body.starts_with(b"PK") {
+        assert!(Backup::decode(&body).unwrap().recognized());
+        data.push_str("[zip]");
+    } else {
+        data.push_str(std::str::from_utf8(&body).unwrap());
+    }
     data
 }
 
@@ -399,4 +404,107 @@ fn cancel_while_waiting_for_headers() {
         assert_eq!(client.join().unwrap().unwrap_err(), Error::Cancelled);
         assert!(start.elapsed() < Duration::from_secs(2));
     });
+}
+
+#[test]
+fn flutter_paths_keep_the_configured_root_and_credential_scope() {
+    for base in [
+        "https://dav.example/dav",
+        "https://dav.example/dav/",
+        "https://dav.example/dav/simple_live_app/",
+        "https://dav.example/dav/simple_live_app/backup.zip",
+    ] {
+        let url = address(base).unwrap();
+        assert_eq!(url, "https://dav.example/dav/simple_live_app/backup.zip");
+        assert_eq!(
+            credential_target(&url).unwrap(),
+            "simple_live_desktop/WebDAV/https://dav.example"
+        );
+    }
+    for url in [
+        "https://dav.example/favorite.json",
+        "https://dav.example/folder/archive.zip",
+    ] {
+        assert_eq!(address(url).as_deref(), Ok(url));
+    }
+    for raw in [
+        "https://",
+        "https:////dav.example",
+        "https://user@dav.example",
+        "http://dav.example/path",
+        "https://dav.example/p?auth=bad",
+        "https://dav.example/p#fragment",
+        "https://dav.example\\bad",
+    ] {
+        assert_eq!(address(raw), Err(Error::InvalidAddress));
+    }
+}
+
+#[test]
+fn zip_creation_requires_preview_then_conditional_put_and_creates_flutter_directory() {
+    let cancel = AtomicBool::new(false);
+    let (mut url, log) = server(vec![
+        reply(404, "", ""),
+        reply(201, "", ""),
+        reply(201, "", ""),
+    ]);
+    url.set_path("/dav/simple_live_app/backup.zip");
+    let doc = download(url, None, &cancel).unwrap();
+    assert!(doc.can_upload() && doc.bytes().is_none());
+    let zip = Backup {
+        keywords: Some(br#"["sample"]"#.to_vec()),
+        ..Default::default()
+    }
+    .encode()
+    .unwrap();
+    doc.upload(zip, &cancel).unwrap();
+    let requests = log.join().unwrap();
+    assert!(requests[0].starts_with("GET /dav/simple_live_app/backup.zip "));
+    assert!(requests[1].starts_with("MKCOL /dav/simple_live_app/ "));
+    assert!(requests[2].starts_with("PUT /dav/simple_live_app/backup.zip "));
+    assert!(
+        requests[2]
+            .to_ascii_lowercase()
+            .contains("content-type: application/zip")
+    );
+    assert!(
+        requests[2]
+            .to_ascii_lowercase()
+            .contains("if-none-match: *")
+    );
+    assert!(requests[2].ends_with("[zip]"));
+}
+
+#[test]
+fn downloads_a_binary_flutter_backup_and_never_overwrites_after_etag_changed() {
+    let data = Backup {
+        history: Some(b"[]".to_vec()),
+        ..Default::default()
+    }
+    .encode()
+    .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = Url::parse(&format!(
+        "http://{}/simple_live_app/backup.zip",
+        listener.local_addr().unwrap()
+    ))
+    .unwrap();
+    let bytes = data.clone();
+    let handle = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        assert!(request(&stream).starts_with("GET "));
+        write!(stream,"HTTP/1.1 200 OK\r\nETag: \"backup-1\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",bytes.len()).unwrap();
+        stream.write_all(&bytes).unwrap();
+        drop(stream);
+        let (mut stream, _) = listener.accept().unwrap();
+        let req = request(&stream);
+        assert!(req.starts_with("PUT "));
+        assert!(req.to_ascii_lowercase().contains("if-match: \"backup-1\""));
+        stream.write_all(reply(412, "", "").as_bytes()).unwrap();
+    });
+    let cancel = AtomicBool::new(false);
+    let doc = download(url, None, &cancel).unwrap();
+    assert_eq!(doc.bytes(), Some(data.as_slice()));
+    assert_eq!(doc.upload(data, &cancel), Err(Error::Conflict));
+    handle.join().unwrap();
 }

@@ -59,7 +59,7 @@ impl Writer {
         Ok(rx)
     }
 
-    pub(super) fn before_import(
+    pub(crate) fn before_import(
         &self,
         db: &Database,
     ) -> anyhow::Result<oneshot::Receiver<Response>> {

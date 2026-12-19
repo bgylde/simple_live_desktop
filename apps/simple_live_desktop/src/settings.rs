@@ -284,7 +284,7 @@ pub(super) enum Command {
 }
 
 pub(super) struct Form {
-    writer: Writer,
+    pub(super) writer: Writer,
     player: PlayerDefaults,
     revision: u64,
     waiting_for_save: bool,

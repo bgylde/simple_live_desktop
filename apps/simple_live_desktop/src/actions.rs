@@ -96,7 +96,7 @@ impl Home {
             Action::Remote(op) => self.remote_action(op, w, cx),
             Action::FavoriteHelp => {
                 self.notice =
-                    Some("可交换 Simple Live 格式的关注列表（JSON），导入前可预览。".into());
+                    Some("支持 Simple Live 关注 JSON 文件和剪贴板文本。导入后保留标签，空标签可通过 ZIP 备份迁移。".into());
             }
             Action::Transfer(op) => self.transfer(op, cx),
             Action::Menu => {

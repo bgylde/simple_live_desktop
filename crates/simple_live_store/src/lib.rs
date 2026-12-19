@@ -387,6 +387,20 @@ impl Store {
         Ok(())
     }
 
+    /// 一次性核对并写入配置预览。任何字段已发生变化或未通过偏好校验时整体回滚。
+    pub fn compare_and_set_settings(&self, changes: &[(&str, Option<&str>, &str)]) -> Result<()> {
+        let tx = self.db.unchecked_transaction()?;
+        for &(key, old, new) in changes {
+            ensure!(
+                self.setting(key)?.as_deref() == old,
+                "配置已改变，请重新预览"
+            );
+            self.set_setting(key, new)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn setting(&self, key: &str) -> Result<Option<String>> {
         Ok(self
             .db

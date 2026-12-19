@@ -5,10 +5,6 @@ use qrcode::Color;
 use simple_live_fluent::glyph;
 
 impl Home {
-    pub(crate) fn center_sync(&self) -> bool {
-        self.sync_mode() == Mode::Room && self.remote.room.is_none()
-    }
-
     fn sync_button(&self, name: &'static str, op: Command, cx: &Context<Self>) -> Stateful<Div> {
         self.button(name, name, Action::Remote(op), cx)
             .bg(self.palette.surface)
