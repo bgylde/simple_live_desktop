@@ -353,6 +353,10 @@ impl VideoMode {
         }
     }
 
+    fn shows_toolbar(self) -> bool {
+        matches!(self, Self::Normal | Self::WindowFill)
+    }
+
     #[cfg(feature = "client")]
     fn allows_sidebar(self, width: f32) -> bool {
         self == Self::Normal && width >= client::INLINE_CHAT
@@ -1007,19 +1011,7 @@ impl Player {
                 .child(hw.map_or("软件解码", hardware_label))
                 .into_any_element()
         });
-        caption::toolbar(w, p.text, p.dim, self.title.clone(), leading, badge)
-            .when(self.mode == VideoMode::Normal, |el| el.bg(p.background))
-            .when(self.mode == VideoMode::WindowFill, |el| {
-                el.absolute()
-                    .top_0()
-                    .left_0()
-                    .occlude()
-                    .bg(if p.high_contrast {
-                        p.background
-                    } else {
-                        rgba(0x101216cf)
-                    })
-            })
+        caption::toolbar(w, p.text, p.dim, self.title.clone(), leading, badge).bg(p.background)
     }
 }
 
@@ -1065,7 +1057,7 @@ impl Render for Player {
         } else {
             hide_bar
         };
-        self.hide_titlebar(mini || (mode == VideoMode::WindowFill && hide_bar), w);
+        self.hide_titlebar(mini, w);
         let p = Palette::new(self.playback.options.theme, w);
         let controls_palette = if floating && !p.dark {
             Palette::new(Theme::Dark, w)
@@ -1136,13 +1128,7 @@ impl Render for Player {
                 .as_ref()
                 .filter(|_| !paused && !self.ended)
                 .map(|f| f.aspect);
-            screen = room.draw_overlay(
-                screen,
-                aspect,
-                mode == VideoMode::WindowFill && !hide_bar,
-                w,
-                cx,
-            );
+            screen = room.draw_overlay(screen, aspect, w, cx);
         }
         if let Some(text) = self
             .error
@@ -1235,11 +1221,10 @@ impl Render for Player {
                     cx.listener(|this, _, w, cx| this.action("back", w, cx)),
                 )
             })
-            .when(!floating, |root| root.child(self.toolbar(w, width, p, cx)))
-            .child(body)
-            .when(mode == VideoMode::WindowFill && !hide_bar, |root| {
-                root.child(self.toolbar(w, width, controls_palette, cx))
+            .when(mode.shows_toolbar(), |root| {
+                root.child(self.toolbar(w, width, p, cx))
             })
+            .child(body)
             .when(!floating, |root| {
                 root.child(
                     self.controls(width, paused, p, cx)

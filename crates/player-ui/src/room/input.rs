@@ -318,12 +318,12 @@ impl Room {
                 if layout.compact_sidebar() {
                     actions.push(Action::Sidebar);
                 }
-                if self.back.is_some() {
-                    actions.push(Action::Back);
-                }
-                if layout.side > 0. {
-                    self.panel.read(cx).actions(&mut actions);
-                }
+            }
+            if !mini && layout.top > 0. && self.back.is_some() {
+                actions.push(Action::Back);
+            }
+            if layout.side > 0. {
+                self.panel.read(cx).actions(&mut actions);
             }
         }
         if backwards {

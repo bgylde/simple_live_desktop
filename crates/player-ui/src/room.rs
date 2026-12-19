@@ -196,7 +196,7 @@ impl Layout {
         mode: Mode,
         caption: bool,
     ) -> Self {
-        let top = if caption && matches!(mode, Mode::Normal | Mode::Mini) {
+        let top = if caption && mode != Mode::Fullscreen {
             simple_live_fluent::caption::HEIGHT
         } else {
             0.
@@ -1487,8 +1487,12 @@ mod tests {
             assert_eq!(normal.height + normal.top, 620.);
             let mini = Layout::for_window(480., 302., scale, 280., Mode::Mini, true);
             assert_eq!((mini.top, mini.video_h, mini.side), (32., 270., 0.));
-            for mode in [Mode::Fullscreen, Mode::Fill] {
-                let full = Layout::for_window(1030., 620., scale, 280., mode, true);
+            let fill = Layout::for_window(1030., 620., scale, 280., Mode::Fill, true);
+            assert_eq!((fill.top, fill.video_w, fill.video_h), (32., 1030., 588.));
+            assert_eq!(fill.side, 0.);
+            assert!(!fill.commands);
+            for (mode, caption) in [(Mode::Fullscreen, true), (Mode::Fill, false)] {
+                let full = Layout::for_window(1030., 620., scale, 280., mode, caption);
                 assert_eq!((full.top, full.video_h, full.side), (0., 620., 0.));
             }
         }

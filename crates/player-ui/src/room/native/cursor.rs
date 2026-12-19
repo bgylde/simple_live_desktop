@@ -142,8 +142,8 @@ mod tests {
             for mode in [Mode::Normal, Mode::Fill, Mode::Fullscreen, Mode::Mini] {
                 let layout = Layout::for_window(1030., 620., scale, 280., mode, true);
                 let top = match mode {
-                    Mode::Normal | Mode::Mini => 32.,
-                    _ => 0.,
+                    Mode::Normal | Mode::Fill | Mode::Mini => 32.,
+                    Mode::Fullscreen => 0.,
                 };
                 let (right, bottom) = match mode {
                     Mode::Normal => (750., 572.),

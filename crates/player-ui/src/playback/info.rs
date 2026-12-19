@@ -102,30 +102,24 @@ fn row(label: &'static str, value: impl Into<SharedString>) -> Div {
 
 struct Layout {
     compact: bool,
-    left: f32,
-    top: f32,
+    margin: f32,
     width: f32,
     height: f32,
 }
 
 impl Layout {
     fn new(mode: VideoMode, width: f32, height: f32) -> Self {
-        // 普通布局的父容器已扣除工具栏，铺满布局中则需要避开浮动标题。
-        let title = match mode {
-            VideoMode::Fullscreen | VideoMode::Mini => 0.,
-            VideoMode::Normal | VideoMode::WindowFill => caption::HEIGHT,
+        let title = if mode.shows_toolbar() {
+            caption::HEIGHT
+        } else {
+            0.
         };
         let available = height - title - CONTROL_HEIGHT;
         let compact = mode == VideoMode::Mini || available < 310.;
         let margin = if compact { 4. } else { 10. };
         Self {
             compact,
-            left: margin,
-            top: if mode == VideoMode::WindowFill {
-                title + margin
-            } else {
-                margin
-            },
+            margin,
             width: (width - 2. * margin).clamp(0., if compact { 268. } else { 298. }),
             height: (available - 2. * margin).max(40.),
         }
@@ -312,8 +306,8 @@ impl Player {
             );
         div()
             .absolute()
-            .top(px(layout.top))
-            .left(px(layout.left))
+            .top(px(layout.margin))
+            .left(px(layout.margin))
             .w(px(layout.width))
             .max_h(px(layout.height))
             .flex()
@@ -350,13 +344,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn window_fill_reserves_the_toolbar_once() {
+        for mode in [
+            VideoMode::Normal,
+            VideoMode::WindowFill,
+            VideoMode::Fullscreen,
+        ] {
+            let layout = Layout::new(mode, 1030., 620.);
+            let title = if mode == VideoMode::Fullscreen {
+                0.
+            } else {
+                caption::HEIGHT
+            };
+            assert_eq!(
+                title + 2. * layout.margin + layout.height + CONTROL_HEIGHT,
+                620.
+            );
+        }
+    }
+
+    #[test]
     fn mini_panel_has_no_titlebar_and_clears_the_controls() {
         for (w, h) in [(448., 252.), (256., 144.)] {
             let layout = Layout::new(VideoMode::Mini, w, h);
             assert!(layout.compact);
-            assert_eq!(layout.top, layout.left);
-            assert!(layout.left + layout.width < w);
-            assert!(layout.top + layout.height <= h - CONTROL_HEIGHT);
+            assert!(layout.margin + layout.width < w);
+            assert!(layout.margin + layout.height <= h - CONTROL_HEIGHT);
             assert!(layout.height >= 28. + 3. * 15. + 10.);
         }
     }

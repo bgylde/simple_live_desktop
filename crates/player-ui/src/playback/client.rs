@@ -170,7 +170,6 @@ impl Room {
         &mut self,
         mut screen: Div,
         aspect: Option<f32>,
-        floating_title: bool,
         w: &mut Window,
         cx: &App,
     ) -> Div {
@@ -188,11 +187,7 @@ impl Room {
             screen = screen.child(
                 div()
                     .absolute()
-                    .top(px(if floating_title {
-                        caption::HEIGHT + 8.
-                    } else {
-                        16.
-                    }))
+                    .top(px(16.))
                     .rounded(px(6.))
                     .bg(rgb(0x222222))
                     .text_color(rgb(0xffffff))

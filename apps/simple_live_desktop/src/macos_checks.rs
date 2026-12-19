@@ -43,7 +43,7 @@ fn check_titlebar(
         let button = window
             .standardWindowButton(kind)
             .with_context(|| format!("缺少 {name} 按钮"))?;
-        if mini || scene == "window-idle" {
+        if mini {
             ensure!(button.isHiddenOrHasHiddenAncestor(), "{name} 按钮仍然显示");
             continue;
         }

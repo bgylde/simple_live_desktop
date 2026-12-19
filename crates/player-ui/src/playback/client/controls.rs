@@ -505,9 +505,6 @@ impl Player {
             .when(self.mode != VideoMode::Normal, |el| {
                 el.bottom(px(CONTROL_HEIGHT))
             })
-            .when(self.mode == VideoMode::WindowFill, |el| {
-                el.top(px(caption::HEIGHT))
-            })
             .flex()
             .items_end()
             .justify_end()
