@@ -11,7 +11,7 @@ cd "$(dirname "$0")/.."
 sdk=${FFMPEG_DIR:-"$PWD/target/ffmpeg-macos-$(uname -m)"}
 case "$sdk" in /*) ;; *) fail "FFMPEG_DIR must be absolute" ;; esac
 binary="$PWD/target/release/simple_live_desktop"
-logo="$PWD/crates/player-ui/assets/simple_live_desktop.png"
+logo="$PWD/crates/player-ui/assets/simple_live_desktop_macos.png"
 libs="libavformat.62.dylib libavcodec.62.dylib libavutil.60.dylib libswresample.6.dylib"
 [ -x "$binary" ] || fail "Build $binary first"
 [ -f "$logo" ] || fail "Missing $logo"

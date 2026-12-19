@@ -34,6 +34,8 @@ cargo clippy --locked --release --workspace --all-targets --all-features -- -D w
 
 ## 修改边界
 
+- 对外显示名为 Simple Live，桌面界面使用 `simple_live_fluent::APP_NAME`。Cargo 包名、安装标识、凭据键和数据目录保持稳定。更新应用图标时，按[构建指南](docs/build.md)同步生成 ICO 和界面小图标。
+
 - 共享依赖及版本在根 `Cargo.toml` 维护，新增依赖时一并更新 `Cargo.lock`。保留平台条件编译，避免在界面线程进行阻塞网络请求或解码。
 - 存储变更需保留旧数据并测试迁移。兼容旧客户端时保留协议中的历史名称、字段拼写和时间格式。不要把真实用户配置当作测试夹具。
 - 同步协议对照 `dart_simple_live/simple_live_app/lib`。局域网仅在用户主动开启期间监听，接收成功不代表同意写入。WebDAV 的 ZIP 和单列表 JSON 均需先预览再条件上传。可在安装 Dart SDK 后运行 `cargo test --locked --release -p simple_live_sync dart_sdk_http_interop -- --ignored` 验证回环互通。

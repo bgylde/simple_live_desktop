@@ -14,9 +14,8 @@ use surface::{panel_stack, tab_pane, tab_strip, tab_text};
 use std::{rc::Rc, sync::Arc, time::Instant};
 
 use gpui::{
-    ClipboardItem, Context, Div, Entity, EventEmitter, FollowMode, Image, ImageFormat,
-    ListAlignment, ListState, Render, Role, ScrollHandle, Stateful, StyledText, Window, div, img,
-    list, prelude::*, px, rgba,
+    ClipboardItem, Context, Div, Entity, EventEmitter, FollowMode, Image, ListAlignment, ListState,
+    Render, Role, ScrollHandle, Stateful, StyledText, Window, div, img, list, prelude::*, px, rgba,
 };
 use player_core::DecoderMode;
 use simple_live_danmaku::Message;
@@ -27,7 +26,6 @@ use keyword::Keyword;
 
 const TABS: [&str; 3] = ["互动", "醒目留言", "设置与屏蔽"];
 const SHORT: [&str; 3] = ["互动", "醒目", "设置"];
-const LOGO: &[u8] = include_bytes!("../../assets/simple_live_desktop.png");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Choice {
@@ -276,7 +274,7 @@ impl Panel {
             tab: 0,
             focus: None,
             avatar: None,
-            logo: Arc::new(Image::from_bytes(ImageFormat::Png, LOGO.to_vec())),
+            logo: simple_live_fluent::caption::app_icon(),
             width: (super::DEFAULT_SIDEBAR - 2. * super::SIDE_INSET) as u16,
             host_name: "Simple Live · 测试直播间".into(),
             station: None,

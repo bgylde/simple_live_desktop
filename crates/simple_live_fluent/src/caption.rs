@@ -93,16 +93,21 @@ pub struct Caption {
     logo: Arc<Image>,
 }
 
+/// 标题栏和播放器共享一份小尺寸图标，避免每个播放窗口解码完整母版。
+pub fn app_icon() -> Arc<Image> {
+    static LOGO: OnceLock<Arc<Image>> = OnceLock::new();
+    LOGO.get_or_init(|| {
+        Arc::new(Image::from_bytes(
+            ImageFormat::Png,
+            include_bytes!("simple_live_desktop.png").to_vec(),
+        ))
+    })
+    .clone()
+}
+
 impl Caption {
     pub fn new(title: impl Into<SharedString>) -> Self {
-        static LOGO: OnceLock<Arc<Image>> = OnceLock::new();
-        let logo = LOGO.get_or_init(|| {
-            Arc::new(Image::from_bytes(
-                ImageFormat::Png,
-                include_bytes!("simple_live_desktop.png").to_vec(),
-            ))
-        });
-        Self::with_logo(title, logo.clone())
+        Self::with_logo(title, app_icon())
     }
 
     pub fn with_logo(title: impl Into<SharedString>, logo: Arc<Image>) -> Self {

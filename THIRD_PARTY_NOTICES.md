@@ -1,6 +1,8 @@
 # 第三方许可与素材来源
 
-本项目沿用了 [AllLive](https://github.com/xiaoyaocz/AllLive) 的应用图标、部分界面素材和协议实现。原项目的 MIT 许可全文附在下方。站点名称、标志和截图中的直播封面归相应权利人所有，使用这些标志仅用于识别支持的平台。项目许可不授予第三方商标或直播内容的使用权。
+Simple Live 桌面版沿用 [dart_simple_live 的图标设计](https://github.com/xiaoyaocz/dart_simple_live/blob/613574f161cc248c97f25c529400c21a8da500fc/simple_live_app/assets/logo_400.png)，为蓝色图形加入渐变和波浪折面，macOS 版另加白色圆角底。原项目采用 [GPL-3.0 许可](https://github.com/xiaoyaocz/dart_simple_live/blob/613574f161cc248c97f25c529400c21a8da500fc/LICENSE)。
+
+本项目沿用了 [AllLive](https://github.com/xiaoyaocz/AllLive) 的部分界面素材和协议实现。原项目的 MIT 许可全文附在下方。站点名称、标志和截图中的直播封面归相应权利人所有，使用这些标志仅用于识别支持的平台。项目许可不授予第三方商标或直播内容的使用权。
 
 ## 随程序分发的组件
 

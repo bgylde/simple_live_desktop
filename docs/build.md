@@ -42,6 +42,12 @@ cargo build --release --locked --offline -p simple_live_desktop
 
 安装版和便携版共用同一套文件。启动器 `Simple Live.exe` 校验主程序与 DLL。命令行调试、查看完整错误或测试兼容的动态库时，可在应用目录中运行 `& '.\Simple Live CLI.exe' --help`。仅复制单个 EXE 无法启动客户端。
 
+## 应用图标
+
+[主图标](../crates/player-ui/assets/simple_live_desktop.svg) 使用透明底，供 README、Windows 标题栏、程序和安装器使用。[macOS 图标](../crates/player-ui/assets/simple_live_desktop_macos.svg) 引用同一份主图标，另加白色圆角底。
+
+修改任一 SVG 后，从仓库根目录执行 `cargo run --locked --release -p simple_live_fluent --example build-icons`，将生成的三张 PNG 和多尺寸 ICO 一并提交。标题栏使用 64 像素 PNG，README 使用 1024 像素透明底 PNG。macOS 打包脚本从 1024 像素的 `simple_live_desktop_macos.png` 生成应用包内的 ICNS。
+
 ## macOS · Apple Silicon
 
 安装完整 Xcode 并完成首次启动，确认 `xcode-select -p` 指向其开发目录。准备 rustup 与 Python 3.11+。在终端中执行以下命令。

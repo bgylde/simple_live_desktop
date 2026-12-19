@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <path id="base" d="M390 100H634
+      C737 100 789 100 844 138C861 150 874 163 886 180C924 235 924 287 924 390V634
+      C924 737 924 789 886 844C874 861 861 874 844 886C789 924 737 924 634 924H390
+      C287 924 235 924 180 886C163 874 150 861 138 844C100 789 100 737 100 634V390
+      C100 287 100 235 138 180C150 163 163 150 180 138C235 100 287 100 390 100Z"/>
+    <filter id="shadow">
+      <feGaussianBlur stdDeviation="14"/>
+    </filter>
+  </defs>
+  <use xlink:href="#base" y="10" fill="#142134" opacity=".18" filter="url(#shadow)"/>
+  <use xlink:href="#base" fill="#fff"/>
+  <image x="204" y="204" width="616" height="616" xlink:href="simple_live_desktop.svg"/>
+</svg>

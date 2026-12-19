@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="1024" height="1024" viewBox="0 0 1254 1254">
+  <defs>
+    <radialGradient id="sky" gradientUnits="userSpaceOnUse" cx="130" cy="75" r="1080">
+      <stop stop-color="#a3efff"/>
+      <stop offset=".28" stop-color="#44c0fa"/>
+      <stop offset=".52" stop-color="#1faaf4"/>
+      <stop offset=".75" stop-color="#14a3f3"/>
+      <stop offset="1" stop-color="#0c9bef"/>
+    </radialGradient>
+    <radialGradient id="blue" gradientUnits="userSpaceOnUse" cx="550" cy="775" r="625">
+      <stop stop-color="#1096f8"/>
+      <stop offset=".53" stop-color="#0576e5"/>
+      <stop offset="1" stop-color="#0267d4"/>
+    </radialGradient>
+    <path id="wave" d="M-50 951L100 997C438 1101 921 703 1200 725L1300 733V1270H-50Z"/>
+    <clipPath id="screen">
+      <path d="M440 133H814C938 133 1044 135 1122 213S1199 396 1199 520V735
+        C1199 859 1200 964 1122 1042S938 1122 814 1122H440
+        C316 1122 210 1120 132 1042S55 859 55 735V520
+        C55 396 54 291 132 213S316 133 440 133Z"/>
+    </clipPath>
+    <filter id="glow" x="-25%" y="-50%" width="150%" height="200%">
+      <feGaussianBlur stdDeviation="34"/>
+    </filter>
+    <filter id="soft">
+      <feGaussianBlur stdDeviation="10"/>
+    </filter>
+    <path id="play" d="M470 457C470 426 504 408 530 424L808 595
+      C834 610 834 644 808 660L530 831C504 847 470 829 470 798Z"/>
+  </defs>
+  <g clip-path="url(#screen)">
+    <rect width="1254" height="1254" fill="url(#sky)"/>
+    <use xlink:href="#wave" fill="url(#blue)"/>
+    <g fill="none" stroke="#42d2ff">
+      <use xlink:href="#wave" stroke-width="62" opacity=".36" filter="url(#glow)"/>
+      <use xlink:href="#wave" stroke-width="15" opacity=".64" filter="url(#soft)"/>
+      <use xlink:href="#wave" stroke="#83eaff" stroke-width="2" opacity=".75"/>
+    </g>
+  </g>
+  <use xlink:href="#play" y="9" fill="#0065c6" opacity=".24" filter="url(#soft)"/>
+  <use xlink:href="#play" fill="#fff"/>
+</svg>
