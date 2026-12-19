@@ -85,15 +85,15 @@ cargo run --locked --release -- --offline --data-dir target/test-profile
 
 ## 通过标签发布
 
-[发布工作流](../.github/workflows/release.yml) 只响应推送的数字版本标签，例如 `1.0.0`。也兼容带 `v` 前缀的标签，同一版本只推送一种写法。日常分支推送和拉取请求不会触发发布。
+[发布工作流](../.github/workflows/release.yml) 只响应推送的数字版本标签，例如 `1.0.1`。也兼容带 `v` 前缀的标签，同一版本只推送一种写法。日常分支推送和拉取请求不会触发发布。
 
 1. 修改工作区版本，运行 `cargo check` 更新本地包的锁文件版本。检查 `Cargo.lock` 及依赖许可变动，完成测试。
 2. 确认准备发行的提交已推送至目标仓库，仓库已启用 GitHub Actions，并允许发布任务使用 `contents: write`。构建任务只需要只读权限。
-3. 在该提交上创建并推送同名版本标签。以下示例对应工作区版本 `1.0.0`，会触发公开发布。
+3. 在该提交上创建并推送同名版本标签。以下示例对应工作区版本 `1.0.1`，会触发公开发布。
 
 ```sh
-git tag -a 1.0.0 -m "Simple Live 1.0.0"
-git push origin 1.0.0
+git tag -a 1.0.1 -m "Simple Live 1.0.1"
+git push origin 1.0.1
 ```
 
 Windows 和 macOS 分别构建、测试并上传暂存附件。两端全部成功后，发布任务在 Linux 上校验安装包、便携 ZIP 和两份 FFmpeg 源码归档，再用 GitHub CLI 生成发布说明并创建 Release。标签与工作区版本不一致时，工作流会在编译前失败。
