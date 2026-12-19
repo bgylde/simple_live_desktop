@@ -1,9 +1,9 @@
 //! UWP 同步列表的值类型和边界。弹幕引擎仅使用常量，不引入 JSON 或网络代码。
 #![forbid(unsafe_code)]
 
-pub const MAX_KEYWORDS: usize = 20;
+pub const MAX_KEYWORDS: usize = 256;
 pub const KEYWORD_UNITS: usize = 64;
-pub const KEYWORD_BYTES: usize = 16 * 1024;
+pub const KEYWORD_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum List {

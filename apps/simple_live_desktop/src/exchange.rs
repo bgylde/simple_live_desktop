@@ -395,7 +395,7 @@ pub(super) fn preview_details(plan: &Preview) -> Div {
         let summary = if incoming.is_empty() {
             "来源词表为空，保留本地词表"
         } else if !plan.can_merge() {
-            "合并后超过 20 个词，无法仅新增。请核对替换后的词表。"
+            "合并后超过 256 个词，无法仅新增。请核对替换后的词表。"
         } else {
             "仅新增会保留本地词，替换则使用下方的整份来源词表。"
         };

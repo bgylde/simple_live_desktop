@@ -303,7 +303,8 @@ mod tests {
         };
         assert!(saved == expected);
         assert!(Preferences::parse("[]").is_none());
-        assert!(Preferences::parse(&" ".repeat(8193)).is_none());
+        let oversized = format!("{{}}{}", " ".repeat(simple_live_store::PREFERENCE_BYTES));
+        assert!(Preferences::parse(&oversized).is_none());
         let word = |n| {
             Preferences::parse(&json!({"keyword": "🌕".repeat(n)}).to_string())
                 .unwrap()
@@ -326,7 +327,7 @@ mod tests {
             ["甲", "乙"]
         );
         let words: Vec<_> = (0..MAX_KEYWORDS + 2)
-            .map(|i| format!("{}{i}", "界".repeat(62)))
+            .map(|i| format!("{}{i:03}", "界".repeat(61)))
             .collect();
         assert_eq!(
             read(&json!({"keywords":words}).to_string()),

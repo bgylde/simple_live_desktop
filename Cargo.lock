@@ -5248,6 +5248,7 @@ dependencies = [
 name = "simple_live_danmaku"
 version = "1.0.0"
 dependencies = [
+ "aho-corasick",
  "simple_live_exchange",
 ]
 

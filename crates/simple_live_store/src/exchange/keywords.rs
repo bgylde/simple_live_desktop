@@ -3,7 +3,7 @@ use super::*;
 use simple_live_exchange::{MAX_KEYWORDS, decode_keywords, valid_keyword};
 
 pub const PREFERENCES: &str = "player.preferences.v1";
-pub const PREFERENCE_BYTES: usize = 8192;
+pub const PREFERENCE_BYTES: usize = 64 * 1024;
 
 pub(super) struct Plan {
     local: Vec<String>,
@@ -141,8 +141,8 @@ impl Store {
         if list != List::Keywords {
             return self.preview_data(data, list == List::History);
         }
-        let parsed =
-            decode_keywords(data).ok_or_else(|| anyhow::anyhow!("要求不超过 20 个有效屏蔽词"))?;
+        let parsed = decode_keywords(data)
+            .ok_or_else(|| anyhow::anyhow!("要求不超过 {MAX_KEYWORDS} 个有效屏蔽词"))?;
         let tx = self.db.unchecked_transaction()?;
         let local = read_keywords(&settings(&tx)?);
         let incoming = parsed.words;

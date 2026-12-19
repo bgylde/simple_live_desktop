@@ -219,11 +219,17 @@ impl Messages {
 }
 
 #[derive(Default)]
-struct Keywords(Box<[Box<str>]>);
+struct Keywords {
+    words: Box<[Box<str>]>,
+    matcher: Option<aho_corasick::AhoCorasick>,
+}
 
 impl Keywords {
     fn matches(&self, text: &str) -> bool {
-        self.0.iter().any(|word| text.contains(word.as_ref()))
+        match &self.matcher {
+            Some(matcher) => matcher.is_match(text),
+            None => self.words.iter().any(|word| text.contains(word.as_ref())),
+        }
     }
 
     fn replace<'a>(&mut self, words: impl IntoIterator<Item = &'a str>) -> bool {
@@ -250,10 +256,21 @@ impl Keywords {
             }
         }
         let selected = &selected[..len];
-        if self.0.len() == len && self.0.iter().all(|word| selected.contains(&word.as_ref())) {
+        if self.words.len() == len
+            && self
+                .words
+                .iter()
+                .all(|word| selected.contains(&word.as_ref()))
+        {
             return false;
         }
-        self.0 = selected
+        // 从 Flutter 导入的长词表仅在变更时构建一次匹配器，逐条弹幕只扫描一次。
+        self.matcher = if len > 20 {
+            aho_corasick::AhoCorasick::new(selected).ok()
+        } else {
+            None
+        };
+        self.words = selected
             .iter()
             .map(|&word| Box::<str>::from(word))
             .collect();
@@ -348,7 +365,7 @@ impl Engine {
         if !self.keywords.replace(words) {
             return;
         }
-        if !self.keywords.0.is_empty() {
+        if !self.keywords.words.is_empty() {
             let keep = |m: &Message| !self.keywords.matches(&m.text);
             self.chat.retain(keep);
             self.counts.blocked += self.pending.retain(keep);

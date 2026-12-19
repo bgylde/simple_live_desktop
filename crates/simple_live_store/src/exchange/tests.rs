@@ -395,12 +395,12 @@ fn keyword_overflow_replace_and_undo_log_roll_back_together() -> Result<()> {
         .map(|i| format!("T{i}"))
         .collect();
     let p = db.preview_list(&serde_json::to_vec(&full)?, List::Keywords)?;
-    assert_eq!(db.apply_exchange(p, false)?, 20);
+    assert_eq!(db.apply_exchange(p, false)?, full.len());
     let p = db.preview_list(br#"["new"]"#, List::Keywords)?;
     assert!(!p.can_merge());
     assert!(db.apply_exchange(p, false).is_err());
     assert_eq!(current_words(&db), full);
-    assert_eq!(db.undo_exchange()?, 20);
+    assert_eq!(db.undo_exchange()?, full.len());
     let p = db.preview_list(br#"["old"]"#, List::Keywords)?;
     db.apply_exchange(p, false)?;
     let p = db.preview_list(br#"["new"]"#, List::Keywords)?;

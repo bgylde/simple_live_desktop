@@ -662,7 +662,8 @@ fn keywords_trim_deduplicate_and_count_utf16_without_splitting_pairs() {
     ];
     words.extend((0..MAX_KEYWORDS).map(|id| format!("[{id}]")));
     e.block_many(&words);
-    assert_eq!(e.keywords.0.len(), MAX_KEYWORDS);
+    assert_eq!(e.keywords.words.len(), MAX_KEYWORDS);
+    assert!(e.keywords.matcher.is_some());
     let last = format!("[{}]", MAX_KEYWORDS - 3);
     let excess = format!("[{}]", MAX_KEYWORDS - 2);
     let batch = [
