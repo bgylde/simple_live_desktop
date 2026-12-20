@@ -82,7 +82,7 @@ internal abstract class TvPlaybackScenario {
             .putExtra("demo", "channels")) as MainActivity
         waitFor("窗口未就绪") { ui { host.hasWindowFocus() } }
         inst.prepareRemote(host)
-        host.deleteSharedPreferences(settings)
+        host.clearTestPreferences(settings)
         library = Library(":memory:") { storageFailure.set(true) }
         ui {
             val data = host.getSharedPreferences(settings, 0)
@@ -115,7 +115,7 @@ internal abstract class TvPlaybackScenario {
             if (::library.isInitialized) library.close()
             host.finish()
         }
-        host.deleteSharedPreferences(settings)
+        host.clearTestPreferences(settings)
         if (::control.isInitialized) control.awaitPlayerShutdown()
     }
 

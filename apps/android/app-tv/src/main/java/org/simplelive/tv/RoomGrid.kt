@@ -8,6 +8,7 @@ import android.graphics.Color
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
+import android.os.Build
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -87,8 +88,34 @@ internal class RoomCover(context: Context) : ImageView(context) {
         if (source != null) refresh()
     }
 
+    @android.annotation.TargetApi(24)
     override fun onVisibilityAggregated(isVisible: Boolean) {
         super.onVisibilityAggregated(isVisible)
+        updateVisibility(isVisible)
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        updateLegacyVisibility()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        updateLegacyVisibility()
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        updateLegacyVisibility()
+    }
+
+    private fun updateLegacyVisibility() {
+        if (Build.VERSION.SDK_INT < 24 && isAttachedToWindow) {
+            updateVisibility(isShown && windowVisibility == VISIBLE)
+        }
+    }
+
+    private fun updateVisibility(isVisible: Boolean) {
         if (visible == isVisible) return
         visible = isVisible
         if (source != null) refresh()

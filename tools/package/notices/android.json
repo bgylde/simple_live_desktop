@@ -374,6 +374,11 @@
     "license": "Apache-2.0",
     "artifact_sha256": "57e8d93260d18d5b9007c9eed3c64ad159de90c8609ebfc74a347cbd514535a4"
   },
+  "com.android.tools:desugar_jdk_libs:2.1.5": {
+    "pom_sha256": "2e195880f15d4545c8d60b2d2cac52201ccf98db7a29db2577ad5826a930fcca",
+    "license": "GPL-2.0-only WITH Classpath-exception-2.0",
+    "artifact_sha256": "d8044befae095781b9a80bf1faa92edc30382d75d437476784c1bf991598a976"
+  },
   "com.google.accompanist:accompanist-drawablepainter:0.32.0": {
     "pom_sha256": "0d4ccb8dc432d7faecc302e2fb2c0a37435fce932a13c19694825074a365c631",
     "license": "Apache-2.0",

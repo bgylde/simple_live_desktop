@@ -32,7 +32,7 @@ def compile_fixture(ndk, abi, generated):
     root = ROOT / "target" / triple / "release"
     host = {"Windows": "windows", "Linux": "linux", "Darwin": "darwin"}[platform.system()]
     linker = ndk / "toolchains/llvm/prebuilt" / (host + "-x86_64") / "bin" / (
-        clang + "24-clang" + (".cmd" if WIN else ""))
+        clang + f"{native.ANDROID_API}-clang" + (".cmd" if WIN else ""))
     out = OUT / "fixture" / abi / "jni" / abi
     out.mkdir(exist_ok=True, parents=True)
     # Read Cargo's exact dependency paths, including target-specific proc macros.

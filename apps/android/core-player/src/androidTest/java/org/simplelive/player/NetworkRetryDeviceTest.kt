@@ -111,6 +111,14 @@ class NetworkRetryDeviceTest {
         assertNotNull(network.listener.get())
     }
 
+    @Test fun systemConnectivityObserverRegistersAndReleasesWithoutChangingNetworks() {
+        val system = AndroidPlaybackNetwork(inst.targetContext)
+        repeat(2) {
+            val observer = checkNotNull(system.observe {}) { "系统网络监听未注册" }
+            observer.close()
+        }
+    }
+
     @Test fun offlinePauseBackgroundAndSurfaceKeepOnePendingRetry() {
         ui { player.play(ticket) }
         val first = waiting()

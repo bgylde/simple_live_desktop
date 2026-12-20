@@ -12,6 +12,7 @@ import org.simplelive.bridge.Library
 
 import android.app.AlertDialog
 import android.graphics.Color
+import android.os.Build
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.KeyEvent
@@ -209,9 +210,31 @@ internal class WatchScreen(
         )
     }
 
+    @android.annotation.TargetApi(24)
     override fun onVisibilityAggregated(isVisible: Boolean) {
         super.onVisibilityAggregated(isVisible)
         power.visibility(isVisible)
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        updateLegacyVisibility()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        updateLegacyVisibility()
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        updateLegacyVisibility()
+    }
+
+    private fun updateLegacyVisibility() {
+        if (Build.VERSION.SDK_INT < 24 && isAttachedToWindow) {
+            power.visibility(isShown && windowVisibility == VISIBLE)
+        }
     }
 
     override fun onDetachedFromWindow() {

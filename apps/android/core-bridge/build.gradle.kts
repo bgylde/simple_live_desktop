@@ -10,9 +10,10 @@ val generated = layout.buildDirectory.dir("generated/rust").get().asFile
 android {
     namespace = "org.simplelive.bridge"
     compileSdk = 36
+    compileOptions { isCoreLibraryDesugaringEnabled = true }
     ndkVersion = "28.2.13676358"
     defaultConfig {
-        minSdk = 24
+        minSdk = 23
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 }

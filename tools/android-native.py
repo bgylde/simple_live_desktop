@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TARGET = ROOT / "target"
 GIT_SHA = rb"[0-9a-f]{40}(?:[0-9a-f]{24})?"
 BUILD_INFO = "assets/simple-live-build.json"
+ANDROID_API = 23
 ABIS = {
     "x86": ("i686-linux-android", "i686-linux-android"),
     "x86_64": ("x86_64-linux-android", "x86_64-linux-android"),
@@ -65,7 +66,7 @@ def android(ndk, abi, profile, out, pack_relocations=False):
     triple, clang = ABIS[abi]
     host = {"Windows": "windows", "Linux": "linux", "Darwin": "darwin"}[platform.system()]
     tools = ndk / "toolchains" / "llvm" / "prebuilt" / (host + "-x86_64") / "bin"
-    cc = tools / (clang + "24-clang" + (".cmd" if host == "windows" else ""))
+    cc = tools / (clang + f"{ANDROID_API}-clang" + (".cmd" if host == "windows" else ""))
     if not cc.is_file():
         sys.exit(f"缺少 NDK 编译器 {cc}")
     key = triple.replace("-", "_")

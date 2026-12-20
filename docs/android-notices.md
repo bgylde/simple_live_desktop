@@ -2,6 +2,8 @@
 
 本地 APK 的 `assets/licenses/` 包含项目的 [GPL-3.0 许可](../LICENSE)、[第三方声明及 AllLive 原文](../THIRD_PARTY_NOTICES.md)、Rust 与 Gradle 的依赖索引及许可正文。先读 `review.json`，再从 `rust/index.json` 或 `gradle/index.json` 的 `files` 字段定位正文。文件路径相对于各自索引，`texts/` 下的文件名采用原文的 SHA-256，重复正文在同一索引内只存一份。
 
+Android 6 上，JNA 需要 `Map.computeIfAbsent` 等回移实现。应用和共享库的独立测试包都启用核心库脱糖。L8 单独处理 `desugar_jdk_libs`，因此构建时还将对应 JAR 加入两端的依赖索引，并核对 Google Maven 的 POM、JAR 和 [GPL-2.0 附 Classpath 例外的上游正文](../tools/package/notices/upstream/desugar_jdk_libs/LICENSE.txt)。
+
 ## 复现与核对
 
 在仓库根目录操作。使用项目锁定的 Rust 工具链、Python 3.11 以上和已缓存的 Gradle、Cargo 依赖。Rust 标准库的声明来自当前工具链的 `rust-docs` 组件。缺失时本地 Android 构建会列出待补项，执行 `rustup component add rust-docs` 后需重新生成。桌面打包仍要求该组件。
@@ -22,7 +24,7 @@ python -X utf8 tools/android-notices.py --artifacts target/android/build/app-tv/
 
 组装对应 APK 后，使用[本地校验工具](../tools/android-verify.py)检查桌面入口、签名、16 KiB 对齐、64 位 ELF 装载段、ABI、许可与演示资产。调试包必须签名。未签名 Release 只核对结构和内容。单架构包额外指定 `--abis`。
 
-工具使用 Build Tools 36.0.0 的 `aapt2 dump badging` 读取最终 APK，报告的 `manifest` 字段列出应用标识、版本、可调试标记、SDK 和启动 Activity。TV 的 `LAUNCHER` 和 `LEANBACK_LAUNCHER` 入口各一项，均指向同一主界面。TV 包须声明横幅，并将 Leanback 和触摸屏标记为可选。手机应只有普通启动入口，且不能强制要求 Leanback。两端同时核对图标、名称、ABI、最低 API 24 和目标 API 36。普通 Debug 使用 `.debug` 后缀，同包名覆盖安装另按[专用升级流程](android-tv-upgrade.md)核对。
+工具使用 Build Tools 36.0.0 的 `aapt2 dump badging` 读取最终 APK，报告的 `manifest` 字段列出应用标识、版本、可调试标记、SDK 和启动 Activity。TV 的 `LAUNCHER` 和 `LEANBACK_LAUNCHER` 入口各一项，均指向同一主界面。TV 包须声明横幅，并将 Leanback 和触摸屏标记为可选。手机应只有普通启动入口，且不能强制要求 Leanback。两端同时核对图标、名称、ABI 和目标 API 36。TV 最低 API 23，手机最低 API 24。普通 Debug 使用 `.debug` 后缀，同包名覆盖安装另按[专用升级流程](android-tv-upgrade.md)核对。
 
 原先七个 APK 的清单按当时的入口规则通过，版本名为 `0.1.0`、版本号为 1。该检查只能核对当前开发包的版本字段是否有效。正式发版还需确认版本递增、签名和真机桌面展示。
 

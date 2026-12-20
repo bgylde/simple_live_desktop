@@ -65,7 +65,7 @@ class TvChannelSnapshotTest {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
             .putExtra("demo", "channels")) as MainActivity
         library = Library(":memory:") {}
-        host.deleteSharedPreferences(storage)
+        host.clearTestPreferences(storage)
         ui {
             prefs = Preferences(host, library, host.getSharedPreferences(storage, 0))
             val directory = listOf(1, 7, 2, 3, 4).map { rows.getValue(it) }
@@ -82,7 +82,7 @@ class TvChannelSnapshotTest {
             if (::host.isInitialized) host.finish()
             Unit
         }
-        inst.targetContext.deleteSharedPreferences(storage)
+        inst.targetContext.clearTestPreferences(storage)
     }
 
     private fun await(reason: String, timeout: Long = 5000, ready: () -> Boolean) {

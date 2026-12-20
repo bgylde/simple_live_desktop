@@ -30,7 +30,7 @@ class PhoneConfigDeviceTest {
         "shield":{"example":"example"}}""".trimIndent()
 
     @After fun clear() {
-        inst.targetContext.deleteSharedPreferences(testName)
+        inst.targetContext.clearTestPreferences(testName)
     }
 
     private fun source(text: String = sample) = PhoneConfig.read(text.byteInputStream())

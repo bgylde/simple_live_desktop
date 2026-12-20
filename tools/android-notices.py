@@ -39,7 +39,7 @@ def artifacts(tsv):
 
 def pom_url(key):
     group, module, version = key.split(":")
-    base = ("https://dl.google.com/dl/android/maven2" if group.startswith("androidx.")
+    base = ("https://dl.google.com/dl/android/maven2" if group.startswith("androidx.") or group == "com.android.tools"
             else "https://repo.maven.apache.org/maven2")
     return f"{base}/{group.replace('.', '/')}/{module}/{version}/{module}-{version}.pom"
 
@@ -102,12 +102,19 @@ def gradle_notices(out, tsv):
             row.update(metadata, pom=pom_url(key))
             if "parent" in metadata:
                 row["parent_pom"] = pom_url(metadata["parent"])
-            if row["license"] not in ("Apache-2.0", "LGPL-2.1-or-later OR Apache-2.0"):
+            if key == "com.android.tools:desugar_jdk_libs:2.1.5":
+                row["selected"] = row["license"]
+                supplement(out, row, "upstream/desugar_jdk_libs/LICENSE.txt",
+                           "4b9abebc4338048a7c2dc184e9f800deb349366bdf28eb23c2677a77b4c87726",
+                           "https://github.com/google/desugar_jdk_libs/blob/"
+                           "c0b0a58312c63aff93e14073250919f48d34bff4/LICENSE")
+            elif row["license"] in ("Apache-2.0", "LGPL-2.1-or-later OR Apache-2.0"):
+                row["selected"] = "Apache-2.0"
+                supplement(out, row, "spdx/Apache-2.0.txt",
+                           "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff",
+                           f"https://github.com/spdx/license-list-data/blob/{revision}/text/Apache-2.0.txt")
+            else:
                 raise ValueError(f"需补充许可正文 {key}")
-            row["selected"] = "Apache-2.0"
-            supplement(out, row, "spdx/Apache-2.0.txt",
-                       "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff",
-                       f"https://github.com/spdx/license-list-data/blob/{revision}/text/Apache-2.0.txt")
             if key == "net.java.dev.jna:jna:5.17.0":
                 origin = "https://github.com/java-native-access/jna/blob/5.17.0/"
                 supplement(out, row, "upstream/jna/LICENSE.txt",

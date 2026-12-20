@@ -7,6 +7,8 @@ android {
     namespace = "org.simplelive.mobile"
     compileSdk = 36
 
+    compileOptions { isCoreLibraryDesugaringEnabled = true }
+
     defaultConfig {
         applicationId = "com.xycz.simple_live"
         minSdk = 24

@@ -7,7 +7,6 @@ import android.view.KeyEvent
 import android.view.ViewGroup
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.FutureTask
@@ -83,10 +82,7 @@ class TvFavoriteChannelsTest {
         val storage = "instrumentation-multi-page-channels"
         val library = Library(":memory:") { throw it }
         try {
-            val seed = CompletableFuture<Unit>()
-            library.run({ db -> rows.asReversed().forEach { db.follow(it, true) } },
-                failed = { seed.completeExceptionally(it) }) { seed.complete(Unit) }
-            seed.get(8, TimeUnit.SECONDS)
+            library.awaitStorage { db -> rows.asReversed().forEach { db.follow(it, true) } }
             ui {
                 val prefs = Preferences(host, library, host.getSharedPreferences(storage, 0))
                 screen = WatchScreen(host, library, prefs, directory.first(), null, directory,
@@ -101,7 +97,7 @@ class TvFavoriteChannelsTest {
                 library.close()
                 host.finish()
             }
-            inst.targetContext.deleteSharedPreferences(storage)
+            inst.targetContext.clearTestPreferences(storage)
         }
     }
 

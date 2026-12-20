@@ -112,7 +112,8 @@ def check_badging(text, app, debug, abis):
     require(("application-debuggable" in rows) == debug, "可调试标记与构建类型不符")
     code, version = identity.get("versionCode", ""), identity.get("versionName", "")
     require(re.fullmatch(r"[1-9][0-9]*", code) and version.strip(), "版本号或版本名无效")
-    require(one("minSdkVersion") == "'24'" and one("targetSdkVersion") == "'36'", "SDK 版本与工程不符")
+    min_sdk = 23 if tv else 24
+    require(one("minSdkVersion") == f"'{min_sdk}'" and one("targetSdkVersion") == "'36'", "SDK 版本与工程不符")
     application = fields("application")
     require(application.get("label") == "Simple Live" and application.get("icon"), "应用名称或图标异常")
     activity = "org.simplelive.tv.MainActivity" if tv else "org.simplelive.mobile.MainActivity"
@@ -132,7 +133,7 @@ def check_badging(text, app, debug, abis):
     architectures = re.findall(r"'([^']+)'", one("native-code"))
     require(sorted(architectures) == sorted(abis), "aapt2 识别到的 ABI 与目标不符")
     return dict(package=package, version_code=int(code), version_name=version, debuggable=debug,
-                min_sdk=24, target_sdk=36, activity=activity)
+                min_sdk=min_sdk, target_sdk=36, activity=activity)
 
 
 def run_build_tools(sdk, apk, debug):

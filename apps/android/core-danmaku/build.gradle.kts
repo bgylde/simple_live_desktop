@@ -3,8 +3,9 @@ plugins { id("com.android.library") }
 android {
     namespace = "org.simplelive.danmaku"
     compileSdk = 36
+    compileOptions { isCoreLibraryDesugaringEnabled = true }
     defaultConfig {
-        minSdk = 24
+        minSdk = 23
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 }

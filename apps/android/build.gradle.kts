@@ -32,8 +32,18 @@ val demoAssets = tasks.register<Exec>("demoAssets") {
     outputs.dir(rootProject.file("../../target/android/demo"))
 }
 
+// JNA 5.17 的 Structure 使用 Map.computeIfAbsent，API 23 上应用和独立测试 APK 都需要回移实现。
+val desugarJdk = "com.android.tools:desugar_jdk_libs:2.1.5"
 subprojects {
+    pluginManager.withPlugin("com.android.library") {
+        dependencies.add("coreLibraryDesugaring", desugarJdk)
+    }
     pluginManager.withPlugin("com.android.application") {
+        // 回移类由 L8 单独写入 DEX，不会出现在普通运行时依赖列表中。
+        dependencies.add("coreLibraryDesugaring", desugarJdk)
+        val desugar = configurations.detachedConfiguration(dependencies.create(desugarJdk)).apply {
+            isTransitive = false
+        }
         val androidComponents = extensions.getByType<ApplicationAndroidComponentsExtension>()
         val abis = providers.gradleProperty("abis").getOrElse("arm64-v8a,armeabi-v7a,x86,x86_64")
         // 许可收集使用 cargo metadata --offline，干净环境先获取锁定的目标依赖。
@@ -57,10 +67,12 @@ subprojects {
             }
             val collect = tasks.register("collect${suffix}Artifacts") {
                 inputs.files(runtime.files)
+                inputs.files(desugar)
                 outputs.file(report)
                 doLast {
                     report.parentFile.mkdirs()
-                    report.writeText(runtime.artifacts.artifacts.map { artifact ->
+                    val artifacts = runtime.artifacts.artifacts + desugar.incoming.artifacts.artifacts
+                    report.writeText(artifacts.map { artifact ->
                         val module = artifact.id.componentIdentifier as ModuleComponentIdentifier
                         listOf(module.group, module.module, module.version, artifact.file.absolutePath).joinToString("\t")
                     }.distinct().sorted().joinToString("\n", postfix = "\n"))

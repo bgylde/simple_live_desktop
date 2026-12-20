@@ -15,6 +15,8 @@ Simple Live 桌面版和 Android 版沿用 [dart_simple_live 的图标设计](ht
 
 ## Android TV 与手机本地构建
 
+- Android TV 通过 [desugar_jdk_libs 2.1.5](https://dl.google.com/dl/android/maven2/com/android/tools/desugar_jdk_libs/2.1.5/desugar_jdk_libs-2.1.5.pom) 提供 Android 6 缺少的 Java API。随包附带 GPL-2.0 与 Classpath 例外的[许可正文](tools/package/notices/upstream/desugar_jdk_libs/LICENSE.txt)，另见[上游源码](https://github.com/google/desugar_jdk_libs)。
+
 - 跨语言接口使用 [UniFFI 0.30.0](https://github.com/mozilla/uniffi-rs/tree/47cb43774d7d4dc2fb13225fb95fb1eb24efa893)（MPL-2.0）和 [JNA 5.17.0](https://github.com/java-native-access/jna/tree/5.17.0)（选用 Apache-2.0）。另附 JNA 所含 [libffi 的版权与许可](https://github.com/java-native-access/jna/blob/5.17.0/native/libffi/LICENSE)。
 - 界面、图像与播放使用 AndroidX Activity、RecyclerView、[Coil](https://github.com/coil-kt/coil/tree/2.7.0) 和 [AndroidX Media3](https://github.com/androidx/media/tree/1.6.1)。运行依赖还包括 Kotlin 标准库、协程、Guava、[OkHttp](https://github.com/square/okhttp/tree/parent-4.12.0) 和 Okio，以上组件均附 Apache-2.0 许可。OkHttp 内含的 [Public Suffix List](https://publicsuffix.org/list/) 另适用 MPL-2.0，保留其原始 NOTICE。
 - 手机界面使用 Jetpack Compose、Material 3、Material Icons Core 和 Coil Compose。界面运行依赖包括 AndroidX Graphics Path、Accompanist Drawable Painter 和 JSpecify，以上组件均附 Apache-2.0 许可。两个应用分别按各自的运行依赖生成清单。

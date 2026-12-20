@@ -15,9 +15,9 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.FutureTask
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -163,9 +163,9 @@ internal class TvContinuousSwitchTest : TvPlaybackScenario() {
 
     private fun marker(channel: Int): IntArray {
         val bitmap = Bitmap.createBitmap(64, 36, Bitmap.Config.ARGB_8888)
-        val copy = CompletableFuture<Int>()
-        ui { PixelCopy.request(screen.field("surface") as SurfaceView, bitmap, { copy.complete(it) }, main) }
-        check(copy.get(3, TimeUnit.SECONDS) == PixelCopy.SUCCESS) { "视频图层采样失败" }
+        val copy = LinkedBlockingQueue<Int>(1)
+        ui { PixelCopy.request(screen.field("surface") as SurfaceView, bitmap, { copy.offer(it) }, main) }
+        check(copy.poll(3, TimeUnit.SECONDS) == PixelCopy.SUCCESS) { "视频图层采样失败" }
         val pixels = IntArray(64 * 36)
         bitmap.getPixels(pixels, 0, 64, 0, 0, 64, 36)
         bitmap.recycle()
@@ -194,6 +194,7 @@ internal class TvContinuousSwitchTest : TvPlaybackScenario() {
         val args = InstrumentationRegistry.getArguments()
         val requested = args.getString("tvSwitches")
         assumeTrue("使用 tvSwitches=100 启用同一观看页连续切台", requested != null)
+        requirePixelCopy()
         val switches = checkNotNull(requested).toInt()
         require(switches in 1..100)
         val backend = when (args.getString("tvFlvBackend", "Media3")) {

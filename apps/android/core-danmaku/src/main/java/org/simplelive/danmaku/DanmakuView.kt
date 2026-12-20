@@ -5,6 +5,7 @@ import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.os.Build
 import android.os.Looper
 import android.os.SystemClock
 import android.util.AttributeSet
@@ -20,6 +21,7 @@ import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import kotlin.math.ceil
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 data class DanmakuStyle(
@@ -46,6 +48,22 @@ fun validPatterns(regex: List<String>): Boolean {
     return validOverlayPatterns(regex)
 }
 
+private fun relativeLuminance(color: Int): Float {
+    if (Build.VERSION.SDK_INT >= 24) return Color.luminance(color)
+    // Android 6 没有 Color.luminance，按 sRGB 反变换计算相对亮度。
+    fun linear(value: Int): Double {
+        val s = value / 255.0
+        return if (s <= 0.04045) s / 12.92 else ((s + 0.055) / 1.055).pow(2.4)
+    }
+    return (0.2126 * linear(Color.red(color)) + 0.7152 * linear(Color.green(color)) +
+        0.0722 * linear(Color.blue(color))).toFloat()
+}
+
+@Suppress("DEPRECATION")
+internal fun Paint.applyTextLocales(config: Configuration) {
+    if (Build.VERSION.SDK_INT >= 24) textLocales = config.locales else textLocale = config.locale
+}
+
 private class Sprite(
     val text: String,
     val argb: Int,
@@ -56,7 +74,7 @@ private class Sprite(
     val start: Long,
     val duration: Long,
 ) {
-    val darkInk = argb != Color.WHITE && Color.luminance(argb) < 0.25f
+    val darkInk = argb != Color.WHITE && relativeLuminance(argb) < 0.25f
 }
 
 // 仅主线程投递。手机旋转会替换 View，历史仍可能保留，列表键不能从 1 重新开始。
@@ -259,8 +277,29 @@ class DanmakuView @JvmOverloads constructor(
             "${load.label} $effectiveFps FPS 上限 $visibleLimit\n" +
             listOfNotNull(chatLabel, session?.stats()).joinToString("  ")
 
+    @android.annotation.TargetApi(24)
     override fun onVisibilityAggregated(isVisible: Boolean) {
         super.onVisibilityAggregated(isVisible)
+        updateVisibility(isVisible)
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        updateLegacyVisibility()
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        updateLegacyVisibility()
+    }
+
+    private fun updateLegacyVisibility() {
+        if (Build.VERSION.SDK_INT < 24 && isAttachedToWindow) {
+            updateVisibility(isShown && windowVisibility == VISIBLE)
+        }
+    }
+
+    private fun updateVisibility(isVisible: Boolean) {
         if (showing != isVisible) {
             showing = isVisible
             refresh()
@@ -270,6 +309,7 @@ class DanmakuView @JvmOverloads constructor(
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         refreshRate.attach()
+        updateLegacyVisibility()
     }
 
     override fun onDetachedFromWindow() {
@@ -357,8 +397,8 @@ class DanmakuView @JvmOverloads constructor(
     private fun layoutSpec(): LayoutSpec {
         val density = resources.displayMetrics.density
         paint.textSize = style.sizeDp * density
-        paint.textLocales = resources.configuration.locales
-        outline.textLocales = paint.textLocales
+        paint.applyTextLocales(resources.configuration)
+        outline.applyTextLocales(resources.configuration)
         outline.textSize = paint.textSize
         outline.strokeWidth = density * 2
         val metrics = paint.fontMetrics

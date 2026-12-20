@@ -9,9 +9,10 @@ val hevcDemo = providers.gradleProperty("tvHevcDemo").orNull == "true"
 android {
     namespace = "org.simplelive.tv"
     compileSdk = 36
+    compileOptions { isCoreLibraryDesugaringEnabled = true }
     defaultConfig {
         applicationId = "com.xycz.simple_live_tv"
-        minSdk = 24
+        minSdk = 23
         targetSdk = 36
         versionCode = if (upgradeCheck) 10606 else 1
         versionName = if (upgradeCheck) "1.6.6-migration-test" else "0.1.0"

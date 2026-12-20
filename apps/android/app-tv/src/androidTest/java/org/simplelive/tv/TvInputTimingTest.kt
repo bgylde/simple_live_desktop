@@ -95,6 +95,7 @@ class TvInputTimingTest {
     @Test fun sample() {
         val mode = InstrumentationRegistry.getArguments().getString("tvInputTiming")
         assumeTrue("请在独立模拟器进程显式指定 tvInputTiming", mode != null)
+        requirePixelCopy()
         check(mode == "home" || mode == "enter")
         check(BuildConfig.DEBUG && inst.targetContext.packageName == "com.xycz.simple_live_tv.debug")
         check(Build.HARDWARE == "ranchu" || Build.HARDWARE == "goldfish")

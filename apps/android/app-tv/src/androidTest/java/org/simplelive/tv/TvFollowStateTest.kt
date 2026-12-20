@@ -3,7 +3,6 @@ package org.simplelive.tv
 import android.view.KeyEvent
 import android.widget.TextView
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -49,11 +48,7 @@ internal class TvFollowStateTest : TvPlaybackScenario() {
         })
     }
 
-    private fun <T> storage(work: (LiveLibrary) -> T): T {
-        val result = CompletableFuture<T>()
-        db.run(work, failed = { result.completeExceptionally(it) }) { result.complete(it) }
-        return result.get(8, TimeUnit.SECONDS)
-    }
+    private fun <T> storage(work: (LiveLibrary) -> T): T = db.awaitStorage(work)
 
     private fun awaitFocus(label: String): TextView {
         waitFor("遥控器焦点未到达 $label") {

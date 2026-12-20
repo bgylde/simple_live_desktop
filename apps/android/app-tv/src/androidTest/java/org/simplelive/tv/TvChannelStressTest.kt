@@ -231,6 +231,7 @@ class TvChannelStressTest {
         val args = InstrumentationRegistry.getArguments()
         val requested = args.getString("tvCycles")
         assumeTrue("使用 tvCycles=2 启用遥控器压力测试", requested != null)
+        requirePixelCopy()
         val cycles = checkNotNull(requested).toInt()
         require(cycles in 1..100)
         val sleep = args.getString("tvStandby", "false").toBooleanStrict()

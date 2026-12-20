@@ -254,6 +254,32 @@ class OverlayDeviceTest {
         }
     }
 
+    @Test fun parentAndOverlayMustBothBeVisibleToSubscribe() {
+        val ticket = TestTicket()
+        try {
+            ui { showChat(ticket) }
+            val first = ticket.next()
+            ui { (parent as View).visibility = View.INVISIBLE }
+            await { first.closed && !frameScheduled }
+            ui {
+                visibility = View.INVISIBLE
+                (parent as View).visibility = View.VISIBLE
+            }
+            instrumentation.waitForIdleSync()
+            assertEquals(1, ticket.opened.get())
+            ui { visibility = View.VISIBLE }
+            val second = ticket.next()
+            second.emit(false, "恢复弹幕")
+            await { activeCount == 1 && frameScheduled }
+            assertEquals(2, ticket.opened.get())
+            ui { stop() }
+            await { second.closed }
+        } finally {
+            ui { stop() }
+            ticket.close()
+        }
+    }
+
     @Test fun fixedReplayDeliversItsFinalBatchThenStopsRefreshing() {
         var checks = 0
         val report = ReplayReport(true) { checks++ }
@@ -284,7 +310,7 @@ class OverlayDeviceTest {
         val ticket = TestTicket()
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
             textSize = 44f
-            textLocales = activity.resources.configuration.locales
+            applyTextLocales(activity.resources.configuration)
         }
         val original = "晚霞 🌅"
         val blocked = "屏蔽 🌅"

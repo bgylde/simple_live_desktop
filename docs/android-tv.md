@@ -1,6 +1,6 @@
 # Simple Live · Android TV 开发版
 
-Android TV 是当前优先验证的平台。原桌面客户端仍是根工作区默认目标。TV 入口位于 [MainActivity](../apps/android/app-tv/src/main/java/org/simplelive/tv/MainActivity.kt)，使用 Kotlin、系统 View、RecyclerView 和 DiffUtil。支持遥控器，最低 Android 7.0（API 24）。[应用清单](../apps/android/app-tv/src/main/AndroidManifest.xml)在同一个主界面注册了普通桌面和 Leanback 两种入口，兼容只显示普通桌面应用的电视盒子。
+Android TV 是当前优先验证的平台。原桌面客户端仍是根工作区默认目标。TV 入口位于 [MainActivity](../apps/android/app-tv/src/main/java/org/simplelive/tv/MainActivity.kt)，使用 Kotlin、系统 View、RecyclerView 和 DiffUtil。支持遥控器，最低 Android 6.0（API 23）。[应用清单](../apps/android/app-tv/src/main/AndroidManifest.xml)在同一个主界面注册了普通桌面和 Leanback 两种入口，兼容只显示普通桌面应用的电视盒子。
 
 ## 本地构建
 

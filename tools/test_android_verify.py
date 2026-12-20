@@ -31,7 +31,7 @@ class VerifyBadging(unittest.TestCase):
         package = ("com.xycz.simple_live_tv" if tv else "com.xycz.simple_live") + (".debug" if debug else "")
         lines = [
             f"package: name='{package}' versionCode='12' versionName='0.1.0' compileSdkVersion='36'",
-            "minSdkVersion:'24'", "targetSdkVersion:'36'", "application-label:'Simple Live'",
+            f"minSdkVersion:'{23 if tv else 24}'", "targetSdkVersion:'36'", "application-label:'Simple Live'",
             "application-icon-160:'res/No.png'",
             "application: label='Simple Live' icon='res/No.png'" + (" banner='res/7y.xml'" if tv else ""),
         ]
@@ -53,7 +53,7 @@ class VerifyBadging(unittest.TestCase):
                     self.assertEqual(info["package"], base + (".debug" if debug else ""))
                     self.assertIs(type(info["version_code"]), int)
                     self.assertEqual((info["version_code"], info["version_name"]), (12, "0.1.0"))
-                    self.assertEqual((info["min_sdk"], info["target_sdk"]), (24, 36))
+                    self.assertEqual((info["min_sdk"], info["target_sdk"]), (23 if app == "app-tv" else 24, 36))
                     self.assertIs(info["debuggable"], debug)
                     self.assertEqual(info["activity"], activity)
                     wrong = text.replace("application-debuggable", "") if debug else text + "application-debuggable\n"
@@ -65,7 +65,9 @@ class VerifyBadging(unittest.TestCase):
             text = self.fixture(app, True)
             for old, new in ((".debug'", "'"), ("com.xycz.", "invalid."), ("MainActivity", "OtherActivity"),
                              ("Code='12'", "Code='0'"), ("Code='12'", "Code='1.5'"), ("Name='0.1.0'", "Name=''"),
-                             ("minSdkVersion:'24'", "minSdkVersion:'25'"), ("targetSdkVersion:'36'", "targetSdkVersion:'35'"),
+                             (f"minSdkVersion:'{23 if app == 'app-tv' else 24}'",
+                              f"minSdkVersion:'{24 if app == 'app-tv' else 23}'"),
+                             ("targetSdkVersion:'36'", "targetSdkVersion:'35'"),
                              ("Simple Live", "Other"), ("icon='res/No.png'", "icon=''"),
                              (" 'x86_64'", ""), ("'x86_64'", "'x86'"), (" 'x86_64'", " 'x86_64' 'x86'")):
                 with self.subTest(app=app, old=old, new=new), self.assertRaises(ValueError):

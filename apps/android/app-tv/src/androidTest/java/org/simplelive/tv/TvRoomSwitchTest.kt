@@ -46,11 +46,18 @@ internal class TvRoomSwitchTest : TvPlaybackScenario() {
         val chatClosed = CountDownLatch(1)
         val closed = CountDownLatch(1)
 
+        private fun AtomicInteger.consumeFailure(): Int {
+            while (true) {
+                val remaining = get()
+                if (remaining == 0 || compareAndSet(remaining, remaining - 1)) return remaining
+            }
+        }
+
         override fun reader(index: Int): StreamReader {
             check(closed.count > 0)
             indices.add(index)
-            val failure = failures.getAndUpdate { (it - 1).coerceAtLeast(0) }
-            val unsupported = unrecognized.getAndUpdate { (it - 1).coerceAtLeast(0) } > 0
+            val failure = failures.consumeFailure()
+            val unsupported = unrecognized.consumeFailure() > 0
             val input = (if (unsupported) ByteArray(128 * 1024) { 0x55 } else video).inputStream()
             return object : StreamReader(NoHandle) {
                 override fun open() = when (failure) {

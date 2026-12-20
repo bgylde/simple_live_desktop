@@ -14,8 +14,6 @@ import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import java.util.concurrent.CompletableFuture
-import java.util.concurrent.TimeUnit
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -364,7 +362,7 @@ class TvFlowTest {
             assertEquals(20, prefs.style(emptyList()).fps)
         } finally {
             library.close()
-            context.deleteSharedPreferences(name)
+            context.clearTestPreferences(name)
         }
     }
 
@@ -396,7 +394,7 @@ class TvFlowTest {
             }
         } finally {
             library.close()
-            context.deleteSharedPreferences(name)
+            context.clearTestPreferences(name)
         }
     }
 
@@ -430,7 +428,7 @@ class TvFlowTest {
             await { activity.hasWindowFocus() }
         } finally {
             library.close()
-            context.deleteSharedPreferences(name)
+            context.clearTestPreferences(name)
         }
     }
 
@@ -442,13 +440,9 @@ class TvFlowTest {
         val original = listOf("离线样例")
         val patterns = setOf("^规则$")
         var changes = 0
-        fun stored(undo: Boolean = false): List<String> {
-            val result = CompletableFuture<List<String>>()
-            library.run({
-                if (undo) check(it.undo() == 1)
-                it.keywords()
-            }, failed = { result.completeExceptionally(it) }) { result.complete(it) }
-            return result.get(8, TimeUnit.SECONDS)
+        fun stored(undo: Boolean = false): List<String> = library.awaitStorage {
+            if (undo) check(it.undo() == 1)
+            it.keywords()
         }
         fun clear(button: Int) {
             dialogs.moveTo("编辑屏蔽词")
@@ -481,7 +475,7 @@ class TvFlowTest {
             assertEquals(patterns, data.getStringSet("patterns", emptySet()))
         } finally {
             library.close()
-            context.deleteSharedPreferences(name)
+            context.clearTestPreferences(name)
         }
     }
 
@@ -600,7 +594,7 @@ class TvFlowTest {
 
     @Test fun qualityMemoryIsOptInAndIsolatedBySite() {
         val file = "instrumentation-quality-test"
-        context.deleteSharedPreferences(file)
+        context.clearTestPreferences(file)
         val data = context.getSharedPreferences(file, 0)
         val quality = QualityMemory(data)
         try {
@@ -617,7 +611,7 @@ class TvFlowTest {
             quality.enabled = true
             assertNull(quality.read("huya"))
         } finally {
-            context.deleteSharedPreferences(file)
+            context.clearTestPreferences(file)
         }
     }
 

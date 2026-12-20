@@ -1,8 +1,12 @@
 package org.simplelive.player
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.net.Network
+import android.os.Build
 
 /** 只在一次网络故障的退避或无网等待期间订阅。事件只是提示，实际重试前重新查询默认网络。 */
 internal interface PlaybackNetwork {
@@ -10,7 +14,7 @@ internal interface PlaybackNetwork {
     fun observe(changed: () -> Unit): AutoCloseable?
 }
 
-internal class AndroidPlaybackNetwork(context: Context) : PlaybackNetwork {
+internal class AndroidPlaybackNetwork(private val context: Context) : PlaybackNetwork {
     private val manager by lazy { context.getSystemService(ConnectivityManager::class.java) }
 
     override fun available(): Boolean = try {
@@ -20,17 +24,30 @@ internal class AndroidPlaybackNetwork(context: Context) : PlaybackNetwork {
         true
     }
 
+    @Suppress("DEPRECATION")
     override fun observe(changed: () -> Unit): AutoCloseable? {
-        val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) = changed()
-            override fun onLost(network: Network) = changed()
-        }
         return try {
             val service = manager ?: return null
-            service.registerDefaultNetworkCallback(callback)
+            val unregister: () -> Unit
+            if (Build.VERSION.SDK_INT >= 24) {
+                val callback = object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) = changed()
+                    override fun onLost(network: Network) = changed()
+                }
+                service.registerDefaultNetworkCallback(callback)
+                unregister = { service.unregisterNetworkCallback(callback) }
+            } else {
+                // 按能力监听可能在默认路由切换前就收到 onAvailable，且之后不再通知。
+                // Android 6 仅在退避期间动态监听默认连接变化，状态仍由 available() 复查。
+                val receiver = object : BroadcastReceiver() {
+                    override fun onReceive(context: Context, intent: Intent) = changed()
+                }
+                context.registerReceiver(receiver, IntentFilter(ConnectivityManager.CONNECTIVITY_ACTION))
+                unregister = { context.unregisterReceiver(receiver) }
+            }
             AutoCloseable {
                 try {
-                    service.unregisterNetworkCallback(callback)
+                    unregister()
                 } catch (_: RuntimeException) {
                     // 控制器在解除注册前已经撤销了监听身份。
                 }

@@ -3,6 +3,8 @@ package org.simplelive.player
 import android.app.Activity
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -53,17 +55,42 @@ class PlayerTestActivity : Activity() {
     /** 从仪器测试线程调用，只检查缩小后的颜色分布，不保存画面。 */
     fun confirmSurfaceFrame() {
         val copy = Bitmap.createBitmap(32, 18, Bitmap.Config.ARGB_8888)
-        val result = LinkedBlockingQueue<Int>()
-        InstrumentationRegistry.getInstrumentation().runOnMainSync {
-            PixelCopy.request(video, copy, { result.add(it) }, Handler(Looper.getMainLooper()))
-        }
         try {
-            assertEquals(PixelCopy.SUCCESS, result.poll(2, TimeUnit.SECONDS))
+            if (Build.VERSION.SDK_INT >= 24) {
+                val result = LinkedBlockingQueue<Int>()
+                InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                    PixelCopy.request(video, copy, { result.add(it) }, Handler(Looper.getMainLooper()))
+                }
+                assertEquals(PixelCopy.SUCCESS, result.poll(2, TimeUnit.SECONDS))
+            } else {
+                copyTestVideo(copy)
+            }
             val pixels = IntArray(copy.width * copy.height)
             copy.getPixels(pixels, 0, copy.width, 0, 0, copy.width, copy.height)
             assertTrue("Surface 未显示测试图", pixels.distinct().size > 12)
         } finally {
             copy.recycle()
+        }
+    }
+
+    // Android 6 没有 PixelCopy。本测试窗口只有全屏合成样本，按视频区域取样并立即回收。
+    private fun copyTestVideo(copy: Bitmap) {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val bounds = Rect()
+        inst.runOnMainSync {
+            if (hasWindowFocus() && video.isShown && video.holder.surface.isValid) {
+                val origin = IntArray(2)
+                video.getLocationOnScreen(origin)
+                bounds.set(origin[0], origin[1], origin[0] + video.width, origin[1] + video.height)
+            }
+        }
+        check(!bounds.isEmpty) { "测试视频窗口未在前台" }
+        val frame = checkNotNull(inst.uiAutomation.takeScreenshot()) { "系统未提供合成画面" }
+        try {
+            check(Rect(0, 0, frame.width, frame.height).contains(bounds))
+            Canvas(copy).drawBitmap(frame, bounds, Rect(0, 0, copy.width, copy.height), null)
+        } finally {
+            frame.recycle()
         }
     }
 }
