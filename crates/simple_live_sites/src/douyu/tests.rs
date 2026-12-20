@@ -507,6 +507,9 @@ fn explicit_hls_is_same_origin_deduplicated_and_behind_flv() {
     assert_eq!(tracks[0].1[1].stream.line_id(), "2");
     assert!(tracks[1].1[0].stream.is_hls());
     assert_eq!(tracks[1].1[0].stream.quality_id(), "0");
+    assert_eq!(tracks[0].1[0].video_codec, crate::VideoCodec::Unknown);
+    assert_eq!(tracks[0].1[1].video_codec, crate::VideoCodec::Avc);
+    assert_eq!(tracks[1].1[0].video_codec, crate::VideoCodec::Hevc);
     let ids: Vec<_> = tracks.iter().map(|(q, _)| q.id.clone()).collect();
     assert_eq!(crate::lower_playback_quality(SITE, "1", &ids), None);
     assert!(!format!("{tracks:?}").contains("private_fixture"));

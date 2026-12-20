@@ -716,7 +716,13 @@ fn h264_ordering_expiry_and_redaction() {
     assert_eq!(result[0].1[1].stream.quality_id(), "hd");
     assert!(!format!("{result:?}").contains("sign="));
     assert_eq!(
-        source("https://pull.douyincdn.com/live/x.flv?expire=1", "hd", 1).unwrap_err(),
+        source(
+            "https://pull.douyincdn.com/live/x.flv?expire=1",
+            "hd",
+            1,
+            VideoCodec::Unknown
+        )
+        .unwrap_err(),
         SiteError::Expired
     );
     for url in [
@@ -725,7 +731,7 @@ fn h264_ordering_expiry_and_redaction() {
         "https://name@pull.douyincdn.com/live/a.flv",
         "https://pull.douyincdn.com/live/a.mpd",
     ] {
-        assert!(source(url, "hd", 1).is_err());
+        assert!(source(url, "hd", 1, VideoCodec::Unknown).is_err());
     }
 }
 
@@ -807,13 +813,15 @@ fn mixed_codec_prefers_usable_avc_and_never_invents_a_fallback() {
     let result = initial(&info).unwrap();
     assert_eq!(result.qualities.len(), 1);
     assert_eq!(result.sources.len(), 2);
+    assert_eq!(result.sources[0].video_codec, VideoCodec::Avc);
+    assert_eq!(result.sources[1].video_codec, VideoCodec::Hevc);
     assert_eq!(
         result.sources[0].stream,
-        source(backup, "hd", 1).unwrap().stream
+        source(backup, "hd", 1, VideoCodec::Avc).unwrap().stream
     );
     assert_eq!(
         result.sources[1].stream,
-        source(main, "hd", 2).unwrap().stream
+        source(main, "hd", 2, VideoCodec::Hevc).unwrap().stream
     );
     info.pointer_mut(path).unwrap()["stream_data"]["data"]["hd"]["backup"]["login_required"] =
         true.into();
@@ -824,7 +832,7 @@ fn mixed_codec_prefers_usable_avc_and_never_invents_a_fallback() {
         assert_eq!(result.sources.len(), 1);
         assert_eq!(
             result.sources[0].stream,
-            source(main, "hd", 1).unwrap().stream
+            source(main, "hd", 1, VideoCodec::Hevc).unwrap().stream
         );
     }
     info.pointer_mut(path).unwrap()["stream_data"]["data"]["hd"]["main"]["is_paid"] = true.into();
@@ -865,7 +873,7 @@ fn expired_avc_does_not_preempt_live_hevc_and_restrictions_take_priority() {
         assert_eq!(session.sources.len(), 1);
         assert_eq!(
             session.sources[0].stream,
-            source(fresh, "hd", 1).unwrap().stream
+            source(fresh, "hd", 1, VideoCodec::Unknown).unwrap().stream
         );
 
         info.pointer_mut(path).unwrap()["stream_data"]["data"]["hd"][hevc]["flv"] =
@@ -919,7 +927,13 @@ fn public_flv_sources_pin_initial_and_redirect_domains() {
             .with_public_cdn(&["douyinliving.com", "douyincdn.com"])
             .unwrap();
         for scheme in ["http", "https"] {
-            let candidate = source(&format!("{scheme}://{path}"), "hd", index).unwrap();
+            let candidate = source(
+                &format!("{scheme}://{path}"),
+                "hd",
+                index,
+                VideoCodec::Unknown,
+            )
+            .unwrap();
             assert_eq!(candidate.stream, allowed);
             assert_ne!(candidate.stream, initial);
         }
@@ -934,7 +948,7 @@ fn public_flv_sources_pin_initial_and_redirect_domains() {
         "https://node.douyincdn.com/live/f.flv#fragment",
         "//node.douyincdn.com/live/f.flv",
     ] {
-        assert!(source(bad, "hd", 1).is_err());
+        assert!(source(bad, "hd", 1, VideoCodec::Unknown).is_err());
     }
 }
 
@@ -1027,7 +1041,8 @@ fn public_room_stream_data_is_a_reference_not_a_signed_payload() {
         source(
             "http://fixture.douyinliving.com.invalid/live/f.flv",
             "hd",
-            1
+            1,
+            VideoCodec::Unknown
         )
         .is_err()
     );
@@ -1035,7 +1050,8 @@ fn public_room_stream_data_is_a_reference_not_a_signed_payload() {
         source(
             "https://fixture.douyinliving.com/x.flv?wsTime=1&expire=4102444800",
             "hd",
-            1
+            1,
+            VideoCodec::Unknown
         )
         .unwrap_err(),
         SiteError::Expired

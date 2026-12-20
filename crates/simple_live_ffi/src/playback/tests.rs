@@ -11,6 +11,7 @@ fn line(quality: &str, id: &str, ext: &str, expired: bool) -> Source {
     Source {
         label: format!("线路 {id}"),
         stream: LiveStream::from_json(json.as_bytes()).unwrap(),
+        video_codec: sites::VideoCodec::Unknown,
     }
 }
 
@@ -43,6 +44,33 @@ fn ticket() -> Arc<PlaybackTicket> {
     .unwrap()
     .ticket
     .unwrap()
+}
+
+#[test]
+fn codec_hints_are_per_ticket_and_preserve_reader_indices() {
+    let mut backup = line("sd", "2", "m3u8", false);
+    backup.video_codec = sites::VideoCodec::Avc;
+    let mut primary = line("sd", "1", "flv", false);
+    primary.video_codec = sites::VideoCodec::Hevc;
+    let first = RoomEntry::opened(
+        sites::RoomEntry::Playable(playable(), None),
+        vec![primary, backup],
+    )
+    .unwrap()
+    .ticket
+    .unwrap();
+    assert_eq!(first.video_codecs(), [SourceVideoCodec::Unknown]);
+    let second = first
+        .select("sd", |_, _| panic!("不重新请求"))
+        .unwrap()
+        .ticket
+        .unwrap();
+    assert_eq!(
+        second.video_codecs(),
+        [SourceVideoCodec::Hevc, SourceVideoCodec::Avc]
+    );
+    assert_eq!(second.reader(1).unwrap().source.line_id(), "2");
+    assert_eq!(first.video_codecs(), [SourceVideoCodec::Unknown]);
 }
 
 #[test]

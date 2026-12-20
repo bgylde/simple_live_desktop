@@ -18,11 +18,31 @@ pub use quality::lower_playback_quality;
 
 use std::{fmt, sync::atomic::AtomicBool};
 
-/// 这里只筛选站点声明的编码。实际格式、位深和硬件支持由视频解码器核验。
-pub(crate) fn supported_video_codec(codec: &str) -> bool {
-    ["h264", "avc", "avc1", "hevc", "h265", "hvc1", "hev1"]
-        .iter()
-        .any(|name| name.eq_ignore_ascii_case(codec))
+/// 只用于线路排序。实际格式、位深和硬件支持由解封装器与解码器核验。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum VideoCodec {
+    Avc,
+    Hevc,
+    Unknown,
+}
+
+impl VideoCodec {
+    /// 明确声明了不支持的编码时拒绝该线路，缺少声明能否播放由各站点决定。
+    fn declared(name: &str) -> Option<Self> {
+        if ["h264", "avc", "avc1"]
+            .iter()
+            .any(|s| name.eq_ignore_ascii_case(s))
+        {
+            Some(Self::Avc)
+        } else if ["hevc", "h265", "hvc1", "hev1"]
+            .iter()
+            .any(|s| name.eq_ignore_ascii_case(s))
+        {
+            Some(Self::Hevc)
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -66,6 +86,7 @@ pub struct Quality {
 pub struct Source {
     pub label: String,
     pub stream: player_net::LiveStream,
+    pub video_codec: VideoCodec,
 }
 
 /// 同一轮查询获得的开播数据。第一档为站点实际下发的档位。

@@ -1,7 +1,7 @@
 //! 旧版公开房间只有按清晰度分组的直链。只在没有 SDK 流配置时使用。
 use super::{
-    Quality, SiteError, SiteResult, Source, array, check_access, declared_codec, number,
-    record_failure, source, text,
+    Quality, SiteError, SiteResult, Source, VideoCodec, array, check_access, declared_codec,
+    number, record_failure, source, text,
 };
 use serde_json::Value;
 
@@ -29,6 +29,7 @@ pub(super) fn tracks(info: &Value) -> SiteResult<Vec<(Quality, Vec<Source>)>> {
     let mut found = Vec::new();
     for (id, key, name) in LEVELS {
         let mut label = name.to_string();
+        let mut video_codec = codec.unwrap_or(VideoCodec::Unknown);
         if let Some(definitions) = definitions {
             let Some(entry) = definitions.iter().take(32).find(|q| q["sdk_key"] == id) else {
                 continue;
@@ -42,6 +43,7 @@ pub(super) fn tracks(info: &Value) -> SiteResult<Vec<(Quality, Vec<Source>)>> {
                     continue;
                 }
                 Ok(Some(c)) if codec.is_some_and(|v| c != v) => continue,
+                Ok(Some(c)) => video_codec = c,
                 _ => (),
             }
             let title = text(&entry["name"], 32);
@@ -52,7 +54,7 @@ pub(super) fn tracks(info: &Value) -> SiteResult<Vec<(Quality, Vec<Source>)>> {
         let mut lines = Vec::new();
         for (map, is_hls) in [(flv, false), (hls, true)] {
             if let Some(url) = map[key].as_str().filter(|s| !s.is_empty()) {
-                match source(url, id, lines.len() + 1) {
+                match source(url, id, lines.len() + 1, video_codec) {
                     Ok(s) if s.stream.is_hls() == is_hls => lines.push(s),
                     Ok(_) => (),
                     Err(err) => record_failure(&mut reason, err),
@@ -101,6 +103,34 @@ mod tests {
         assert!(!tracks[0].1[0].stream.is_hls());
         assert!(tracks[0].1[1].stream.is_hls());
         assert_eq!(tracks[1].0.id, "origin");
+        assert!(
+            tracks
+                .iter()
+                .flat_map(|(_, lines)| lines)
+                .all(|s| s.video_codec == crate::VideoCodec::Unknown)
+        );
+    }
+
+    #[test]
+    fn direct_codec_is_declared_per_level_without_leaking_to_other_levels() {
+        let mut info = room();
+        let root = &mut info["room"]["stream_url"];
+        root["live_core_sdk_data"] = json!({"pull_data":{"options":{"qualities":[
+            {"sdk_key":"hd","VCodec":"H265"},{"sdk_key":"origin"}
+        ]}}});
+        let result = tracks(&info).unwrap();
+        assert!(
+            result[0]
+                .1
+                .iter()
+                .all(|s| s.video_codec == crate::VideoCodec::Hevc)
+        );
+        assert_eq!(result[1].1[0].video_codec, crate::VideoCodec::Unknown);
+        info["room"]["stream_url"]["VCodec"] = json!("AVC1");
+        let result = tracks(&info).unwrap();
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].0.id, "origin");
+        assert_eq!(result[0].1[0].video_codec, crate::VideoCodec::Avc);
     }
 
     #[test]

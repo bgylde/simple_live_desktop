@@ -29,6 +29,7 @@ fn fixture(stream: LiveStream) -> RoomEntry {
             sources: vec![sites::Source {
                 label: "线路 1".into(),
                 stream,
+                video_codec: sites::VideoCodec::Unknown,
             }],
         },
         None,

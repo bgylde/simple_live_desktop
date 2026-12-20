@@ -15,7 +15,9 @@ mod tests;
 mod webdav;
 
 pub use chat::{ChatBatch, ChatItem, ChatReader};
-pub use playback::{PlaybackTicket, QualityInfo, RoomEntry, SourceInfo, StreamReader};
+pub use playback::{
+    PlaybackTicket, QualityInfo, RoomEntry, SourceInfo, SourceVideoCodec, StreamReader,
+};
 use simple_live_sites::{self as sites, LiveSite, SiteError};
 use std::sync::{
     Arc,

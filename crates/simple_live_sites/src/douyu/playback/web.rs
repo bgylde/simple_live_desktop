@@ -2,7 +2,7 @@
 //! https://github.com/streamlink/streamlink/blob/master/src/streamlink/plugins/douyu.py
 //! 只接收平台返回的 JSON 参数，不加载脚本、第三方服务或账号凭据。
 use super::{
-    Selection, WEB, codec_allowed, endpoint, hls, locked, number, source, split_flv, text,
+    Selection, WEB, declared_codec, endpoint, hls, locked, number, source, split_flv, text,
 };
 use crate::{Quality, Room, SiteError, SiteResult, douyu::data, http};
 use reqwest::{Client, Url, header};
@@ -223,7 +223,7 @@ fn address(body: &Value, selected: &str) -> SiteResult<Url> {
     }
     let raw = split_flv(body).ok_or(SiteError::Malformed)?;
     let url = endpoint(&raw)?;
-    if hls(&url) || !codec_allowed(body, false) {
+    if hls(&url) {
         return Err(SiteError::Unsupported);
     }
     Ok(url)
@@ -236,7 +236,13 @@ fn line(
     index: usize,
     started: u64,
 ) -> SiteResult<crate::Source> {
-    let mut line = source(url, selected, index, Some(started))?;
+    let mut line = source(
+        url,
+        selected,
+        index,
+        Some(started),
+        declared_codec(body, false)?,
+    )?;
     // 斗鱼 hs-h5 通过 302 分配 HTTPS FLV 边缘节点。与虎牙 TX 一样，
     // 只授权给本次返回的特定线路，跨域跳转由 player-net 移除原站请求头。
     if body["rtmp_cdn"].as_str() == Some("hs-h5") {
@@ -379,7 +385,21 @@ mod tests {
         assert_eq!(address(&body, "0").err(), Some(SiteError::Unsupported));
         let url = address(&body, "4").unwrap();
         assert_eq!(url.query(), Some("x=a+b==&tag=1"));
-        assert!(!source(&url, "4", 1, None).unwrap().stream.is_hls());
+        let primary = line(&body, "4", &url, 1, 4_102_444_800).unwrap();
+        assert!(!primary.stream.is_hls());
+        assert_eq!(primary.video_codec, crate::VideoCodec::Unknown);
+        body["video_codec"] = json!("AVC");
+        assert_eq!(
+            line(&body, "4", &url, 1, 4_102_444_800)
+                .unwrap()
+                .video_codec,
+            crate::VideoCodec::Avc
+        );
+        body["codec"] = json!("hevc");
+        assert_eq!(
+            line(&body, "4", &url, 1, 4_102_444_800).err(),
+            Some(SiteError::Unsupported)
+        );
         body["rtmp_url"] = json!("https://fixture.douyucdn2.cn.invalid");
         assert_eq!(address(&body, "4").err(), Some(SiteError::Unsupported));
         body["multirates"][3]["diamondFan"] = json!(1);

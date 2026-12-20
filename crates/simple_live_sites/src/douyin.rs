@@ -13,7 +13,7 @@ pub use interaction::DouyinChat;
 
 use crate::{
     Category, Interaction, LiveSite, Page, Playback, Quality, Room, RoomEntry, SiteError,
-    SiteResult, Source,
+    SiteResult, Source, VideoCodec,
     fields::{array, image, number, page_id, positive, required, text},
     http,
 };
@@ -615,7 +615,7 @@ fn protected(room: &Value) -> bool {
         || number(&room["paid_live_data"]["paid_type"]).is_some_and(|n| n != 0)
 }
 
-fn source(raw: &str, id: &str, index: usize) -> SiteResult<Source> {
+fn source(raw: &str, id: &str, index: usize, video_codec: VideoCodec) -> SiteResult<Source> {
     // 只升级到原主机 HTTPS，不改路径、查询串或签名。
     if raw.len() > 8192
         || raw.contains('\\')
@@ -689,13 +689,8 @@ fn source(raw: &str, id: &str, index: usize) -> SiteResult<Source> {
             format!("线路 {index}")
         },
         stream,
+        video_codec,
     })
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum VideoCodec {
-    Avc,
-    Hevc,
 }
 
 /// 编码声明只用于筛选和排序，仍由解封装器验证载荷。不同键声明冲突时不猜测。
@@ -720,18 +715,10 @@ fn declared_codec(line: &Value) -> SiteResult<Option<VideoCodec>> {
             .into_iter()
             .filter_map(move |key| scope.get(key))
     }) {
-        let name = name
+        let codec = name
             .as_str()
-            .filter(|name| crate::supported_video_codec(name))
+            .and_then(VideoCodec::declared)
             .ok_or(SiteError::Unsupported)?;
-        let codec = if ["h264", "avc", "avc1"]
-            .iter()
-            .any(|v| name.eq_ignore_ascii_case(v))
-        {
-            VideoCodec::Avc
-        } else {
-            VideoCodec::Hevc
-        };
         if declared
             .replace(codec)
             .is_some_and(|previous| previous != codec)
@@ -842,7 +829,7 @@ fn tracks(info: &Value) -> SiteResult<Vec<(Quality, Vec<Source>)>> {
         let mut urls = HashSet::new();
         let mut priority = None;
         for (hls, codec, address) in candidates {
-            match source(address, id, lines.len() + 1) {
+            match source(address, id, lines.len() + 1, codec) {
                 Ok(s) if s.stream.is_hls() == hls => {
                     let key = address
                         .strip_prefix("https://")

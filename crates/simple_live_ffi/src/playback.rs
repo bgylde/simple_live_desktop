@@ -22,6 +22,13 @@ pub struct SourceInfo {
     pub hls: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum SourceVideoCodec {
+    Unknown,
+    Avc,
+    Hevc,
+}
+
 /// 仅当站点允许预览且播放需进一步验证时，ticket 为空。
 #[derive(uniffi::Record)]
 pub struct RoomEntry {
@@ -203,6 +210,20 @@ impl PlaybackTicket {
 
 #[uniffi::export]
 impl PlaybackTicket {
+    /// 站点声明的编码提示，顺序与本票据的 sources 和 reader(index) 一致。
+    /// 不打开媒体，不返回地址、头部或原始字段。实际编码须由播放器核验。
+    pub fn video_codecs(&self) -> Vec<SourceVideoCodec> {
+        self.playback
+            .sources
+            .iter()
+            .map(|source| match source.video_codec {
+                sites::VideoCodec::Unknown => SourceVideoCodec::Unknown,
+                sites::VideoCodec::Avc => SourceVideoCodec::Avc,
+                sites::VideoCodec::Hevc => SourceVideoCodec::Hevc,
+            })
+            .collect()
+    }
+
     /// 无 I/O。每条线路、每次重试必须创建新 reader，取消令牌相互独立。
     pub fn reader(&self, index: i32) -> Result<Arc<StreamReader>, LiveError> {
         let source = self

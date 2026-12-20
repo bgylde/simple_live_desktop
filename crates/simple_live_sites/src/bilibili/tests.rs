@@ -432,6 +432,11 @@ fn same_tier_routes_keep_both_codecs_and_hls_formats_and_deduplicate() {
         ["250", "150", "80"]
     );
     assert_eq!(routes.len(), 8);
+    use crate::VideoCodec::{Avc, Hevc};
+    assert_eq!(
+        routes.iter().map(|s| s.video_codec).collect::<Vec<_>>(),
+        [Avc, Hevc, Avc, Avc, Avc, Hevc, Avc, Avc]
+    );
     assert_eq!(routes[0].stream.line_id(), "2");
     assert_eq!(routes.iter().filter(|r| r.stream.is_hls()).count(), 4);
     let ids: std::collections::HashSet<_> = routes.iter().map(|r| r.stream.line_id()).collect();
