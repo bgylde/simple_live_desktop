@@ -21,7 +21,7 @@ import java.io.IOException
 import java.util.concurrent.atomic.AtomicLong
 
 internal sealed interface Input {
-    class Room(val ticket: PlaybackTicket, val formats: SourceFormats) : Input
+    class Room(val ticket: PlaybackTicket, val formats: SourceFormats, val selection: SourceSelection? = null) : Input
     class Demo(val asset: String) : Input {
         // 仅播放器控制线程读写，切台时随输入对象一起丢弃。
         var held = false

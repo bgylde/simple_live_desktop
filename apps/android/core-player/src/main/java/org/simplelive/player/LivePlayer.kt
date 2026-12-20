@@ -186,15 +186,16 @@ class LivePlayer internal constructor(
         val flags = sourceHls.toList()
         // 迟到的降档响应不能提高 revision，避免吞掉用户刚切换线路或房间的回调。
         command(replace = lowerAfter == null) {
-            val order = priority.order(selection?.takeIf { lowerAfter == null && flags.size == sourceCount },
-                flags, backend, sourceIndex)
-            val start = if (lowerAfter != null) 0 else order.firstOrNull() ?: sourceIndex
+            val options = selection?.takeIf { lowerAfter == null && flags.size == sourceCount }
             if (lowerAfter == null) {
-                plan.open(start, sourceCount, sameRoom, qualityChange, order)
+                val order = priority.order(options, flags, backend, sourceIndex)
+                plan.open(order.firstOrNull() ?: sourceIndex, sourceCount, sameRoom, qualityChange, order)
             } else if (terminal == null || input !is Input.Room || !plan.lowerQuality(lowerAfter, sourceCount)) {
                 return@command
+            } else {
+                priority.clearActive()
             }
-            input = Input.Room(ticket, SourceFormats(start, hls, flags))
+            input = Input.Room(ticket, SourceFormats(plan.index, hls, flags), options)
             networkRetry = null
             // 选线后若仍暂停或等待 Surface，不可将旧尝试的帧和后端报告到新线路。
             metrics = null
@@ -253,6 +254,16 @@ class LivePlayer internal constructor(
         profile = buffering
         hevcSoftware = newSoftware
         if (restartPlayback || backend != value || reconfigure) {
+            val current = input as? Input.Room
+            if (backend != value && current?.selection != null) {
+                val flags = current.formats.flags
+                val order = priority.order(current.selection, flags, value, plan.index)
+                if (order.isNotEmpty()) {
+                    val start = order.first()
+                    plan.open(start, flags.size, sameRoom = true, sourceOrder = order)
+                    input = Input.Room(current.ticket, SourceFormats(start, flags[start], flags), current.selection)
+                }
+            }
             backend = value
             restart()
         }
@@ -322,6 +333,7 @@ class LivePlayer internal constructor(
     fun stop() = command(replace = true) { stopPlayback() }
 
     private fun stopPlayback() {
+        priority.clearActive()
         networkRetry = null
         plan.stop()
         route.stop()

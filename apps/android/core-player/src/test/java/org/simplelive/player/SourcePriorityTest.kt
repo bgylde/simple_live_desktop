@@ -37,6 +37,18 @@ class SourcePriorityTest {
         assertEquals(first, choose())
     }
 
+    @Test fun backendChangeRechecksTheContainerWithoutReusingAnotherBackendsFailures() {
+        val capable = SourcePriority({ true }, { time })
+        val options = SourceSelection("one", listOf(HEVC, HEVC), false)
+        val mixed = listOf(false, true)
+        assertEquals(listOf(0, 1), capable.order(options, mixed, Backend.RUST_FLV, 0))
+        assertEquals(listOf(1, 0), capable.order(options, mixed, Backend.MEDIA_CODEC, 0))
+        capable.failed(1, PlaybackIssue(FailureStage.OPEN, FailureReason.NETWORK))
+        assertEquals(listOf(0, 1), capable.order(options, mixed, Backend.MEDIA_CODEC, 0))
+        assertEquals(listOf(1, 0), capable.order(options, mixed, Backend.MEDIA3, 0))
+        assertEquals(listOf(1, 0), priority.order(options, mixed, Backend.RUST_FLV, 0))
+    }
+
     @Test fun rankedPlanPreservesSourceIndicesAndPreferredBackendOnRejectedRedirect() {
         val order = choose()
         val plan = PlaybackPlan()

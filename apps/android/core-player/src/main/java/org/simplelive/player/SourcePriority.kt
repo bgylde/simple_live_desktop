@@ -23,8 +23,10 @@ internal class SourcePriority(
     private val avc by lazy { hardware(MediaFormat.MIMETYPE_VIDEO_AVC) }
     private val hevc by lazy { hardware(MediaFormat.MIMETYPE_VIDEO_HEVC) }
 
+    fun clearActive() { active = emptyList() }
+
     fun order(selection: SourceSelection?, flags: List<Boolean>, backend: Backend, index: Int): List<Int> {
-        active = emptyList()
+        clearActive()
         if (selection == null || flags.size != selection.codecs.size || flags.size < 2) return emptyList()
         val time = now()
         recent.entries.removeAll { time - it.value >= 90_000L }
@@ -33,7 +35,11 @@ internal class SourcePriority(
             if (selection.manual && line.index == index) return@sortedBy -1
             // 未声明编码的线路仍可尝试。HEVC-FLV 仅 Rust 路径支持，HLS 交给 Media3。
             val codec = when (line.codec) {
-                SourceVideoCodec.HEVC -> if ((line.hls || backend == Backend.RUST_FLV) && hevc) 0 else 4
+                SourceVideoCodec.HEVC -> when {
+                    !line.hls && (backend != Backend.RUST_FLV || !hevc) -> 7
+                    hevc -> 0
+                    else -> 4
+                }
                 SourceVideoCodec.AVC -> if (avc) 0 else 1
                 SourceVideoCodec.UNKNOWN -> 1
             }
