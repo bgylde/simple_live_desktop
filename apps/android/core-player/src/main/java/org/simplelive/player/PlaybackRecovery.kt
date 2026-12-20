@@ -82,6 +82,7 @@ data class PlaybackRecovery(
     val firstFailure: PlaybackFailure? = lastFailure,
     /** 同一次选择最多自动降低一档，换画质不计入换线。 */
     val qualityFallbacks: Int = 0,
+    val qualityRestored: Boolean = false,
 )
 
 /** 只在面板开启时追加摘要。保留原报告的首行、计时等已有格式。 */
@@ -102,6 +103,7 @@ internal fun PlaybackRecovery.appendDiagnostics(report: String, enabled: Boolean
         }
         append("\n自动重试 $automaticRetries  其中换线 $sourceFallbacks")
         if (qualityFallbacks > 0) append("  降档 $qualityFallbacks")
+        if (qualityRestored) append("  已尝试恢复原画质")
     }
 }
 

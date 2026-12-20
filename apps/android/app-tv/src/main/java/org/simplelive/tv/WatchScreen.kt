@@ -32,6 +32,7 @@ import org.simplelive.player.LivePlayer
 import org.simplelive.player.Phase
 import org.simplelive.player.PlaybackFailure
 import org.simplelive.player.PlaybackState
+import org.simplelive.player.QualityChange
 import uniffi.simple_live_ffi.RoomEntry
 import uniffi.simple_live_ffi.RoomInfo
 
@@ -83,6 +84,14 @@ internal class WatchScreen(
     private var generation = 0
     private var qualityIndex = 0
     private var chosenQuality: String? = null
+    private data class PreviousQuality(val entry: RoomEntry, val quality: Int, val source: Int)
+    private var previousQuality: PreviousQuality? = null
+    private var presentedSource = -1
+
+    private fun discardPreviousQuality() {
+        previousQuality?.entry?.ticket?.close()
+        previousQuality = null
+    }
     private var sourceIndex = 0
     private var automaticSource = false
     private var playback = PlaybackState()
@@ -246,6 +255,8 @@ internal class WatchScreen(
             else -> "正在进入直播间"
         })
         if (!change) {
+            discardPreviousQuality()
+            presentedSource = -1
             phase = Phase.IDLE
             playback = PlaybackState()
             demoState = null
@@ -296,6 +307,12 @@ internal class WatchScreen(
                 controls()
             }
         }) { result ->
+            discardPreviousQuality()
+            if (change && !load.lowering && old?.ticket != null && result.ticket != null &&
+                presentedSource >= 0 && old.room.key == result.room.key &&
+                old.qualities.getOrNull(qualityIndex)?.id != load.quality) {
+                previousQuality = PreviousQuality(old, qualityIndex, presentedSource)
+            }
             room = result.room
             ticket = result
             readFollow(result)
@@ -307,14 +324,16 @@ internal class WatchScreen(
             } else {
                 qualityIndex = result.qualities.indexOfFirst { it.id == load.quality }.coerceAtLeast(0)
                 if (change && !load.lowering && prefs.quality.enabled) chosenQuality = load.quality
-                switchSource(0, load !is RoomLoad.Open, (load as? RoomLoad.Select)?.lowerAfter)
+                switchSource(0, load !is RoomLoad.Open, (load as? RoomLoad.Select)?.lowerAfter,
+                    if (previousQuality != null) QualityChange.TRIAL else QualityChange.NONE)
                 overlay.showChat(handle, previous = if (change) old?.ticket else null)
             }
-            if (change) old?.ticket?.close()
+            if (change && previousQuality == null) old?.ticket?.close()
         }
     }
 
-    private fun switchSource(index: Int, sameRoom: Boolean, lowerAfter: PlaybackFailure? = null) {
+    private fun switchSource(index: Int, sameRoom: Boolean, lowerAfter: PlaybackFailure? = null,
+                             change: QualityChange = QualityChange.NONE) {
         val entry = ticket ?: return
         val handle = entry.ticket ?: return
         val src = entry.sources.getOrNull(index) ?: return
@@ -323,6 +342,8 @@ internal class WatchScreen(
             generation++
             requests.cancel()
         }
+        if (change != QualityChange.TRIAL) discardPreviousQuality()
+        presentedSource = -1
         sourceIndex = index
         automaticSource = false
         hideControls()
@@ -331,7 +352,24 @@ internal class WatchScreen(
         updatePower()
         overlay.followPlayback(phase)
         player.play(handle, index, sameRoom, entry.sources.size, src.hls,
-            sourceHls = entry.sources.map { it.hls }, lowerAfter = lowerAfter)
+            sourceHls = entry.sources.map { it.hls }, lowerAfter = lowerAfter, qualityChange = change)
+    }
+
+    // 同房换档只保留票据，绝不同时持有两条媒体流。旧档恢复沿用原弹幕订阅。
+    private fun restorePreviousQuality(event: PlaybackState): Boolean {
+        val saved = previousQuality ?: return false
+        if (!event.canRestoreQuality || busy) return false
+        val failed = ticket?.ticket ?: return false
+        previousQuality = null
+        generation++
+        chosenQuality = null
+        ticket = saved.entry
+        qualityIndex = saved.quality
+        switchSource(saved.source, true, change = QualityChange.RESTORE)
+        overlay.showChat(checkNotNull(saved.entry.ticket), previous = failed)
+        failed.close()
+        host.notice("所选画质不可用，正在恢复原画质")
+        return true
     }
 
     private fun stateChanged(event: PlaybackState) {
@@ -343,11 +381,15 @@ internal class WatchScreen(
             // 用户切换了播放后端，旧故障对应的选档结果不能替换新尝试。
             requests.cancel()
         }
+        if (event.phase == Phase.FAILED) {
+            if (restorePreviousQuality(event)) return
+            discardPreviousQuality()
+        }
         val lower = requests.lower(ticket, qualityIndex, event)
         val changedQuality = event.recovery.qualityFallbacks != playback.recovery.qualityFallbacks
         playback = event
         if (BuildConfig.DEBUG && demo != null) demoState = event
-        val fallback = event.recovery.sourceFallbacks > 0 &&
+        val fallback = !event.recovery.qualityRestored && event.recovery.sourceFallbacks > 0 &&
             (event.recovery.qualityFallbacks == 0 || event.sourceIndex != 0)
         val sourceChanged = sourceIndex != event.sourceIndex || automaticSource != fallback
         sourceIndex = event.sourceIndex
@@ -358,6 +400,8 @@ internal class WatchScreen(
             Phase.RECOVERING else event.phase
         pauseButton?.let { if (it.text != pauseLabel) it.text = pauseLabel }
         if (phase == Phase.PLAYING) {
+            presentedSource = event.sourceIndex
+            discardPreviousQuality()
             val target = ticket?.room
             if (target != null) chosenQuality?.let {
                 chosenQuality = null
@@ -423,7 +467,11 @@ internal class WatchScreen(
             if (automaticSource) "$it（自动换线）" else it
         }
         val quality = ticket?.qualities?.getOrNull(qualityIndex)?.label?.let {
-            if (playback.recovery.qualityFallbacks > 0) "$it（自动降档）" else it
+            when {
+                playback.recovery.qualityRestored -> "$it（已恢复原画质）"
+                playback.recovery.qualityFallbacks > 0 -> "$it（自动降档）"
+                else -> it
+            }
         }
         val line = listOfNotNull(load, room?.name, quality, source)
             .joinToString("   ·   ")
@@ -677,6 +725,7 @@ internal class WatchScreen(
         requests.cancel()
         removeCallbacks(tune)
         if (queued == null) {
+            discardPreviousQuality()
             scan.pause()
             player.stop()
             stopOverlay()
@@ -871,6 +920,7 @@ internal class WatchScreen(
         scan.cancel()
         stopOverlay()
         player.close()
+        discardPreviousQuality()
         ticket?.ticket?.close()
         ticket = null
     }

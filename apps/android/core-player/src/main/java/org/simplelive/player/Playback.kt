@@ -3,6 +3,9 @@ package org.simplelive.player
 enum class Phase { IDLE, PREPARING, PLAYING, BUFFERING, PAUSED, RECOVERING, FAILED, SUSPENDED }
 enum class Backend { MEDIA3, MEDIA_CODEC, RUST_FLV }
 
+/** 手选画质只保留上一张已经出画的票据。回退不另开一轮重试。 */
+enum class QualityChange { NONE, TRIAL, RESTORE }
+
 data class PlaybackState(
     val phase: Phase = Phase.IDLE,
     val message: String = "",
@@ -20,6 +23,7 @@ data class PlaybackState(
     val recovery: PlaybackRecovery = PlaybackRecovery(),
     /** 仅在播放控制器确认当前档无法继续时，允许房间页请求一次较低画质。 */
     val canLowerQuality: Boolean = false,
+    val canRestoreQuality: Boolean = false,
 )
 
 internal enum class Fault(val message: String) {
@@ -126,6 +130,9 @@ internal class PlaybackPlan {
         private set
     var canLowerQuality = false
         private set
+    var canRestoreQuality = false
+        private set
+    private var trial = false
     var paused = false
     var background = false
     private var count = 0
@@ -142,8 +149,10 @@ internal class PlaybackPlan {
             else -> null
         }
 
-    fun open(index: Int, count: Int, sameRoom: Boolean = false) {
+    fun open(index: Int, count: Int, sameRoom: Boolean = false, change: QualityChange = QualityChange.NONE) {
         require(index in 0 until count)
+        require(change == QualityChange.NONE || sameRoom)
+        val previous = recovery
         if (!sameRoom || session == 0L) {
             session++
             attempt = 0
@@ -152,11 +161,20 @@ internal class PlaybackPlan {
         this.index = index
         this.count = count
         restart()
+        trial = change == QualityChange.TRIAL
+        if (change == QualityChange.RESTORE) {
+            // 原画质只试一次。正常稳定播放后才恢复预算。
+            failures = ATTEMPT_LIMIT - 1
+            recovery = previous.copy(automaticRetries = previous.automaticRetries + 1, qualityRestored = true)
+        }
     }
+
+    fun presented() { trial = false }
 
     fun begin(): Attempt {
         check(blocked == null)
         canLowerQuality = false
+        canRestoreQuality = false
         return Attempt(session, ++attempt)
     }
 
@@ -166,11 +184,14 @@ internal class PlaybackPlan {
     fun stop() {
         count = 0
         paused = false
+        trial = false
+        canRestoreQuality = false
         canLowerQuality = false
         recovery = PlaybackRecovery()
     }
 
     fun restart() {
+        trial = false
         compatible = false
         softwareOnly = false
         recovery = PlaybackRecovery()
@@ -185,6 +206,7 @@ internal class PlaybackPlan {
 
     fun stable() {
         canLowerQuality = false
+        canRestoreQuality = false
         resetSources()
         failures = 0
     }
@@ -218,11 +240,15 @@ internal class PlaybackPlan {
             recovery.sourceFallbacks + if (retry && index != failure.sourceIndex) 1 else 0,
             firstFailure = recovery.firstFailure ?: failure,
             qualityFallbacks = recovery.qualityFallbacks,
+            qualityRestored = recovery.qualityRestored,
         )
         // 自研路径若先因网络重试耗尽了本线路预算，不能推断兼容后端也不支持。
         val incompatible = backend == Backend.MEDIA3 && issue.fault == Fault.FORMAT ||
             issue.fault == Fault.HEVC_UNAVAILABLE
-        canLowerQuality = !retry && video && incompatible && issue.qualityIncompatible &&
+        canRestoreQuality = trial && !retry && video && failures in 1 until ATTEMPT_LIMIT &&
+            issue.fault in setOf(Fault.FORMAT, Fault.HEVC_UNAVAILABLE, Fault.HEVC_SOFTWARE,
+                Fault.NETWORK, Fault.FROZEN)
+        canLowerQuality = !canRestoreQuality && !retry && video && incompatible && issue.qualityIncompatible &&
             sourcesTried == count && failures in 1 until ATTEMPT_LIMIT && recovery.qualityFallbacks == 0
         return retry
     }
@@ -237,7 +263,7 @@ internal class PlaybackPlan {
             Fault.FROZEN -> !rebuilt
             else -> return false
         }
-        if (++failures >= ATTEMPT_LIMIT) return false
+        if (++failures >= (if (trial) ATTEMPT_LIMIT - 1 else ATTEMPT_LIMIT)) return false
         if (retryHere && retries < 2) {
             retries++
             if (reason == Fault.FROZEN) rebuilt = true

@@ -178,13 +178,14 @@ class LivePlayer internal constructor(
         hls: Boolean = false,
         sourceHls: List<Boolean> = emptyList(),
         lowerAfter: PlaybackFailure? = null,
+        qualityChange: QualityChange = QualityChange.NONE,
     ) {
         require(sourceIndex in 0 until sourceCount)
         val formats = SourceFormats(if (lowerAfter == null) sourceIndex else 0, hls, sourceHls)
         // 迟到的降档响应不能提高 revision，避免吞掉用户刚切换线路或房间的回调。
         command(replace = lowerAfter == null) {
             if (lowerAfter == null) {
-                plan.open(sourceIndex, sourceCount, sameRoom)
+                plan.open(sourceIndex, sourceCount, sameRoom, qualityChange)
             } else if (terminal == null || input !is Input.Room || !plan.lowerQuality(lowerAfter, sourceCount)) {
                 return@command
             }
@@ -461,6 +462,7 @@ class LivePlayer internal constructor(
 
         override fun playing() = videoEvent {
             control.removeCallbacks(timeout)
+            plan.presented()
             publish(Phase.PLAYING)
         }
 
@@ -676,6 +678,8 @@ class LivePlayer internal constructor(
             media, (input as? Input.Demo)?.held == true, plan.recovery,
             canLowerQuality = phase == Phase.FAILED && terminal != null && input is Input.Room &&
                 !route.audioOnly && plan.canLowerQuality,
+            canRestoreQuality = phase == Phase.FAILED && terminal != null && input is Input.Room &&
+                !route.audioOnly && plan.canRestoreQuality,
         )
     }
 

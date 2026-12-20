@@ -7,6 +7,39 @@ import org.junit.Test
 class QualityFallbackTest {
     private val container = PlaybackIssue(FailureStage.DEMUX, FailureReason.UNSUPPORTED)
 
+    @Test fun manualTrialReservesOneAttemptAndNeverLoopsOnTheOldQuality() {
+        val plan = PlaybackPlan()
+        plan.open(0, 1)
+        val start = plan.begin()
+        plan.open(0, 5, sameRoom = true, change = QualityChange.TRIAL)
+        val redirect = PlaybackIssue(FailureStage.OPEN, FailureReason.UNSUPPORTED, detail = "redirect_origin")
+        repeat(3) {
+            assertEquals(Attempt(start.session, it + 2), plan.begin())
+            assertEquals(it < 2, plan.recover(redirect, Backend.MEDIA_CODEC))
+            assertEquals(it == 2, plan.canRestoreQuality)
+            assertFalse(plan.canLowerQuality)
+        }
+        plan.open(1, 2, sameRoom = true, change = QualityChange.RESTORE)
+        assertEquals(Attempt(start.session, 5), plan.begin())
+        assertEquals(3, plan.recovery.automaticRetries)
+        assertTrue(plan.recovery.qualityRestored)
+        assertFalse(plan.recover(redirect, Backend.RUST_FLV))
+        assertFalse(plan.canRestoreQuality)
+        assertFalse(plan.canLowerQuality)
+    }
+
+    @Test fun trialDoesNotRestoreAfterFirstPictureOrAnAccessRestriction() {
+        for (reason in listOf(FailureReason.DENIED, FailureReason.LIMITED, FailureReason.OFFLINE,
+                FailureReason.CANCELLED, FailureReason.EXPIRED, FailureReason.UNSUPPORTED)) {
+            val plan = PlaybackPlan()
+            plan.open(0, 1, sameRoom = true, change = QualityChange.TRIAL)
+            plan.begin()
+            if (reason == FailureReason.UNSUPPORTED) plan.presented()
+            assertFalse(plan.recover(PlaybackIssue(FailureStage.OPEN, reason), Backend.MEDIA3))
+            assertFalse(plan.canRestoreQuality)
+        }
+    }
+
     @Test fun exhaustsCompatibilityAndSourcesBeforeSpendingTheLastAttemptOnQuality() {
         val plan = PlaybackPlan()
         plan.open(0, 2)

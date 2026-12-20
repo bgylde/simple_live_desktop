@@ -470,6 +470,24 @@ internal class TvRoomSwitchTest : TvPlaybackScenario() {
         check(first.chats.get() == 1 && first.chatClosed.count == 1L)
     }
 
+    @Test fun rejectedQualityRestoresPreviousPictureWithoutAnotherSiteRequest() {
+        proceed.countDown()
+        val original = startRoom(sourceCount = 1)
+        val chat = subscription()
+        next.failures.set(2)
+        check(openOption(true) == 1)
+        confirm()
+        val restored = playing(original, "恢复原画质")
+        check(restored.recovery.qualityRestored && restored.attempt == original.attempt + 2)
+        check(restored.recovery.lastFailure?.detail == "redirect_path")
+        check(first.indices.takeLast(2) == listOf(0, 0) && next.indices == listOf(0))
+        check(opens.get() == 1 && selections.get() == 1)
+        check(ui { entry().ticket === first && screen.field("qualityIndex") == 0 })
+        check(first.closed.count == 1L && next.closed.count == 0L && chat === subscription())
+        ui { screen.close() }
+        check(first.closed.await(5, TimeUnit.SECONDS))
+    }
+
     @Test fun sameRoomChangesKeepChatAndResumeWithLatestTicket() {
         proceed.countDown()
         val initial = startRoom(sourceCount = 4)
