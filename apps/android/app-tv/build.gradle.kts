@@ -15,8 +15,8 @@ android {
         applicationId = if (upgradeCheck) "com.xycz.simple_live_tv" else "com.simple_live.tv"
         minSdk = 23
         targetSdk = 36
-        versionCode = if (upgradeCheck) 10606 else 1
-        versionName = if (upgradeCheck) "1.6.6-migration-test" else "0.1.0"
+        versionCode = if (upgradeCheck) 10606 else providers.gradleProperty("simpleLiveVersionCode").get().toInt()
+        versionName = if (upgradeCheck) "1.6.6-migration-test" else providers.gradleProperty("simpleLiveVersionName").get()
         buildConfigField("boolean", "HEVC_SAMPLES", "false")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk.abiFilters.addAll(abis.split(","))

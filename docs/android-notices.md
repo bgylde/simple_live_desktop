@@ -4,6 +4,12 @@
 
 Android 6 上，JNA 需要 `Map.computeIfAbsent` 等回移实现。应用和共享库的独立测试包都启用核心库脱糖。L8 单独处理 `desugar_jdk_libs`，因此构建时还将对应 JAR 加入两端的依赖索引，并核对 Google Maven 的 POM、JAR 和 [GPL-2.0 附 Classpath 例外的上游正文](../tools/package/notices/upstream/desugar_jdk_libs/LICENSE.txt)。
 
+## 本地正式签名
+
+Android 的手机和 TV 应用分别使用独立的签名密钥。未配置 `apps/android/signing/` 时，`assembleRelease` 生成未签名包。配置此目录后，Gradle 从 `release.properties` 读取 `app-mobile` 和 `app-tv` 各自的 `.storeFile` 和 `.keyAlias`。密钥库路径相对于签名目录。Debug 和旧版迁移测试仍使用各自的调试签名。
+
+本地配置文件使用 UTF-8，`storePassword` 为共享口令。可用 `<模块名>.storePassword` 单独设置密钥库口令，`<模块名>.keyPassword` 默认使用对应密钥库的口令。文件含明文凭据，整个签名目录已被 Git 忽略。请限制访问权限，并在仓库外安全备份。正式构建建议使用 `--no-daemon --no-configuration-cache`。
+
 ## 复现与核对
 
 在仓库根目录操作。使用项目锁定的 Rust 工具链、Python 3.11 以上和已缓存的 Gradle、Cargo 依赖。Rust 标准库的声明来自当前工具链的 `rust-docs` 组件。缺失时本地 Android 构建会列出待补项，执行 `rustup component add rust-docs` 后需重新生成。桌面打包仍要求该组件。
@@ -22,7 +28,7 @@ python -X utf8 tools/android-notices.py --artifacts target/android/build/app-tv/
 
 使用其他 ABI 时，同步更新 Gradle 的 `-Pabis` 与脚本的 `--abis`。例如 `arm64-v8a,armeabi-v7a,x86,x86_64`。生成目录限定在仓库 `target/` 下。脚本只替换带本工具版本标识的 `licenses/`，不接触其他资产。安装 `rust-docs`、更新工具链或调整本地依赖缓存后可给 Gradle 加 `--rerun-tasks`。
 
-组装对应 APK 后，使用[本地校验工具](../tools/android-verify.py)检查桌面入口、签名、16 KiB 对齐、64 位 ELF 装载段、ABI、许可与演示资产。调试包必须签名。未签名 Release 只核对结构和内容。单架构包额外指定 `--abis`。
+组装对应 APK 后，使用[本地校验工具](../tools/android-verify.py)检查桌面入口、签名、16 KiB 对齐、64 位 ELF 装载段、ABI、许可与演示资产。调试包与已签名的 Release 包均执行验签。带 `-unsigned.apk` 后缀的 Release 只核对结构和内容。单架构包额外指定 `--abis`。
 
 工具使用 Build Tools 36.0.0 的 `aapt2 dump badging` 读取最终 APK，报告的 `manifest` 字段列出应用标识、版本、可调试标记、SDK 和启动 Activity。TV 的 `LAUNCHER` 和 `LEANBACK_LAUNCHER` 入口各一项，均指向同一主界面。TV 包须声明横幅，并将 Leanback 和触摸屏标记为可选。手机应只有普通启动入口，且不能强制要求 Leanback。两端同时核对图标、名称、ABI 和目标 API 36。TV 最低 API 23，手机最低 API 24。普通 Debug 使用 `.debug` 后缀，同包名覆盖安装另按[专用升级流程](android-tv-upgrade.md)核对。
 

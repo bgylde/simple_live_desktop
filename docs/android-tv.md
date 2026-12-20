@@ -14,7 +14,7 @@ rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-andro
 
 输出在 `target/android/build/app-tv/outputs/apk/debug/app-tv-debug.apk`。正式包使用 `com.simple_live.tv`，调试包使用 `com.simple_live.tv.debug`。两者均与旧 TV 独立安装，旧版私有数据不会随安装自动迁移。默认包含 arm64-v8a、armeabi-v7a、x86、x86_64。只测单一设备时可传 `-Pabis=x86` 等实际 ABI，省略 `-PoptimizedRust=true` 可调试 Rust。可用 `-Ppython=路径` 指定 Python。Linux 或 macOS 以 `sh apps/android/gradlew -p apps/android` 调用相同任务，并跳过 Windows 环境脚本。
 
-`assembleRelease` 使用原 TV 包名，当前仅用于本地检查。未提供正式签名，版本号是开发占位值。[同调试签名覆盖测试](android-tv-upgrade.md)在独立模拟器执行。正式升级仍须核实旧包分发版本、签名和真实设备迁移。保留原包及数据，卸载或清除数据会丢失私有目录。
+`assembleRelease` 使用 `com.simple_live.tv`，支持[本地正式签名](android-notices.md#本地正式签名)，版本号和版本码由[两端共用的 Gradle 配置](../apps/android/gradle.properties)指定。[同调试签名覆盖测试](android-tv-upgrade.md)在独立模拟器执行。正式升级仍须核实旧包分发版本、签名和真实设备迁移。保留原包及数据，卸载或清除数据会丢失私有目录。
 
 ### 模拟器
 

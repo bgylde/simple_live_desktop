@@ -70,7 +70,10 @@ def main():
         require(not shell("pm", "list", "packages", "-u", name), "请使用全新 AVD，不允许覆盖已有安装")
     old = apk_identity(OLD, PACKAGE, 10605)
     require(apk_identity(NEW, PACKAGE, 10606) == old, "升级包须与旧版基线使用同一测试签名")
-    apk_identity(DEV, DEV_PACKAGE, 1)
+    properties = (ROOT / "apps/android/gradle.properties").read_text(encoding="utf-8")
+    code = re.search(r"^simpleLiveVersionCode=(\d+)$", properties, re.MULTILINE)
+    require(code is not None, "缺少 Android 应用版本码")
+    apk_identity(DEV, DEV_PACKAGE, int(code.group(1)))
     require(TEST.is_file(), "缺少升级仪器测试包")
     sample = json.loads(FIXTURE.read_text(encoding="utf-8"))
     boxes = {}

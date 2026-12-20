@@ -4,7 +4,7 @@
 
 ## 本机构建与运行
 
-按 [TV 构建说明](android-tv.md#本地构建)准备工具链，从仓库根目录执行。调试包的标识为 `com.simple_live.app.debug`。Release 使用 `com.simple_live.app`，目前是占位版本和未签名包。新版与旧版 `com.xycz.simple_live` 独立安装，私有数据不会随安装自动迁移。
+按 [TV 构建说明](android-tv.md#本地构建)准备工具链，从仓库根目录执行。调试包的标识为 `com.simple_live.app.debug`。Release 使用 `com.simple_live.app`，支持[本地正式签名](android-notices.md#本地正式签名)，版本号和版本码由[两端共用的 Gradle 配置](../apps/android/gradle.properties)指定。新版与旧版 `com.xycz.simple_live` 独立安装，私有数据不会随安装自动迁移。
 
 ```powershell
 & ./tools/prepare-windows.ps1

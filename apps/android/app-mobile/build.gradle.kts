@@ -13,8 +13,8 @@ android {
         applicationId = "com.simple_live.app"
         minSdk = 24
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = providers.gradleProperty("simpleLiveVersionCode").get().toInt()
+        versionName = providers.gradleProperty("simpleLiveVersionName").get()
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk.abiFilters.addAll(providers.gradleProperty("abis")
             .getOrElse("arm64-v8a,armeabi-v7a,x86,x86_64").split(","))
