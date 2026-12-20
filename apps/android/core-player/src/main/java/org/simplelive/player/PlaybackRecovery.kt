@@ -55,6 +55,8 @@ private val inputDetails = Regex(
 /** 整串匹配，不从异常或响应文本截取子串。 */
 internal fun safeFailureDetail(value: String?): String? = value?.takeIf(inputDetails::matches)
 
+private val audioFailures = setOf("audio_decode", "audio_track", "audio_changed", "audio_write", "audio_play")
+
 private val malformedFlv = setOf(
     "flv_truncated", "flv_invalid_header", "flv_invalid_tag", "flv_previous_size", "flv_size_limit",
     "flv_invalid_config", "flv_missing_config", "flv_invalid_sample", "flv_invalid_keyframe", "flv_timestamp_overflow",
@@ -63,6 +65,8 @@ private val malformedFlv = setOf(
 /** 限定细分的来源，不能让解封装错误伪装成输入重定向，反之亦然。 */
 internal fun safePlaybackDetail(backend: Backend, stage: FailureStage, reason: FailureReason, value: String?): String? {
     if (stage == FailureStage.OPEN || stage == FailureStage.READ) return safeFailureDetail(value)
+    if (stage == FailureStage.AUDIO_OUTPUT && backend != Backend.MEDIA3 && reason == FailureReason.FORMAT)
+        return value?.takeIf { it in audioFailures }
     if (stage != FailureStage.DEMUX || backend != Backend.RUST_FLV || value == null) return null
     return when (reason) {
         FailureReason.MALFORMED -> value.takeIf { it in malformedFlv }

@@ -273,6 +273,18 @@ class PlaybackRecoveryTest {
         ) assertNull(safeFailureDetail(value))
     }
 
+    @Test fun onlyAllowKnownCustomAudioOutputFailures() {
+        for (code in listOf("audio_decode", "audio_track", "audio_changed", "audio_write", "audio_play")) {
+            fun detail(backend: Backend, text: String) = safePlaybackDetail(
+                backend, FailureStage.AUDIO_OUTPUT, FailureReason.FORMAT, text)
+            assertEquals(code, detail(Backend.RUST_FLV, code))
+            assertEquals(code, detail(Backend.MEDIA_CODEC, code))
+            assertNull(detail(Backend.MEDIA3, code))
+            assertNull(detail(Backend.RUST_FLV, "$code?synthetic"))
+            assertNull(safeFailureDetail(code))
+        }
+    }
+
     @Test fun demuxDetailsRequireTheRightBackendStageAndReason() {
         val codes = listOf(
             "flv_truncated", "flv_invalid_header", "flv_invalid_tag", "flv_previous_size", "flv_size_limit",

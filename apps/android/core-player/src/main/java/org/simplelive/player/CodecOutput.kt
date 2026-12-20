@@ -25,6 +25,23 @@ internal inline fun pollDecoderOutput(pending: Int, dequeue: () -> Int, onFormat
     return MediaCodec.INFO_TRY_AGAIN_LATER
 }
 
+/** 旧解码器可能先通知 AAC 初值，再通知实际输出格式。只在非空 PCM 到达时建轨或复核。 */
+internal class PcmTrack<T : Any> {
+    var current: T? = null
+        private set
+    private var pending = true
+
+    fun formatChanged() { pending = true }
+
+    inline fun forPcm(prepare: () -> T): T {
+        if (pending) {
+            current = prepare()
+            pending = false
+        }
+        return checkNotNull(current)
+    }
+}
+
 /**
  * 实验性 FLV 路径。读流线程只生产压缩包，控制线程独占两个解码器及 AudioTrack。
  * 所有队列和设备操作均为非阻塞，控制命令不必等网络读满或设备播完。
@@ -52,7 +69,8 @@ internal class CodecOutput(
     private val audio = Decoder(false, input.audio)
     private var policy: HevcPolicy? = null
     private var selected: HevcDecoder? = null
-    private var track: AudioTrack? = null
+    private val pcmTrack = PcmTrack<AudioTrack>()
+    private val track get() = pcmTrack.current
     private var clock: AudioClock? = null
     private var monotonicOffsetUs: Long? = null
     private var lastFrameMs = 0L
@@ -100,9 +118,11 @@ internal class CodecOutput(
             metrics.startup.gateReady()
             try {
                 audio.pump()
-            } catch (_: Exception) {
+            } catch (failure: Exception) {
+                if (failure is AudioOutputFailure) throw failure
                 val reason = if (audio.started) FailureReason.FORMAT else FailureReason.DECODER_INIT
-                events.failed(PlaybackIssue(FailureStage.AUDIO_OUTPUT, reason))
+                events.failed(PlaybackIssue(FailureStage.AUDIO_OUTPUT, reason,
+                    detail = if (audio.started) "audio_decode" else null))
                 return
             }
             if (surface != null) {
@@ -134,20 +154,20 @@ internal class CodecOutput(
                 events.buffering()
             }
             control.postDelayed(this, 6)
-        } catch (_: AudioOutputFailure) {
-            events.failed(PlaybackIssue(FailureStage.AUDIO_OUTPUT, FailureReason.FORMAT))
+        } catch (failure: AudioOutputFailure) {
+            events.failed(PlaybackIssue(FailureStage.AUDIO_OUTPUT, FailureReason.FORMAT, detail = failure.detail))
         } catch (_: Exception) {
             events.failed(PlaybackIssue(FailureStage.OUTPUT, FailureReason.FORMAT))
         }
     }
 
-    private class AudioOutputFailure : Exception()
+    private class AudioOutputFailure(val detail: String) : Exception()
 
     // 视频调度也会启动音轨、读播放头。音频设备故障不可触发视频解码回退。
-    private inline fun <T> audioOutput(block: () -> T): T = try {
+    private inline fun <T> audioOutput(detail: String = "audio_play", block: () -> T): T = try {
         block()
     } catch (_: RuntimeException) {
-        throw AudioOutputFailure()
+        throw AudioOutputFailure(detail)
     }
 
     private fun startAudioIfReady() {
@@ -197,7 +217,7 @@ internal class CodecOutput(
         }
         // 解码器可能重复通知同一输出格式。保留未播放的 PCM 和现有播放头。
         track?.let {
-            check(it.sampleRate == rate && it.channelCount == channels)
+            if (it.sampleRate != rate || it.channelCount != channels) throw AudioOutputFailure("audio_changed")
             return it
         }
         val minBytes = AudioTrack.getMinBufferSize(rate, mask, pcm)
@@ -300,7 +320,7 @@ internal class CodecOutput(
 
         private fun pollOutput(decoder: MediaCodec): Boolean {
             pending = pollDecoderOutput(pending, { decoder.dequeueOutputBuffer(info, 0) }) {
-                if (!video) track = prepareTrack(decoder.outputFormat)
+                if (!video) pcmTrack.formatChanged()
             }
             return pending >= 0
         }
@@ -334,7 +354,7 @@ internal class CodecOutput(
             }
             for (i in 0 until 4) {
                 if (!pollOutput(decoder)) break
-                if (info.size == 0) {
+                if (info.size == 0 || (!video && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0)) {
                     decoder.releaseOutputBuffer(pending, false)
                 } else if (video) {
                     val initial = !audioStart.videoReady
@@ -365,10 +385,13 @@ internal class CodecOutput(
                         if (lastFrameMs != 0L) videoProgress()
                     }
                 } else {
-                    val output = checkNotNull(track)
+                    val output = pcmTrack.forPcm {
+                        audioOutput("audio_track") { prepareTrack(decoder.outputFormat) }
+                    }
                     val bytes = pcm ?: checkNotNull(decoder.getOutputBuffer(pending)).also { pcm = it }
-                    val written = output.write(bytes, bytes.remaining(), AudioTrack.WRITE_NON_BLOCKING)
-                    check(written >= 0)
+                    val written = audioOutput("audio_write") {
+                        output.write(bytes, bytes.remaining(), AudioTrack.WRITE_NON_BLOCKING).also { check(it >= 0) }
+                    }
                     if (written > 0 && clock == null) {
                         metrics.startup.pcm()
                         clock = AudioClock(info.presentationTimeUs, output.sampleRate)
@@ -406,7 +429,7 @@ internal class CodecOutput(
             if (output.playState != AudioTrack.PLAYSTATE_PLAYING) return null
             clock?.positionUs(output.playbackHeadPosition)?.div(1_000)
         } catch (_: RuntimeException) {
-            events.failed(PlaybackIssue(FailureStage.AUDIO_OUTPUT, FailureReason.FORMAT))
+            events.failed(PlaybackIssue(FailureStage.AUDIO_OUTPUT, FailureReason.FORMAT, detail = "audio_play"))
             null
         }
     }

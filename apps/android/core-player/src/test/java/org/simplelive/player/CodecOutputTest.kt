@@ -3,9 +3,36 @@ package org.simplelive.player
 import android.media.MediaCodec.INFO_OUTPUT_FORMAT_CHANGED
 import android.media.MediaCodec.INFO_TRY_AGAIN_LATER
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class CodecOutputTest {
+    @Test fun onlyActualPcmCreatesTheTrackAfterRepeatedAacFormatEvents() {
+        val track = PcmTrack<Pair<Int, Int>>()
+        var format = 24_000 to 1
+        val prepare = { format }
+        val events = listOf(INFO_OUTPUT_FORMAT_CHANGED, INFO_OUTPUT_FORMAT_CHANGED, 0).iterator()
+        assertEquals(INFO_TRY_AGAIN_LATER, pollDecoderOutput(-1, events::next, track::formatChanged))
+        assertNull(track.current)
+        format = 48_000 to 2
+        assertEquals(0, pollDecoderOutput(-1, events::next, track::formatChanged))
+        assertEquals(48_000 to 2, track.forPcm(prepare))
+        assertEquals(format, track.forPcm { error("PCM 部分写入时不能重建音轨") })
+    }
+
+    @Test fun implicitFirstFormatIsPreparedOnceAndLaterChangesAreRechecked() {
+        val track = PcmTrack<Int>()
+        assertEquals(44_100, track.forPcm { 44_100 })
+        track.formatChanged()
+        assertEquals(44_100, track.forPcm { checkNotNull(track.current) })
+        track.formatChanged()
+        assertThrows(IllegalStateException::class.java) {
+            track.forPcm { check(track.current == 48_000); 48_000 }
+        }
+        assertEquals(44_100, track.current)
+    }
+
     @Test fun firstFrameImmediatelyAfterFormatChangeIsReadInTheSamePump() {
         val order = mutableListOf<String>()
         val result = pollDecoderOutput(-1, {

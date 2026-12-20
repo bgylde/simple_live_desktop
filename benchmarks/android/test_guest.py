@@ -344,6 +344,10 @@ class GuestBackendTest(unittest.TestCase):
         malformed = ("truncated", "invalid_header", "invalid_tag", "previous_size", "size_limit", "invalid_config",
                      "missing_config", "invalid_sample", "invalid_keyframe", "timestamp_overflow")
         for first in (True, False):
+            for detail in guest.AUDIO_DETAILS:
+                result = parse("RUST_FLV AUDIO_OUTPUT FORMAT", detail, first)
+                item = result["recovery"]["起播"]
+                self.assertEqual((item["first_failure"] if first else item)["detail"], detail)
             for suffix in (*malformed, "unsupported_codec", "unsupported_config"):
                 detail = "flv_" + suffix
                 reason = "MALFORMED" if suffix in malformed else "UNSUPPORTED"
@@ -357,6 +361,7 @@ class GuestBackendTest(unittest.TestCase):
                 ("MEDIA_CODEC DEMUX UNSUPPORTED", "flv_unsupported_config"), ("RUST_FLV DEMUX MALFORMED", "network"),
                 ("RUST_FLV DEMUX MALFORMED", "flv_unsupported_codec"), ("RUST_FLV DEMUX UNSUPPORTED", "flv_truncated"),
                 ("RUST_FLV DEMUX FORMAT", "flv_invalid_tag"), ("RUST_FLV DEMUX UNSUPPORTED", "unsupported_codec"),
+                ("MEDIA3 AUDIO_OUTPUT FORMAT", "audio_write"), ("RUST_FLV READ FORMAT", "audio_play"),
             ):
                 with self.subTest(first=first, fields=fields, detail=detail):
                     result = parse(fields, detail, first)

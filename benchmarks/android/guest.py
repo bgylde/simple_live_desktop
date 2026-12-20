@@ -56,6 +56,7 @@ PROGRESS = re.compile(
     r"提交 (?P<submitted>[0-9]{1,12}) 首帧 (?:[0-9]{1,10}|null) "
     r"最近故障 (?:null/null|" + FAILURE_STAGE + "/" + FAILURE_REASON + ")"
 )
+AUDIO_DETAILS = ("audio_decode", "audio_track", "audio_changed", "audio_write", "audio_play")
 FLV_REASONS = {
     "flv_truncated": "MALFORMED",
     "flv_invalid_header": "MALFORMED",
@@ -71,7 +72,7 @@ FLV_REASONS = {
     "flv_timestamp_overflow": "MALFORMED",
 }
 DETAIL = (r"(-|redirect_(?:format|protocol|origin|domain|port|path|limit)|http_[1-5][0-9]{2}|"
-          r"invalid_input|unsupported_codec|tls|network|timeout|expired|" + "|".join(FLV_REASONS) + ")")
+          r"invalid_input|unsupported_codec|tls|network|timeout|expired|" + "|".join((*AUDIO_DETAILS, *FLV_REASONS)) + ")")
 RECOVERY = re.compile(
     r"SLGUEST 恢复 (起播|画质|线路) " + FAILURE_FIELDS + r" 自动 ([0-9]{1,8}) 换线 ([0-9]{1,8})"
     + r"(?: 细分 " + DETAIL + " 首次 " + FAILURE_FIELDS + " " + DETAIL + ")?"
@@ -170,6 +171,10 @@ def recovery_item(match, prior_attempt, selected):
             if detail in FLV_REASONS:
                 if (entry["backend"] != "RUST_FLV" or entry["stage"] != "DEMUX"
                         or entry["reason"] != FLV_REASONS[detail]):
+                    return None
+            elif detail in AUDIO_DETAILS:
+                if (entry["backend"] == "MEDIA3" or entry["stage"] != "AUDIO_OUTPUT"
+                        or entry["reason"] != "FORMAT"):
                     return None
             elif detail != "-" and entry["stage"] not in ("OPEN", "READ"):
                 return None
