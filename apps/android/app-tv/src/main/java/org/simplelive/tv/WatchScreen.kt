@@ -52,7 +52,7 @@ internal class WatchScreen(
     private val exit: () -> Unit
 ) : FrameLayout(host) {
     private var surface = SurfaceView(host)
-    private val overlay = DanmakuView(host)
+    private val overlay = DanmakuView(host, rasterizeText = true)
     private val power = AdaptiveOverlay(host, ::applyOverlayLoad)
     private val controlSummary = host.label("", 14, secondary)
     private val status = host.label("", 17, bold = true)
@@ -123,7 +123,7 @@ internal class WatchScreen(
         setBackgroundColor(Color.BLACK)
         isFocusable = true
         addView(surface, LayoutParams(FILL, FILL, Gravity.CENTER))
-        addView(overlay, FILL, FILL)
+        addView(overlay, FILL, WRAP)
         chatStatus.apply {
             background = host.box(0xdd0a1423.toInt(), 8)
             setPadding(host.dp(12), host.dp(6), host.dp(12), host.dp(6))

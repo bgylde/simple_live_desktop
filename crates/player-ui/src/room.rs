@@ -288,6 +288,7 @@ struct Room {
     capture_mode: Option<screenshot::Request>,
     capture_tip: Option<screenshot::Tip>,
     last_overlay: Instant,
+    next_overlay: Duration,
     keyword_editing: bool,
     chat_numbers: (u16, usize, &'static str),
     metrics: Option<SyncSender<metrics::Sample>>,
@@ -533,6 +534,7 @@ impl Room {
             capture_mode: None,
             capture_tip: None,
             last_overlay: first,
+            next_overlay: Duration::ZERO,
             keyword_editing: false,
             chat_numbers: (0, 0, "none"),
             metrics,
@@ -693,14 +695,14 @@ impl Room {
                 }
                 // 图案依靠 60 Hz 时钟推进。视频有自己的到期时间，弹幕关闭后
                 // 不再为弹幕主动触发布局，低帧率视频也不需要按显示器刷新率重绘。
-                let animate = room.enabled
-                    && room
-                        .comments
-                        .needs_frame(room.session.position(), room.session.generation());
-                let overlay = room.last_tick != Some(room.overlay_tick())
-                    && room.local.as_ref().is_none_or(|local| {
-                        animate && room.last_overlay.elapsed() >= local.overlay_interval()
-                    });
+                let at = room.session.position();
+                let animate =
+                    room.enabled && room.comments.needs_frame(at, room.session.generation());
+                let overlay = if room.local.is_some() {
+                    animate && at >= room.next_overlay
+                } else {
+                    room.last_tick != Some(room.overlay_tick())
+                };
                 let video = match &mut room.local {
                     Some(local) => {
                         if room.metrics.is_some() {
@@ -1239,6 +1241,11 @@ impl Render for Room {
             self.check_windowed_focus(window, cx);
         }
         let start = Instant::now();
+        // 在提交视频前采样，避免每帧不同的呈现和面板排版耗时叠加到滚动位移上。
+        let overlay_at = self.session.position();
+        if let Some(local) = &self.local {
+            self.next_overlay = local.next_overlay(overlay_at, self.next_overlay);
+        }
         let mut clock = perf::VideoClock::new(self.metrics.is_some().then_some(start));
         self.last_overlay = start;
         let cause = std::mem::take(&mut self.activity.pending);
@@ -1300,7 +1307,7 @@ impl Render for Room {
             .on_aux_click(cx.listener(Self::video_click))
             .child(self.comments.paint(
                 layout,
-                self.session.position(),
+                overlay_at,
                 self.session.generation(),
                 draw_comments,
                 self.settings.for_mini(self.mode == Mode::Mini),

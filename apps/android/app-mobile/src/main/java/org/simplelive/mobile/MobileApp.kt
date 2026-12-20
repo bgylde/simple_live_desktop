@@ -56,9 +56,9 @@ class MobileApp : LiveApp() {
 
     internal fun notice(text: String) = Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
 
-    internal fun open(room: RoomInfo?, sample: String? = null) {
+    internal fun open(room: RoomInfo?, sample: String? = null, muted: Boolean = false) {
         session?.close()
-        val next = RoomSession(this, room, sample)
+        val next = RoomSession(this, room, sample, muted)
         session = next
         next.start()
     }
@@ -75,13 +75,14 @@ class MobileApp : LiveApp() {
 internal class RoomSession(
     val app: MobileApp,
     initial: RoomInfo?,
-    private val sample: String?
+    private val sample: String?,
+    muted: Boolean,
 ) {
     private val preferences = app.getSharedPreferences("watch", Context.MODE_PRIVATE)
     val options = WatchOptions(app)
     val fullscreen = mutableStateOf(initial != null && options.autoFullscreen)
     val lastTimerMinutes get() = preferences.getInt("roomTimerMinutes", 60).coerceIn(1, 1439)
-    private val player = LivePlayer(app, ::changed)
+    private val player = LivePlayer(app, muted, ::changed)
     private val requests = RoomRequests()
     private val main = Handler(Looper.getMainLooper())
     private val expire = Runnable { app.exit(this) }
@@ -585,7 +586,7 @@ internal class RoomSession(
 
 internal class VideoPlane(context: Context) : FrameLayout(context) {
     val video = SurfaceView(context)
-    val overlay = DanmakuView(context)
+    val overlay = DanmakuView(context, rasterizeText = true)
     val power = AdaptiveOverlay(overlay)
     var aspect = 16f / 9
         set(value) {
@@ -603,7 +604,7 @@ internal class VideoPlane(context: Context) : FrameLayout(context) {
     init {
         setBackgroundColor(android.graphics.Color.BLACK)
         addView(video, LayoutParams(-1, -1, Gravity.CENTER))
-        addView(overlay, -1, -1)
+        addView(overlay, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.TOP))
     }
 
     fun overlayMargins(settings: MessageSettings, pip: Boolean) {

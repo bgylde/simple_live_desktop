@@ -1,4 +1,4 @@
-# Android TV 弹幕与离线回放
+# Android 弹幕与离线回放
 
 手机、平板、折叠屏和 TV 的弹幕刷新率默认使用「自动」，已保存的手动档位继续生效。[屏幕刷新率](../apps/android/core-danmaku/src/main/java/org/simplelive/danmaku/OverlayRefresh.kt)按当前分辨率筛选支持的模式。只在有滚动弹幕时请求高刷新率。Android 15 起使用[视图帧率请求](https://developer.android.com/develop/ui/views/animations/adaptive-refresh-rate)，较早版本使用窗口的刷新率偏好。系统最终决定生效频率，诊断中的 FPS 表示动画调度目标。真实直播在省电、低电量或发热时，按[系统监听策略](android-power.md)临时减少特效、同屏数量和刷新频率。离线基准保持固定配置。
 
@@ -74,6 +74,55 @@ adb shell am instrument -w -e class org.simplelive.tv.DanmakuLabTest -e replayRe
 - `process_cpu_ms` 为 Android 进程已用 CPU 时间的增量，`main_cpu_ms` 为其中主线程的 CPU 时间增量。前者包含播放器、测试进程中的其他线程与诊断开销，不含其他系统进程。两者不能相加，均不能换算为整机功率。
 - `visible` 与 `scheduled` 记录输入窗口末的在场条数和待刷新状态。绘制组采样时仍可能有弹幕在场，后续切换时会撤销旧画布。自然离场检查使用独立的 `SLREPLAY`。
 - 全过滤组仍跨界生成消息并调用 Rust 过滤与排版接口，未产生可绘制轨迹。两组的正则规则、文字测量、轨道分配、绘制与合成均有差异。此对照不隔离单项成本，也没有模拟 WebSocket 收包、站点协议解析或聊天列表。
+
+## 手机与 TV 播放页的流畅度
+
+在 Android 6 的 MiBOX4 上，只有几条弹幕时，原来的 [观看页](../apps/android/app-tv/src/main/java/org/simplelive/tv/WatchScreen.kt) 仍会让系统合成整个透明窗口。视频层由硬件输出，弹幕所在的窗口则经过 GPU 合成。在 1080p、60 Hz 输出下，应用每秒重绘 55 次时，屏幕可能只呈现 45 次更新。
+
+- [手机播放页](../apps/android/app-mobile/src/main/java/org/simplelive/mobile/MobileApp.kt)和 TV 都按最后一条在场轨道收放画布，约两行一档。Rust 排版始终使用扣除边距后的完整视口和用户选定区域，画布高度变化不清屏、不换订阅。一次 TV 直播抽测时，系统报告的弹幕合成区域从 1920 × 1080 缩到 1920 × 360。
+- 排版线程为已入场的文字和描边[生成透明位图](../apps/android/core-danmaku/src/main/java/org/simplelive/danmaku/TextRasterizer.kt)，滚动时复用。每代布局中在途和在场位图的预算取应用堆上限的 10% 和 12 MiB 中的较小值，单张不超过 2048 × 256。超限时仍直接画字。改色和调整透明度立即对旧条目生效。精简及节能档沿用单次绘字加底托。诊断中的「缓存」仅统计测宽缓存。
+- [动画时钟](../apps/android/core-danmaku/src/main/java/org/simplelive/danmaku/Timing.kt)按垂直同步时间插值，保留毫秒以下的位移，避免在 120 Hz 下按 8、8、9 毫秒交替移动。首帧和额外重绘使用视图的帧时间。实际进入绘制函数的时间只用于统计间隔。
+- Android 的 [FLV 读取](../crates/player-net/src/stream.rs) 首块立即返回，后续在每批最多 16 毫秒内合并短读，减少跨语言调用。每批最多 64 KiB。HLS 沿用原读取方式。
+
+### 手机真机短测
+
+M511CD 使用 arm64 调试包、优化版 Rust、Media3 和静音本地 FLV。在[全屏测试](../apps/android/app-mobile/src/androidTest/java/org/simplelive/mobile/MobileFlowTest.kt)中固定种子 42、16 dp、50% 区域、自动刷新，预热 5 秒后采样 10 秒。基线已包含 TV 侧共用的帧时间和读取改动，手机仍在整个视频区域逐帧画字。下表记录 120 Hz 下的单轮结果。
+
+| 每秒输入 | 测试阶段 | 窗口呈现 FPS | 超过 12.5 ms 的间隔 | 窗口绘制耗时 P95 | 结束时画布高度 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1 条 | 基线 | 119.82 | 1 / 1197 | 1.60 ms | 1156 px |
+| 1 条 | 画布收缩、预绘和位移插值 | 119.77 | 1 / 1196 | 1.19 ms | 288 px |
+| 20 条 | 基线 | 119.41 | 5 / 1192 | 3.17 ms | 1156 px |
+| 20 条 | 画布收缩、预绘和位移插值 | 119.25 | 6 / 1192 | 1.60 ms | 576 px |
+| 20 条 | 同时复用置顶卡片 | 119.74 | 1 / 1195 | 1.36 ms | 576 px |
+
+窗口呈现时间取自 SurfaceFlinger 的应用窗口层，绘制耗时用 `dumpsys gfxinfo` 的 `SyncQueued - DrawStart` 计算，包含同窗口其他组件。合成回放每 75 条附带一条置顶留言。每秒 20 条时，较长的帧反复出现在采样开始后约 2.5、6.25 秒，与置顶留言更新重合。[播放页](../apps/android/app-mobile/src/main/java/org/simplelive/mobile/PlayerScreen.kt)按显示位置复用卡片，详情按消息编号选择。另一次最终版本每秒 1 条测试时，系统实际采用 60 Hz，窗口为 59.95 FPS，597 个间隔均未超过 25 ms。不同刷新率的结果分开记录。这些短测不覆盖实际网络、温度或长期负载变化。
+
+安装手机版调试包和仪器包后，在单台设备上运行以下命令。`SLMOBILE` 输出应用窗口重绘次数换算的 FPS 和采样起止时间。要测上屏间隔，需同时采集系统呈现时间。
+
+```powershell
+adb shell am instrument -w -e class 'org.simplelive.mobile.MobileFlowTest#fullScreenOverlayCadence' -e overlayPerf true -e rate 1 com.simple_live.app.debug.test/androidx.test.runner.AndroidJUnitRunner
+adb shell am instrument -w -e class 'org.simplelive.mobile.MobileFlowTest#fullScreenOverlayCadence' -e overlayPerf true -e rate 20 com.simple_live.app.debug.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+### TV 真机短测
+
+使用独立 TV 调试包、优化版 Rust 和 MediaCodec。每轮在稳定出画后预热 7 秒，用 10 秒窗口记录应用重绘，同时约每 1.1 秒读取一次 `dumpsys SurfaceFlinger --latency` 的活动窗口数据。按第一列时间筛选窗口内样本，排除第二列尚未呈现的时间戳并去重。下表用第二列相邻呈现时间计算 FPS 和 P95。最后一次读取后窗口可能关闭，实际覆盖约 9.1 至 10 秒。
+
+| 场景 | 修复前 FPS | 修复后 FPS | 修复前间隔 P95 | 修复后间隔 P95 |
+| --- | ---: | ---: | ---: | ---: |
+| 虎牙公开直播，自然弹幕 | 44.76 | 59.07、59.56 | 33.48 ms | 17.33、17.14 ms |
+| 本地 FLV，100% 区域，每秒 20 条不同汉字 | 25.79 | 60.00、60.00 | 49.98 ms | 16.80、16.74 ms |
+| 本地 FLV，50% 区域，每秒 1 条 | 未采集 | 60.00 | 未采集 | 16.74 ms |
+
+直播用独立访客会话、静音播放，自动刷新、20 dp、50% 区域。采样首尾在场条数分别为 11 到 8、6 到 29、6 到 5。三个窗口中，超过 25 毫秒的间隔分别有 141/414、9/572、4/545。房间输入和码率会变化，仍有少量跨刷新周期的帧。另用 2560 × 1440 直播叠加每秒一条的合成消息，修复后两轮分别为 59.15、58.58 FPS。短测不能代表长时间播放或其他设备。
+
+本地压力场景在[观看页仪器测试](../apps/android/app-tv/src/androidTest/java/org/simplelive/tv/TvRoomSwitchTest.kt)中使用静音的 `demo.flv`。每条轮换 8 个汉字，避免短句反复命中字形缓存。按上文安装调试包和仪器包后，执行以下命令。更换设备时将 `-Pabis` 调整为目标 ABI。输出的 `SLTV` 是窗口重绘统计，需另采集系统呈现时间。两个命令均不联网。
+
+```powershell
+adb shell am instrument -w -e class 'org.simplelive.tv.TvRoomSwitchTest#fullScreenOverlayCadence' -e overlayPerf true -e rate 1 -e area 0.5 com.simple_live.tv.debug.test/androidx.test.runner.AndroidJUnitRunner
+adb shell am instrument -w -e class 'org.simplelive.tv.TvRoomSwitchTest#fullScreenOverlayCadence' -e overlayPerf true -e rate 20 -e area 1 com.simple_live.tv.debug.test/androidx.test.runner.AndroidJUnitRunner
+```
 
 ## 数据流与指标
 

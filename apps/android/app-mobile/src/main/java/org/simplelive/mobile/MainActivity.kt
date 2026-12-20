@@ -53,7 +53,9 @@ class MainActivity : ComponentActivity() {
         }
         val sample = if (BuildConfig.DEBUG) intent.getStringExtra("demo")?.takeIf { it == "flv" || it == "hls" } else null
         if (savedInstanceState == null) receiveShare(intent)
-        if (sample != null && app.session == null && savedInstanceState == null) app.open(null, sample)
+        if (sample != null && app.session == null && savedInstanceState == null) {
+            app.open(null, sample, muted = intent.getBooleanExtra("demoMuted", false))
+        }
         setContent {
             MobileTheme(app) {
                 val current = app.session

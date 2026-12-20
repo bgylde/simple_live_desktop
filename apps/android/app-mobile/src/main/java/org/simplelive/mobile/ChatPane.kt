@@ -134,18 +134,42 @@ private fun BoxScope.ChatHistory(messages: List<ChatLine>, appearance: ChatAppea
 
 @Composable
 internal fun PaidMessage(line: ChatLine, modifier: Modifier) {
+    var expanded by remember { mutableStateOf(false) }
+    PaidCard(line, modifier) { expanded = true }
+    if (expanded) PaidDialog(line) { expanded = false }
+}
+
+/** 视频上只有一两张卡片，按位置复用文字布局。详情跟随选中的留言，不能随新消息换人。 */
+@Composable
+internal fun PlayerPaidCards(visible: List<ChatLine>) {
+    var expanded by remember { mutableStateOf<Long?>(null) }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        visible.forEach { line ->
+            PaidCard(line, Modifier.fillMaxWidth()) { expanded = line.sequence }
+        }
+    }
+    if (expanded != null) {
+        val selected = visible.firstOrNull { it.sequence == expanded }
+        if (selected == null) SideEffect { expanded = null }
+        else PaidDialog(selected) { expanded = null }
+    }
+}
+
+@Composable
+private fun PaidCard(line: ChatLine, modifier: Modifier, onClick: () -> Unit) {
     val paid = checkNotNull(line.superChat)
     val chatAccent = MaterialTheme.colorScheme.primary
     val chatBackground = MaterialTheme.colorScheme.surface
     val chatText = MaterialTheme.colorScheme.onSurface
-    var expanded by remember { mutableStateOf(false) }
-    val gradient = Brush.horizontalGradient(listOf(
-        lerp(chatBackground, Color(line.color), .32f),
-        lerp(chatBackground, Color(paid.bottomColor), .2f),
-    ))
+    val gradient = remember(chatBackground, line.color, paid.bottomColor) {
+        Brush.horizontalGradient(listOf(
+            lerp(chatBackground, Color(line.color), .32f),
+            lerp(chatBackground, Color(paid.bottomColor), .2f),
+        ))
+    }
     Column(
         modifier.clip(RoundedCornerShape(14.dp)).background(gradient)
-            .clickable(onClickLabel = "查看完整留言") { expanded = true }
+            .clickable(onClickLabel = "查看完整留言", onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 10.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -162,17 +186,21 @@ internal fun PaidMessage(line: ChatLine, modifier: Modifier) {
         Text(line.text, color = chatText, fontSize = 15.sp, lineHeight = 21.sp,
             maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
-    if (expanded) {
-        AlertDialog(
-            onDismissRequest = { expanded = false },
-            title = { Text("${line.user}　¥${paid.price}", color = chatAccent, maxLines = 2,
-                overflow = TextOverflow.Ellipsis) },
-            text = { Text(line.text, color = chatText, modifier = Modifier.verticalScroll(rememberScrollState())) },
-            confirmButton = {
-                TextButton(onClick = { expanded = false }) { Text("关闭", color = chatAccent) }
-            },
-        )
-    }
+}
+
+@Composable
+private fun PaidDialog(line: ChatLine, dismiss: () -> Unit) {
+    val chatAccent = MaterialTheme.colorScheme.primary
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text("${line.user}　¥${checkNotNull(line.superChat).price}", color = chatAccent, maxLines = 2,
+            overflow = TextOverflow.Ellipsis) },
+        text = { Text(line.text, color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.verticalScroll(rememberScrollState())) },
+        confirmButton = {
+            TextButton(onClick = dismiss) { Text("关闭", color = chatAccent) }
+        },
+    )
 }
 
 @Composable

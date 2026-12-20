@@ -17,7 +17,7 @@ use std::{
     collections::{HashMap, VecDeque},
     rc::Rc,
     sync::Arc,
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 pub(super) struct Panel {
@@ -170,13 +170,15 @@ impl Panel {
         let Some(screen) = &self.transcript.overlay else {
             return layer;
         };
-        let opacity = {
+        let (opacity, at) = {
             let mut state = screen.borrow_mut();
             state.reduced_motion = cx.reduce_motion();
-            if !state.engine.screen_due(state.started.elapsed(), 0) {
+            // 同一帧的到期判断和位移共用时间样本，不把后续视频上传耗时算进位移。
+            let at = state.started.elapsed();
+            if !state.engine.screen_due(at, 0) {
                 return layer;
             }
-            f32::from(state.style.opacity) / 100.
+            (f32::from(state.style.opacity) / 100., at)
         };
         // 旧帧的绘制回调不能延长已关闭弹幕层的寿命。
         let weak = Rc::downgrade(screen);
@@ -191,7 +193,7 @@ impl Panel {
                         return;
                     }
                     window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
-                        screen.borrow_mut().paint(clip, scale, window);
+                        screen.borrow_mut().paint(clip, scale, at, window);
                     });
                 },
             )
@@ -547,7 +549,7 @@ impl Overlay {
         }
     }
 
-    fn paint(&mut self, clip: Bounds<Pixels>, scale: f32, window: &mut Window) {
+    fn paint(&mut self, clip: Bounds<Pixels>, scale: f32, elapsed: Duration, window: &mut Window) {
         let view = Viewport {
             width: clip.size.width.into(),
             height: clip.size.height.into(),
@@ -555,35 +557,33 @@ impl Overlay {
         };
         let settings = self.style;
         let lines = &mut self.lines;
-        let batch = self
-            .engine
-            .frame(self.started.elapsed(), 0, view, settings, |msg, size| {
-                // 仅在入场和几何变化时排版，轨道计算与实际绘制共用同一份字形。
-                let run = TextRun {
-                    len: msg.text.len(),
-                    font: if settings.bold {
-                        font(simple_live_fluent::UI_FONT).bold()
-                    } else {
-                        font(simple_live_fluent::UI_FONT)
-                    },
-                    ..Default::default()
-                };
-                let layout = window.text_system().layout_line(
-                    SharedString::from(msg.text.clone()),
-                    px(f32::from(size)),
-                    &[run],
-                    None,
-                );
-                let width = layout.width;
-                lines.insert(
-                    msg.id,
-                    CachedLine {
-                        layout,
-                        visible: false,
-                    },
-                );
-                width.into()
-            });
+        let batch = self.engine.frame(elapsed, 0, view, settings, |msg, size| {
+            // 仅在入场和几何变化时排版，轨道计算与实际绘制共用同一份字形。
+            let run = TextRun {
+                len: msg.text.len(),
+                font: if settings.bold {
+                    font(simple_live_fluent::UI_FONT).bold()
+                } else {
+                    font(simple_live_fluent::UI_FONT)
+                },
+                ..Default::default()
+            };
+            let layout = window.text_system().layout_line(
+                SharedString::from(msg.text.clone()),
+                px(f32::from(size)),
+                &[run],
+                None,
+            );
+            let width = layout.width;
+            lines.insert(
+                msg.id,
+                CachedLine {
+                    layout,
+                    visible: false,
+                },
+            );
+            width.into()
+        });
         // GPUI 会在同层按图集重排。先绘制轮廓，再提交正文，彩色 emoji 只画一次。
         let offsets: &[(f32, f32)] = match settings.effect {
             Effect::Outline => &[(-1., 0.), (1., 0.), (0., -1.), (0., 1.)],

@@ -191,13 +191,22 @@ impl Timeline {
         }
     }
 
-    fn overlay_interval(&self) -> Duration {
+    fn next_overlay(&self, now: Duration, due: Duration) -> Duration {
         // 高帧率视频用视频到期事件带动弹幕，避免与独立 60 Hz 节拍在高刷屏上交替绘制。
-        // 低帧率或临时断流仍可推进弹幕，播放时钟停止时由 Room 直接停调。
         if (1..=18_000).contains(&self.duration) {
-            Duration::from_millis(28)
+            return now + Duration::from_millis(28);
+        }
+        // 低帧率视频按媒体时钟保持 60 Hz 相位。144 Hz 屏上每次都从实际绘制
+        // 重算 15 ms 会固定等三次刷新，只剩 48 fps。提前的视频帧不挪动截止时间。
+        const STEP: Duration = Duration::from_nanos(16_666_667);
+        if due.is_zero() || now.abs_diff(due) >= STEP {
+            // 首帧、长时间停绘或换源后重新起算。允许回调提前四分之一帧，
+            // 避免首帧稍晚、下帧稍早时持续隔帧绘制。后续仍按整帧推进。
+            now + STEP * 3 / 4
+        } else if now >= due {
+            due + STEP
         } else {
-            Duration::from_millis(15)
+            due
         }
     }
 }
@@ -257,8 +266,8 @@ impl Playback {
         );
     }
 
-    pub(super) fn overlay_interval(&self) -> Duration {
-        self.clock.overlay_interval()
+    pub(super) fn next_overlay(&self, now: Duration, due: Duration) -> Duration {
+        self.clock.next_overlay(now, due)
     }
 
     pub fn start(

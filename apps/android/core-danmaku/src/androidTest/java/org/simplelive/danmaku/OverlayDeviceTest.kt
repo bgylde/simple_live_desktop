@@ -11,6 +11,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.widget.TextView
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -214,6 +215,54 @@ class OverlayDeviceTest {
         }
     }
 
+    @Test fun scrollPositionChangesOnlyWhenTheDisplayFrameAdvances() {
+        val ticket = TestTicket()
+        try {
+            ui {
+                configure(DanmakuStyle(fps = DanmakuStyle.FPS_AUTO, speed = 3f))
+                showChat(ticket)
+            }
+            ticket.next().emit(false, "滚动消息")
+            await { activeCount == 1 && frameScheduled && drawingTime > 0 }
+
+            // 只在内存中绘制第一条轨道，等到字形进入画面再比较。
+            lateinit var first: Bitmap
+            lateinit var second: Bitmap
+            ui {
+                val strip = minOf(height, (64 * resources.displayMetrics.density).roundToInt())
+                first = Bitmap.createBitmap(width, strip, Bitmap.Config.ARGB_8888)
+                second = Bitmap.createBitmap(width, strip, Bitmap.Config.ARGB_8888)
+            }
+            try {
+                var frame = 0L
+                await {
+                    draw(Canvas(first))
+                    if (first.sameAs(second)) return@await false
+                    frame = drawingTime
+                    // 同一主线程任务内模拟绘制延迟，期间没有下一次垂直同步回调。
+                    SystemClock.sleep(12)
+                    draw(Canvas(second))
+                    assertEquals(frame, drawingTime)
+                    true
+                }
+                assertTrue("同一帧的滚动位置发生变化", first.sameAs(second))
+
+                await { drawingTime >= frame + 32 && activeCount == 1 && frameScheduled }
+                second.eraseColor(Color.TRANSPARENT)
+                ui { draw(Canvas(second)) }
+                assertFalse("后续帧的滚动位置没有变化", first.sameAs(second))
+                first.eraseColor(Color.TRANSPARENT)
+                assertFalse("后续帧没有绘制文字", first.sameAs(second))
+            } finally {
+                first.recycle()
+                second.recycle()
+            }
+        } finally {
+            ui { stop() }
+            ticket.close()
+        }
+    }
+
     @Test fun renderPauseResumeAndStop() {
         ui { showDemo() }
         await { activeCount > 1 && frameScheduled }
@@ -251,6 +300,66 @@ class OverlayDeviceTest {
         ui {
             assertEquals(0, activeCount)
             assertFalse(frameScheduled)
+        }
+    }
+
+    @Test fun compactCanvasGrowsWithoutReflowAndHonorsLiveStyleChanges() {
+        val ticket = TestTicket()
+        val style = DanmakuStyle(sizeDp = 16f, area = 1f, opacity = 1f, fps = DanmakuStyle.FPS_AUTO)
+        try {
+            instrumentation.runOnMainSync {
+                val view = DanmakuView(activity, rasterizeText = true)
+                activity.overlay = view
+                activity.setContentView(view, ViewGroup.LayoutParams(-1, -2))
+                view.configure(style)
+                view.showChat(ticket)
+            }
+            val reader = ticket.next()
+            fun fixed(placement: String) {
+                val item = ChatItem("测试", Color.RED, placement)
+                reader.send(ChatUpdate(ChatBatch(listOf(item), 0L), false, 0L, emptyList()))
+            }
+            fixed("top")
+            await { activeCount == 1 && height in 2 until (parent as View).height }
+            var firstHeight = 0
+            ui { firstHeight = height }
+            fixed("bottom")
+            await { activeCount == 2 && height > firstHeight }
+            ui {
+                assertEquals(1, ticket.opened.get())
+                assertTrue(stats().contains("收 2 "))
+                setPlaying(false)
+                val strip = Bitmap.createBitmap(width, firstHeight, Bitmap.Config.ARGB_8888)
+                val pixels = IntArray(width * strip.height)
+                fun sample(top: Int): Int {
+                    strip.eraseColor(Color.TRANSPARENT)
+                    draw(Canvas(strip).apply { translate(0f, -top.toFloat()) })
+                    strip.getPixels(pixels, 0, width, 0, 0, width, strip.height)
+                    return pixels.maxBy { Color.red(it) * Color.alpha(it) }
+                }
+                try {
+                    assertEquals(Color.RED, sample(0))
+                    assertEquals(Color.RED, sample(height - strip.height))
+                    configure(style.copy(colored = false))
+                    assertEquals(Color.WHITE, sample(0))
+                    setLoad(OverlayLoad.REDUCED)
+                    configure(style.copy(opacity = 0.5f))
+                    assertTrue(Color.alpha(sample(0)) < 255)
+                    setLoad(OverlayLoad.NORMAL)
+                    configure(style)
+                    assertEquals(Color.RED, sample(0))
+                    assertFalse(frameScheduled)
+                } finally {
+                    strip.recycle()
+                }
+                setPlaying(true)
+                assertEquals(0, activeCount)
+            }
+            ticket.next().emit(false, "继续")
+            await { activeCount == 1 && height == firstHeight && frameScheduled }
+        } finally {
+            ui { stop() }
+            ticket.close()
         }
     }
 

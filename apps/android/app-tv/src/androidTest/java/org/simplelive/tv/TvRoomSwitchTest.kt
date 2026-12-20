@@ -1,21 +1,30 @@
 package org.simplelive.tv
 
+import android.os.Bundle
 import android.os.Handler
+import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewTreeObserver
 import android.widget.TextView
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import org.junit.After
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.simplelive.bridge.RequestSlot
+import org.simplelive.danmaku.DanmakuStyle
+import org.simplelive.danmaku.DanmakuView
 import org.simplelive.player.Backend
 import org.simplelive.player.Phase
 import org.simplelive.player.PlaybackState
+import uniffi.simple_live_ffi.ChatBatch
+import uniffi.simple_live_ffi.ChatItem
 import uniffi.simple_live_ffi.ChatListConfig
 import uniffi.simple_live_ffi.ChatReader
 import uniffi.simple_live_ffi.ChatUpdate
@@ -37,6 +46,7 @@ internal class TvRoomSwitchTest : TvPlaybackScenario() {
     override fun report(message: String) { reports.add(message) }
 
     private class Ticket(private val video: ByteArray) : PlaybackTicket(NoHandle) {
+        var chatRate = 0
         var codecs = emptyList<SourceVideoCodec>()
         override fun videoCodecs() = codecs
         val indices = CopyOnWriteArrayList<Int>()
@@ -85,9 +95,20 @@ internal class TvRoomSwitchTest : TvPlaybackScenario() {
             chats.incrementAndGet()
             return object : ChatReader(NoHandle) {
                 private val stop = CountDownLatch(1)
+                private var next = 0
+                private val started = SystemClock.uptimeMillis()
                 override fun configureList(config: ChatListConfig) {}
                 override fun androidDouyu() = null
                 override fun nextUpdate(): ChatUpdate {
+                    if (chatRate > 0) {
+                        val wait = started + next * 1000L / chatRate - SystemClock.uptimeMillis()
+                        if (stop.await(wait, TimeUnit.MILLISECONDS)) throw LiveException.Cancelled()
+                        // 每条使用不同的汉字，避免 16 句固定回放全部命中字形缓存。
+                        val text = String(CharArray(8) { (0x4e00 + (next * 8 + it) % 20000).toChar() })
+                        next++
+                        val items = listOf(ChatItem(text, -1, "scroll"))
+                        return ChatUpdate(ChatBatch(items, 0L), false, 0L, emptyList())
+                    }
                     stop.await()
                     throw LiveException.Cancelled()
                 }
@@ -119,6 +140,7 @@ internal class TvRoomSwitchTest : TvPlaybackScenario() {
 
     private fun startRoom(sourceCount: Int = 2, reject: (() -> Throwable)? = null,
                           cancelFirstSelection: Boolean = false,
+                          measureOverlay: Boolean = false,
                           qualityIds: List<String>? = null): PlaybackState {
         val room = RoomInfo("huya", "1", "本地画质切换", "测试", "", "", 0L, true)
         fun result(handle: Ticket) = RoomEntry(room,
@@ -142,13 +164,56 @@ internal class TvRoomSwitchTest : TvPlaybackScenario() {
                 }
                 override fun cancel() = cancelled.countDown()
             }
-        })
+        }, muted = measureOverlay, backend = if (measureOverlay) Backend.MEDIA_CODEC else Backend.MEDIA3)
         waitFor("本地进房请求未完成", 8000) { ui { !screen.busy } }
         return playing(null, "起播").also {
             waitFor("弹幕订阅未启动") { first.chats.get() == 1 }
             // 冷启动期间可能已有自动恢复。只对稳定出画之后的手动操作断言新增尝试。
             check(it.sourceIndex in 0 until sourceCount && first.indices.last() == it.sourceIndex)
         }
+    }
+
+    /** 可选真机短测。全屏播放本地视频，窗口重绘时间另与系统的合成时间交叉核对。 */
+    @Test fun fullScreenOverlayCadence() {
+        val args = InstrumentationRegistry.getArguments()
+        assumeTrue(args.getString("overlayPerf") == "true")
+        first.chatRate = (args.getString("rate")?.toInt() ?: 20).also { require(it in 1..100) }
+        val area = args.getString("area")?.toFloat() ?: 0.5f
+        require(area in 0.1f..1f)
+        val initial = startRoom(measureOverlay = true)
+        check(initial.media.backend == Backend.MEDIA_CODEC)
+        val overlay = ui {
+            (screen.field("overlay") as DanmakuView).apply {
+                configure(DanmakuStyle(sizeDp = 20f, area = area, fps = DanmakuStyle.FPS_AUTO))
+            }
+        }
+        SystemClock.sleep(7_000)
+        val samples = LongArray(5000)
+        var count = 0
+        val listener = ViewTreeObserver.OnDrawListener {
+            if (count < samples.size) samples[count++] = System.nanoTime()
+        }
+        val start = ui {
+            check(overlay.isShown && overlay.width == screen.width)
+            overlay.viewTreeObserver.addOnDrawListener(listener)
+            overlay.stats()
+        }
+        SystemClock.sleep(10_000)
+        val end = ui {
+            overlay.viewTreeObserver.removeOnDrawListener(listener)
+            overlay.stats()
+        }
+        val last = state()
+        check(last.phase == Phase.PLAYING && last.attempt == initial.attempt && last.session == initial.session)
+        check(last.frames.submittedFrames > initial.frames.submittedFrames)
+        check(count in 2 until samples.size && "帧回调 1" in start && "帧回调 1" in end)
+        val intervals = (1 until count).map { (samples[it] - samples[it - 1]) / 1_000_000.0 }.sorted()
+        val fps = (count - 1) * 1e9 / (samples[count - 1] - samples[0])
+        inst.sendStatus(0, Bundle().apply {
+            putString("stream", "\nSLTV at=${samples[0]} to=${samples[count - 1]} rate=${first.chatRate} area=$area " +
+                "fps=$fps p95=${intervals[intervals.size * 95 / 100]} p99=${intervals[intervals.size * 99 / 100]} " +
+                "start=$start end=$end\n")
+        })
     }
 
     private fun showControlSummary() {

@@ -300,7 +300,7 @@ struct AppleSettings: View {
     @AppStorage("room.history") private var history = true
     @AppStorage("room.chat") private var chat = true
     @AppStorage("room.overlay") private var overlay = true
-    @AppStorage("room.fps") private var fps = 30
+    @AppStorage("room.fps") private var fps = ReplayOptions.defaultFPS
     @AppStorage("samples.backgroundAudio") private var backgroundAudio = false
 
     var body: some View {

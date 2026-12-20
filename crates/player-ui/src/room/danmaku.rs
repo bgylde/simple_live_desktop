@@ -503,9 +503,12 @@ impl Overlay {
 
     pub(super) fn needs_frame(&self, at: Duration, generation: u64) -> bool {
         let state = self.0.borrow();
-        // 屏蔽词或换代可在下一次绘制之前删掉最后一条，上一帧仍要清空。
+        // 屏蔽词或换代可在两次绘制之间删掉部分或全部固定弹幕。
         state.stats.target != 0
-            && (state.stats.painted != 0 || state.engine.screen_due(at, generation))
+            && (state.stats.painted != state.engine.active().len()
+                || state
+                    .engine
+                    .animation_due(at, generation, state.stats.applied))
     }
 
     pub(super) fn visible(&self) -> usize {

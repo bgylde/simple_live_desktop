@@ -49,12 +49,15 @@ internal class FrameCadence {
 internal class MotionClock(
     private val origin: Long,
     val speed: Float,
-    private val offset: Long = 0,
+    private val offset: Double = 0.0,
 ) {
-    fun now(uptime: Long): Long =
-        offset + ((uptime - origin).coerceAtLeast(0) * speed.toDouble()).toLong()
+    private fun motionMs(uptimeMs: Double) = offset + (uptimeMs - origin).coerceAtLeast(0.0) * speed
 
-    fun atSpeed(uptime: Long, speed: Float) = MotionClock(uptime, speed, now(uptime))
+    // Rust 排版按毫秒工作，滚动插值和调速保留不足一毫秒的位移。
+    fun now(uptime: Long): Long = motionMs(uptime.toDouble()).toLong()
+    fun atFrame(frameNs: Long): Double = motionMs(frameNs / 1_000_000.0)
+
+    fun atSpeed(uptime: Long, speed: Float) = MotionClock(uptime, speed, motionMs(uptime.toDouble()))
 
     fun delayFor(remaining: Long): Long =
         if (speed > 0f) ceil(remaining / speed.toDouble()).toLong().coerceAtLeast(1)

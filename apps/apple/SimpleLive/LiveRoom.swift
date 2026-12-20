@@ -13,7 +13,7 @@ struct LiveRoom: View {
     @AppStorage("room.chat") private var showChat = true
     @AppStorage("room.overlay") private var showOverlay = true
     @AppStorage("room.history") private var history = true
-    @AppStorage("room.fps") private var fps = 30
+    @AppStorage("room.fps") private var fps = ReplayOptions.defaultFPS
     @State private var lookup: Task<Void, Never>?
     @State private var room: RoomInfo?
     @State private var entry: RoomEntry?

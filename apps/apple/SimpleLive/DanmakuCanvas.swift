@@ -162,7 +162,7 @@ final class DanmakuCanvas: UIView {
         let now = CACurrentMediaTime()
         let time = clock.read(now)
         let schedule = options.style.schedule
-        let fixedExpiry = position(at: time.motion)
+        let fixedExpiry = position(at: Double(time.motion))
         if options.paused {
             report("已暂停", at: now, force: true)
             return
@@ -249,7 +249,7 @@ final class DanmakuCanvas: UIView {
     }
 
     /// Core Animation 复用文字位图，按共享轨迹更新位置。不在每帧测量或调用 Rust。
-    private func position(at motion: Int64, advance: Bool = false) -> Int64? {
+    private func position(at motion: Double, advance: Bool = false) -> Int64? {
         guard let active else { return nil }
         var moving = false
         var fixedExpiry: Int64?
@@ -257,7 +257,7 @@ final class DanmakuCanvas: UIView {
         CATransaction.setDisableActions(true)
         let parent = layer
         sprites.removeAll { sprite in
-            if motion >= sprite.end {
+            if motion >= Double(sprite.end) {
                 sprite.layer.removeFromSuperlayer()
                 return true
             }
@@ -265,7 +265,7 @@ final class DanmakuCanvas: UIView {
             if fresh { parent.addSublayer(sprite.layer) }
             if fresh || (advance && sprite.scrolling) {
                 let path = sprite.motion
-                let fraction = Float(max(0, motion - sprite.start)) / Float(path.durationMs)
+                let fraction = Float(max(0, motion - Double(sprite.start)) / Double(path.durationMs))
                 let x = path.fromX + (path.toX - path.fromX) * fraction
                 sprite.layer.position = CGPoint(x: CGFloat(x), y: CGFloat(path.centerY))
             }
@@ -300,7 +300,8 @@ final class DanmakuCanvas: UIView {
         stats.frames += 1
         if let lastFrame { stats.intervalMs = Int(((now - lastFrame) * 1000).rounded()) }
         lastFrame = now
-        _ = position(at: clock.read(now).motion, advance: true)
+        // 按预计上屏时刻计算位置，主线程回调的早晚只记入诊断。
+        _ = position(at: clock.motionMs(at: sender.targetTimestamp), advance: true)
         if display == nil { pump(forceReport: true) }
         else { report("回放中", at: now) }
     }

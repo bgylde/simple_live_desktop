@@ -75,6 +75,7 @@ private class Sprite(
     val width: Float,
     val start: Long,
     val duration: Long,
+    val raster: RasterText?,
 ) {
     val darkInk = argb != Color.WHITE && relativeLuminance(argb) < 0.25f
 }
@@ -86,6 +87,7 @@ private var chatSequence = 0L
 class DanmakuView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
+    private val rasterizeText: Boolean = false,
 ) : View(context, attrs) {
     private val executor = ThreadPoolExecutor(
         0, 1, 10, TimeUnit.SECONDS, ArrayBlockingQueue(1),
@@ -93,6 +95,7 @@ class DanmakuView @JvmOverloads constructor(
         ThreadPoolExecutor.DiscardOldestPolicy(),
     )
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
+    private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val outline = Paint(paint).apply {
         style = Paint.Style.STROKE
         strokeJoin = Paint.Join.ROUND
@@ -116,6 +119,10 @@ class DanmakuView @JvmOverloads constructor(
     private var clock = MotionClock(0, 1f)
     private var baselineOffset = 0f
     private var halfTextHeight = 0f
+    private var viewportWidth = 0
+    private var viewportHeight = 0
+    private var availableHeight = 0
+    private var contentHeight = 1
     private var frameInterval = 0L
     private var lastDraw = 0L
     private var queueMs = 0L
@@ -124,13 +131,17 @@ class DanmakuView @JvmOverloads constructor(
     private var trimmed = 0L
     private var scheduled = false
     private var animating = false
+    private var animationFrameNs = 0L
     private val cadence = FrameCadence()
     private val refreshRate = OverlayRefresh(this, ::updateCadence)
     private var preferredHz = 0f
     private val animation = Choreographer.FrameCallback { frameNs ->
         scheduled = false
         if (playing && animating && sprites.isNotEmpty()) {
-            if (cadence.due(frameNs)) invalidate() else scheduleAnimation()
+            if (cadence.due(frameNs)) {
+                animationFrameNs = frameNs
+                invalidate()
+            } else scheduleAnimation()
         }
     }
     private val wake = Runnable {
@@ -163,6 +174,7 @@ class DanmakuView @JvmOverloads constructor(
         check(Looper.myLooper() == Looper.getMainLooper()) { "弹幕档位只能在主线程更新" }
         if (value == load) return
         currentLoad = value
+        session?.spec?.rasterizer?.style = style.takeIf { load.outline }
         updateCadence()
     }
 
@@ -171,7 +183,9 @@ class DanmakuView @JvmOverloads constructor(
         if (sprites.size <= limit) return
         // 保留已经在读的较早条目，恢复时不补发已撤下的条目。
         trimmed += sprites.size - limit
+        for (i in limit until sprites.size) sprites[i].raster?.release()
         sprites.subList(limit, sprites.size).clear()
+        updateContentHeight()
     }
 
     fun configure(value: DanmakuStyle) {
@@ -188,6 +202,7 @@ class DanmakuView @JvmOverloads constructor(
         )
         val old = style
         style = next
+        session?.spec?.rasterizer?.style = next.takeIf { load.outline }
         if (old.fps != next.fps) updateCadence()
         if (!old.enabled && next.enabled) (feed as? Feed.Live)?.status?.enable()
         if (old.enabled != next.enabled || old.sizeDp != next.sizeDp || old.fontWeight != next.fontWeight ||
@@ -323,7 +338,35 @@ class DanmakuView @JvmOverloads constructor(
         super.onDetachedFromWindow()
     }
 
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) = refresh()
+    // 手机和 TV 用 WRAP_CONTENT 缩小合成区域。排版始终使用父视图扣除边距后的完整高度，
+    // 画布随轨道增减时不能清空正在滚动的内容或重新建立订阅。
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        availableHeight = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.AT_MOST) {
+            MeasureSpec.getSize(heightMeasureSpec)
+        } else 0
+        if (availableHeight > 0) setMeasuredDimension(measuredWidth, minOf(contentHeight, availableHeight))
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        val fullHeight = if (availableHeight > 0) availableHeight else height
+        if (width == viewportWidth && fullHeight == viewportHeight) return
+        viewportWidth = width
+        viewportHeight = fullHeight
+        refresh()
+    }
+
+    private fun updateContentHeight() {
+        if (availableHeight == 0) return
+        // 以两行左右为一档，缩小时多留一档，避免每来一条新消息都触发布局。
+        val step = (paint.textSize * 3).roundToInt().coerceAtLeast(1)
+        val bottom = sprites.maxOfOrNull { it.centerY + paint.textSize } ?: 0f
+        val next = (ceil(bottom / step).toInt() * step).coerceIn(1, availableHeight)
+        if (next > contentHeight || next + step < contentHeight || (sprites.isEmpty() && contentHeight > 1)) {
+            contentHeight = next
+            requestLayout()
+        }
+    }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
@@ -349,6 +392,7 @@ class DanmakuView @JvmOverloads constructor(
     private fun refresh() {
         cancelFrame()
         sprites.clear()
+        if (!isInLayout) updateContentHeight()
         invalidate()
         lastDraw = 0
         frameInterval = 0
@@ -422,11 +466,12 @@ class DanmakuView @JvmOverloads constructor(
         halfTextHeight = (metrics.descent - metrics.ascent) / 2f
         val measuredHeight = (2 * halfTextHeight + outline.strokeWidth) / density
         val config = OverlayConfig(
-            width / density, height / density,
+            width / density, viewportHeight / density,
             ceil(maxOf(style.sizeDp, measuredHeight / 1.4f)).toInt(),
             (style.area * 100).roundToInt(), style.blocked, style.regex,
         )
-        return LayoutSpec(config, density, Paint(paint), outline.strokeWidth / 2f, style.cacheKiB)
+        val renderer = if (rasterizeText) TextRasterizer(paint, outline, style.takeIf { load.outline }) else null
+        return LayoutSpec(config, density, Paint(paint), outline.strokeWidth / 2f, style.cacheKiB, renderer)
     }
 
     private fun accept(batch: Addition) {
@@ -434,14 +479,17 @@ class DanmakuView @JvmOverloads constructor(
         (feed as? Feed.Replay)?.probe?.delivered(queueMs)
         if (queueMs > 2000) {
             late += batch.frame.added.size
+            batch.rasters?.forEach { it?.release() }
             return
         }
         val density = resources.displayMetrics.density
         val limit = visibleLimit
         val before = sprites.size
         for (motion in batch.frame.added) {
+            val raster = batch.rasters?.get(motion.index)
             if (sprites.size >= limit) {
                 capped++
+                raster?.release()
                 continue
             }
             val item = batch.items[motion.index]
@@ -449,10 +497,11 @@ class DanmakuView @JvmOverloads constructor(
                 Sprite(
                     item.text, item.color, motion.fromX * density, motion.toX * density,
                     motion.centerY * density, batch.widthsDp[motion.index] * density,
-                    batch.motionMs, motion.durationMs,
+                    batch.motionMs, motion.durationMs, raster,
                 ),
             )
         }
+        if (sprites.size > before) updateContentHeight()
         if (!animating && sprites.size > before) {
             cancelFrame()
             invalidate()
@@ -489,7 +538,10 @@ class DanmakuView @JvmOverloads constructor(
         val uptime = SystemClock.uptimeMillis()
         frameInterval = if (lastDraw == 0L) 0 else uptime - lastDraw
         lastDraw = uptime
-        val now = clock.now(uptime)
+        // 仅对本次绘制使用对应的垂直同步时间。首帧及布局等额外重绘回退到 View 的帧时间。
+        val frameMs = drawingTime.takeIf { it > 0L } ?: uptime
+        val frameNs = if (animationFrameNs / 1_000_000L == frameMs) animationFrameNs else frameMs * 1_000_000L
+        val now = clock.atFrame(frameNs)
         val alphaByte = (style.opacity * 255).roundToInt()
         val drawOutline = load.outline
         if (drawOutline) {
@@ -500,32 +552,40 @@ class DanmakuView @JvmOverloads constructor(
         }
         val inset = outline.strokeWidth / 2f
         var earliest = Long.MAX_VALUE
+        val previousCount = sprites.size
         var i = 0
         while (i < sprites.size) {
             val item = sprites[i]
-            val elapsed = (now - item.start).coerceAtLeast(0)
+            val elapsed = (now - item.start).coerceAtLeast(0.0)
             if (elapsed >= item.duration) {
+                item.raster?.release()
                 sprites.removeAt(i)
                 continue
             }
-            val left = item.fromX + (item.toX - item.fromX) * elapsed / item.duration
+            val left = item.fromX + (item.toX - item.fromX) * elapsed.toFloat() / item.duration
             val x = left + inset
             val baseline = item.centerY + baselineOffset
-            paint.color = if (style.colored) item.argb else Color.WHITE
-            paint.alpha = alphaByte
-            if (drawOutline) {
-                canvas.drawText(item.text, x, baseline, outline)
+            val rgb = if (style.colored) item.argb else Color.WHITE
+            val ink = (rgb and 0x00ffffff) or (alphaByte shl 24)
+            if (drawOutline && item.raster?.color == ink) {
+                item.raster.draw(canvas, x, baseline, bitmapPaint)
             } else {
-                // 宽度已含两侧描边留白。底托紧随文字，共享固定项与滚动项的轨迹。
-                val backing = if (style.colored && item.darkInk) lightBacking else darkBacking
-                canvas.drawRect(left, item.centerY - halfTextHeight,
-                    left + item.width, item.centerY + halfTextHeight, backing)
+                // 旧条目在调色、调整透明度或切换节能档后，立即按当前样式绘制。
+                if (drawOutline) {
+                    canvas.drawText(item.text, x, baseline, outline)
+                } else {
+                    val backing = if (style.colored && item.darkInk) lightBacking else darkBacking
+                    canvas.drawRect(left, item.centerY - halfTextHeight,
+                        left + item.width, item.centerY + halfTextHeight, backing)
+                }
+                paint.color = ink
+                canvas.drawText(item.text, x, baseline, paint)
             }
-            canvas.drawText(item.text, x, baseline, paint)
             animating = animating || item.fromX != item.toX
-            earliest = minOf(earliest, item.duration - elapsed)
+            earliest = minOf(earliest, item.duration - elapsed.toLong())
             i++
         }
+        if (sprites.size < previousCount) updateContentHeight()
         (feed as? Feed.Replay)?.probe?.drawn(frameInterval, sprites.size)
         if (sprites.isEmpty()) lastDraw = 0
         refreshRate.prefer(if (playing && animating) preferredHz else 0f)
@@ -534,7 +594,7 @@ class DanmakuView @JvmOverloads constructor(
             return
         }
         if (animating) {
-            cadence.arm(drawingTime * 1_000_000L, effectiveFps, effectiveFps == refreshRate.rates.current)
+            cadence.arm(frameNs, effectiveFps, effectiveFps == refreshRate.rates.current)
             scheduleAnimation()
         } else {
             // 固定项只在最早的到期时间唤醒一次。

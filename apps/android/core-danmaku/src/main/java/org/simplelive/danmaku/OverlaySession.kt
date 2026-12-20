@@ -52,6 +52,7 @@ internal class LayoutSpec(
     val paint: Paint,
     val padding: Float,
     val cacheKiB: Int,
+    val rasterizer: TextRasterizer? = null,
 )
 
 internal class Addition(
@@ -60,6 +61,7 @@ internal class Addition(
     val frame: OverlayFrame,
     val motionMs: Long,
     val arrivedMs: Long,
+    val rasters: Array<RasterText?>?,
 )
 
 private class Measured(val widthDp: Float, val replacement: String?)
@@ -282,7 +284,20 @@ internal class OverlaySession(
             return
         }
         // 排版结束后宽度不再变化，投递同一列表供精简绘制复用。
-        val addition = Addition(displayed ?: items, widths, frame, start, arrived)
+        val shown = displayed ?: items
+        val rasters = epoch.rasterizer?.let { renderer ->
+            val result = arrayOfNulls<RasterText>(items.size)
+            for (motion in frame.added) {
+                if (!running || epoch !== spec) {
+                    deliveries.release()
+                    return
+                }
+                val item = shown[motion.index]
+                result[motion.index] = renderer.render(item.text, item.color)
+            }
+            result
+        }
+        val addition = Addition(shown, widths, frame, start, arrived, rasters)
         main.postAtTime({
             deliveries.release()
             if (running && epoch === spec) present(addition)

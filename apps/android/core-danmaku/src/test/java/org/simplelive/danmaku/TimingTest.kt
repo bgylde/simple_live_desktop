@@ -92,6 +92,21 @@ class TimingTest {
         }
     }
 
+    @Test fun highRefreshInterpolationPreservesFractionalMotionAcrossSpeedChanges() {
+        val normal = MotionClock(2000, 1f)
+        // 120 Hz 在整毫秒时钟上会交替前进 8、8、9 ms。位置插值应跟随真实帧间隔。
+        for (frame in 0L..120L) {
+            val ns = 2_000_000_000L + frame * 1_000_000_000L / 120
+            assertEquals(frame * 1000.0 / 120, normal.atFrame(ns), 0.000001)
+        }
+        val slow = normal.atSpeed(2100, 0.5f)
+        val paused = slow.atSpeed(2101, 0f)
+        assertEquals(100.5, paused.atFrame(3_000_000_000), 0.0)
+        val resumed = paused.atSpeed(3000, 2f)
+        assertEquals(101.5, resumed.atFrame(3_000_500_000), 0.0)
+        assertEquals(102L, resumed.now(3001))
+    }
+
     @Test
     fun changeSpeedAndPausePreserveDistance() {
         val normal = MotionClock(2000, 1f)

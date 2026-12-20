@@ -72,17 +72,25 @@ struct ReplayClock {
         self.speed = speed
     }
 
+    private func runningTime(at timestamp: Double) -> Double {
+        speed > 0 ? max(0, timestamp - anchor) : 0
+    }
+
     mutating func setSpeed(_ value: Double, at now: Double) {
-        let delta = speed > 0 ? max(0, now - anchor) : 0
+        let delta = runningTime(at: now)
         elapsed += delta
         distance += delta * speed
         anchor = now
         speed = value
     }
 
+    /// 逐帧插值保留不足一毫秒的位移。只有消息调度和跨语言布局需要整数毫秒。
+    func motionMs(at timestamp: Double) -> Double {
+        (distance + runningTime(at: timestamp) * speed) * 1000
+    }
+
     func read(_ now: Double) -> (elapsed: Int64, motion: Int64) {
-        let delta = speed > 0 ? max(0, now - anchor) : 0
-        return (Int64((elapsed + delta) * 1000), Int64((distance + delta * speed) * 1000))
+        (Int64((elapsed + runningTime(at: now)) * 1000), Int64(motionMs(at: now)))
     }
 }
 
@@ -105,9 +113,11 @@ struct ReplayStyle: Equatable {
 }
 
 struct ReplayOptions: Equatable {
+    static let defaultFPS = 60
+
     var style = ReplayStyle()
     var speed = 1.0
-    var fps = 30
+    var fps = ReplayOptions.defaultFPS
     var opacity = 0.9
     var paused = false
     var diagnostics = true

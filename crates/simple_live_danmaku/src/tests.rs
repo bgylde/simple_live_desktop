@@ -867,6 +867,7 @@ fn idle_screen_wakes_only_for_the_right_generation_and_due_messages() {
     let settings = Settings::default();
     assert_eq!(engine.frame(due, 1, FULL, settings, width).len(), 1);
     assert!(engine.screen_due(due, 1));
+    assert!(engine.animation_due(due, 1, settings));
     assert!(!engine.screen_due(due, 0));
     let end = due + Duration::from_secs(12);
     assert!(engine.frame(end, 1, FULL, settings, width).is_empty());
@@ -887,6 +888,44 @@ fn idle_screen_wakes_only_for_the_right_generation_and_due_messages() {
     assert!(!engine.screen_due(end, 1));
     assert!(engine.screen_due(end, 2));
     assert!(Engine::replay(200, 42).screen_due(now, 0));
+    assert!(Engine::replay(200, 42).animation_due(now, 0, settings));
+}
+
+#[test]
+fn fixed_overlay_reuses_the_frame_until_input_or_expiry_on_the_motion_clock() {
+    let mut engine = Engine::default();
+    engine.select(1);
+    let ms = Duration::from_millis;
+    let normal = Settings::default();
+    let fast = Settings {
+        duration: 5,
+        ..normal
+    };
+    let top = Message {
+        kind: Kind::Top,
+        ..msg(1, "顶部")
+    };
+    let bottom = Message {
+        kind: Kind::Bottom,
+        at: ms(1000),
+        ..msg(2, "底部")
+    };
+    assert_eq!(engine.ingest(ms(0), &[top, bottom]), 2);
+    assert!(engine.animation_due(ms(0), 1, normal));
+    assert_eq!(engine.frame(ms(0), 1, FULL, normal, width).len(), 1);
+    assert!(engine.screen_due(ms(999), 1));
+    assert!(!engine.animation_due(ms(999), 1, normal));
+    assert!(!engine.animation_due(ms(1000), 0, normal));
+    assert!(engine.animation_due(ms(1000), 2, normal));
+    assert!(engine.animation_due(ms(1000), 1, normal));
+    assert_eq!(engine.frame(ms(1000), 1, FULL, normal, width).len(), 2);
+    assert!(!engine.animation_due(ms(2499), 1, fast));
+    assert!(engine.animation_due(ms(2500), 1, fast));
+    assert_eq!(engine.frame(ms(2500), 1, FULL, fast, width).len(), 1);
+    assert!(!engine.animation_due(ms(2999), 1, fast));
+    assert!(engine.animation_due(ms(3000), 1, fast));
+    assert!(engine.frame(ms(3000), 1, FULL, fast, width).is_empty());
+    assert!(!engine.animation_due(ms(3000), 1, fast));
 }
 
 #[test]

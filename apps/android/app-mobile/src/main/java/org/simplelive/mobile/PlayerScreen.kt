@@ -218,12 +218,7 @@ private fun ActivePlayerMessage(session: RoomSession, modifier: Modifier) {
         expiredThrough = deadline
     }
     BoxWithConstraints(modifier.widthIn(max = 280.dp)) {
-        val visible = if (maxHeight >= 300.dp) 2 else 1
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            rows.take(visible).forEach { line ->
-                key(line.sequence) { PaidMessage(line, Modifier.fillMaxWidth()) }
-            }
-        }
+        PlayerPaidCards(if (maxHeight >= 300.dp) rows else rows.take(1))
     }
 }
 
