@@ -40,6 +40,7 @@ impl Home {
             let group = match row {
                 Row::Combo(Field::Theme) => Some("常规"),
                 Row::NewWindow => Some("播放"),
+                Row::DouyuCookie => Some("斗鱼"),
                 Row::Danmaku => Some("互动"),
                 Row::About => Some("关于"),
                 _ => None,
@@ -54,6 +55,7 @@ impl Home {
                     .into(),
                 Row::CheckUpdates if self.offline => "离线模式下无法检查更新".into(),
                 Row::CheckUpdates => self.updates.status().unwrap_or(help).to_owned().into(),
+                Row::DouyuCookie => self.douyu_cookie_help(),
                 _ => help.into(),
             };
             let p = self.palette;
@@ -107,6 +109,7 @@ impl Home {
                     Row::Combo(field) => content.child(self.options(name, field, cx)),
                     Row::FontSize | Row::Limit => content.child(self.number_box(row, w, cx)),
                     Row::Keywords => content.h(px(42.)),
+                    Row::DouyuCookie => content.child(self.douyu_cookie_controls(compact, w, cx)),
                     Row::About => content
                         .child(
                             self.button("show-log", "运行日志", row.action(), cx)
@@ -159,7 +162,11 @@ impl Home {
             }
             let last = matches!(
                 row,
-                Row::MouseBack | Row::Muted | Row::Keywords | Row::AutoUpdateCheck
+                Row::MouseBack
+                    | Row::Muted
+                    | Row::DouyuCookie
+                    | Row::Keywords
+                    | Row::AutoUpdateCheck
             );
             let mut card = div()
                 .px(px(10.))

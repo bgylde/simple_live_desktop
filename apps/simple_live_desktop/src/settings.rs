@@ -1,6 +1,7 @@
 use super::*;
 use simple_live_store::PlayerDefaults;
 mod cards;
+mod douyu_cookie;
 mod editor;
 mod keywords;
 mod migration;
@@ -188,6 +189,7 @@ pub(super) enum Row {
     NewWindow,
     Muted,
     Account,
+    DouyuCookie,
     Danmaku,
     SuperChat,
     FontSize,
@@ -213,6 +215,7 @@ const ROWS: &[Row] = &[
     Row::Combo(Field::Decoder),
     Row::Muted,
     Row::Account,
+    Row::DouyuCookie,
     Row::Danmaku,
     Row::SuperChat,
     Row::FontSize,
@@ -252,6 +255,7 @@ impl Row {
             Self::Combo(Field::Decoder) => ("视频解码器", "播放失败可尝试修改此选项"),
             Self::Muted => ("默认静音", ""),
             Self::Account => ("账号", ""),
+            Self::DouyuCookie => ("斗鱼 Cookie", ""),
             Self::Danmaku => ("弹幕", "默认开启弹幕"),
             Self::SuperChat => ("保留醒目留言", "开启后不自动清理到期醒目留言"),
             Self::FontSize => ("互动文字大小", "互动聊天字体大小"),
@@ -289,6 +293,7 @@ pub(super) enum Command {
     Step(Row, i32),
     Commit,
     Remove(String),
+    ForgetDouyuCookie,
     Project,
 }
 
@@ -298,6 +303,7 @@ pub(super) struct Form {
     revision: u64,
     waiting_for_save: bool,
     show_log: bool,
+    pub(super) douyu_cookie_saving: bool,
     start: std::time::Instant,
     events: std::collections::VecDeque<(u64, &'static str)>,
     scroll: gpui::ScrollHandle,
@@ -313,6 +319,7 @@ impl Form {
             writer,
             waiting_for_save: false,
             show_log: false,
+            douyu_cookie_saving: false,
             events: Default::default(),
             start: std::time::Instant::now(),
             revision: 0,
@@ -341,6 +348,7 @@ impl Form {
         match self.editor.as_ref().map(|(row, _)| row) {
             Some(Row::FontSize) => "文字大小",
             Some(Row::Limit) => "清理条数",
+            Some(Row::DouyuCookie) => "粘贴斗鱼网页 Cookie",
             _ => "输入关键字",
         }
     }

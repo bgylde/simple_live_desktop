@@ -181,6 +181,12 @@ fn main() -> anyhow::Result<()> {
     // 临时资料目录、离线模式与命令行直达均不触发凭据读取。
     let startup_login =
         login::startup_allowed(&args) && store.setting(login::RESUME)?.as_deref() == Some("1");
+    // 在线启动就需要斗鱼 Cookie 解锁画质；离线检查不访问系统凭据。
+    if !args.offline
+        && let Err(error) = simple_live_sites::douyu_cookie::restore()
+    {
+        eprintln!("{error}");
+    }
     let host = PlayerHost::default();
     let playback = host.clone();
     let db = Arc::new(Mutex::new(store));

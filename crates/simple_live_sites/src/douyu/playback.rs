@@ -142,6 +142,8 @@ fn endpoint(raw: &str) -> SiteResult<Url> {
         || url.port().is_some()
         || url.fragment().is_some()
         || (!url.path().ends_with(".flv") && !hls(&url))
+        // 斗鱼默认 scdn 线路使用的 edgesrv.com 只提供 rustls 不支持的
+        // TLS 1.2 静态 RSA 套件。拒绝它之后仍要尝试接口声明的其它 CDN。
         || !url.domain().is_some_and(|host| {
             (host.ends_with(".douyucdn.cn") || host.ends_with(".douyucdn2.cn"))
                 && !host.split('.').any(str::is_empty)

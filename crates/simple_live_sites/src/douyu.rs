@@ -1,4 +1,6 @@
 //! 斗鱼公开目录和直播。房间详情与取流分离，列表、关注状态都不请求播放参数。
+mod browser;
+pub mod cookie;
 mod playback;
 use crate::{
     Category, LiveSite, Page, Playback, Quality, Room, RoomEntry, SiteError, SiteResult, Source,

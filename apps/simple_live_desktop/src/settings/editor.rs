@@ -86,6 +86,20 @@ impl Home {
             return;
         };
         let value = self.input.value();
+        if row == Row::DouyuCookie {
+            match simple_live_sites::douyu_cookie::validate(&value) {
+                Ok(()) => {
+                    self.close_settings_editor();
+                    self.save_douyu_cookie(value, cx);
+                }
+                Err(error) => {
+                    self.notice = Some(error.to_string());
+                    self.input.select_all();
+                    self.input.focus.focus(w, cx);
+                }
+            }
+            return;
+        }
         let mut player = self.form.player.clone();
         let result = match row {
             Row::Keywords if !simple_live_store::valid_keyword(&value) => {
@@ -162,6 +176,12 @@ impl Home {
                     Row::Keywords | Row::Limit | Row::FontSize => {
                         return self.begin_setting(row, w, cx);
                     }
+                    Row::DouyuCookie => {
+                        if !self.form.douyu_cookie_saving {
+                            self.begin_setting(row, w, cx);
+                        }
+                        return;
+                    }
                     Row::About => {
                         self.form.show_log = !self.form.show_log;
                         self.form.scroll.scroll_to_item(self.row_index(row));
@@ -188,6 +208,10 @@ impl Home {
                 self.form.keyword_focus.clear();
                 self.select_setting(Some(Row::Keywords));
                 self.edit_defaults(player, cx);
+            }
+            Command::ForgetDouyuCookie => {
+                self.select_setting(Some(Row::DouyuCookie));
+                self.forget_douyu_cookie(cx);
             }
             Command::Project if !self.offline => cx.open_url(env!("CARGO_PKG_REPOSITORY")),
             _ => {}
@@ -351,13 +375,20 @@ mod tests {
         for offline in [false, true] {
             let after = next_row(offline, Some(Row::Muted), 1);
             let before = next_row(offline, Some(Row::Danmaku), -1);
+            assert!(before == Row::DouyuCookie);
             if offline {
-                assert!(after == Row::Danmaku && before == Row::Muted);
+                assert!(after == Row::DouyuCookie);
+                assert!(next_row(true, Some(Row::DouyuCookie), 1) == Row::Danmaku);
+                assert!(next_row(true, Some(Row::DouyuCookie), -1) == Row::Muted);
                 assert!(!rows(true).any(|r| r == Row::Account));
             } else {
-                assert!(after == Row::Account && before == Row::Account);
-                assert!(next_row(false, Some(after), 1) == Row::Danmaku);
-                assert!(next_row(false, Some(before), -1) == Row::Muted);
+                assert!(after == Row::Account);
+                assert!(next_row(false, Some(after), 1) == Row::DouyuCookie);
+                assert!(next_row(false, Some(Row::DouyuCookie), 1) == Row::Danmaku);
+                assert!(next_row(false, Some(Row::Danmaku), -1) == Row::DouyuCookie);
+                assert!(next_row(false, Some(Row::DouyuCookie), -1) == Row::Account);
+                assert!(next_row(false, Some(Row::Account), -1) == Row::Muted);
+                assert!(next_row(false, Some(after), -1) == Row::Muted);
             }
             let last = if cfg!(windows) {
                 Row::Report

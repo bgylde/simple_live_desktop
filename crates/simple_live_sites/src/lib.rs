@@ -12,6 +12,7 @@ pub mod share;
 
 pub use douyin::{DirectoryCover, Douyin, DouyinChat, DouyinGuest};
 pub use douyu::Douyu;
+pub use douyu::cookie as douyu_cookie;
 pub use huya::{Huya, huya_channel};
 
 use std::{fmt, sync::atomic::AtomicBool};
