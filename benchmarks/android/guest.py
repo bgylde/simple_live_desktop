@@ -41,7 +41,7 @@ FAILURES = (
     "当前选项未聚焦", "方向键未切至相邻选项", "操作时原线路已变化，不能作为切换对照",
     "选择窗口未关闭", "选择结果未返回", "未取得所选画质的新票据", "切换线路时票据已刷新",
     "房间或票据已变化", SOURCE_FALLBACK, QUALITY_FALLBACK, QUALITY_RESTORED, "推荐页无可用公开直播，停止该站本轮检查",
-    "需要独立访客会话", "请使用独立的调试包",
+    "分类页无可用公开直播，停止该站本轮检查", "需要独立访客会话", "请使用独立的调试包",
 )
 FAILURE_STAGE = r"(OPEN|READ|DEMUX|DECODER|VIDEO_OUTPUT|AUDIO_OUTPUT|OUTPUT_START|OUTPUT|WATCHDOG|END_OF_INPUT|DEMO)"
 FAILURE_REASON = (
@@ -199,7 +199,8 @@ def option_index(value):
     return int(value)
 
 
-def read_report(output, site, quality_index=None, source_index=None, backend=None, room_index=None):
+def read_report(output, site, quality_index=None, source_index=None, backend=None, room_index=None,
+                category_index=None):
     """丢弃原始输出、异常、窗口文本和未知行。保留失败前已完成的阶段。"""
     if site not in SITES:
         raise ValueError("未知站点")
@@ -208,7 +209,13 @@ def read_report(output, site, quality_index=None, source_index=None, backend=Non
     awaiting_backend = backend is not None
     if room_index is not None and (type(room_index) is not int or not 1 <= room_index <= 32):
         raise ValueError("推荐序号无效")
-    expected_site = f"SLGUEST 站点 {site}" + (f" 推荐序号 {room_index}" if room_index else "")
+    if category_index is not None and (type(category_index) is not int or not 1 <= category_index <= 32):
+        raise ValueError("分类序号无效")
+    expected_site = f"SLGUEST 站点 {site}"
+    if category_index is not None:
+        expected_site += f" 分类序号 {category_index} 房间序号 {room_index or 1}"
+    elif room_index is not None:
+        expected_site += f" 推荐序号 {room_index}"
     requested = {"画质": quality_index, "线路": source_index}
     if any(i is not None and (type(i) is not int or not 1 <= i <= 32) for i in requested.values()):
         raise ValueError("指定序号无效")
@@ -393,6 +400,8 @@ def read_report(output, site, quality_index=None, source_index=None, backend=Non
         result["requested_backend"] = backend
     if room_index is not None:
         result["room_index"] = room_index
+    if category_index is not None:
+        result["category_index"] = category_index
     if failure_state is not None:
         result["failure_state"] = failure_state
     return result
@@ -406,6 +415,7 @@ def main():
     cli.add_argument("--mute", action="store_true", help="只静音本轮播放器，保留音频解码和设备音量")
     cli.add_argument("--quality-index", type=option_index, help="指定画质序号（1 至 32），默认选相邻项")
     cli.add_argument("--room-index", type=option_index, help="单独指定首页正在直播的第几个公开房间（1 至 32），不自动遍历")
+    cli.add_argument("--category-index", type=option_index, help="改用公开分类列表中指定分类的首页（1 至 32），默认用推荐页")
     cli.add_argument("--source-index", type=option_index, help="指定换画质后的线路序号（1 至 32），默认选相邻项")
     cli.add_argument("--check-build", nargs="?", type=Path, const=OUT / "build", metavar="目录",
                      help="核对已装应用和测试包，默认使用 target/android/build，可指定单架构构建根目录")
@@ -420,7 +430,8 @@ def main():
                     sys.exit("已安装 TV 包或测试包与本机构建不同，本次未联网。")
     now = dt.datetime.now(dt.timezone.utc)
     extras = ["-e", "guestMuted", "true"] if args.mute else []
-    for key, value in (("roomIndex", args.room_index), ("qualityIndex", args.quality_index), ("sourceIndex", args.source_index),
+    for key, value in (("roomIndex", args.room_index), ("categoryIndex", args.category_index),
+                       ("qualityIndex", args.quality_index), ("sourceIndex", args.source_index),
                        ("guestBackend", args.backend)):
         if value is not None:
             extras.extend(("-e", key, str(value)))
@@ -432,7 +443,7 @@ def main():
         raise
     report = {**info, "utc": now.isoformat(), "mute_requested": args.mute,
               **read_report(result.decode("utf-8", "replace"), args.site, args.quality_index, args.source_index,
-                            args.backend, args.room_index)}
+                            args.backend, args.room_index, args.category_index)}
     path = OUT / "guest" / f"{now:%Y%m%dT%H%M%S%fZ}-{args.site}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

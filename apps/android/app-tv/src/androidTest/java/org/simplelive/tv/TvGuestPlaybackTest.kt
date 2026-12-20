@@ -317,7 +317,7 @@ internal abstract class TvPlaybackScenario {
 
 }
 
-/** 仅显式指定单个站点时联网。使用隔离的 Debug 应用，推荐页只取一个公开房间。 */
+/** 仅显式指定单个站点时联网。使用隔离的 Debug 应用，从推荐页或指定分类只取一个公开房间。 */
 @RunWith(AndroidJUnit4::class)
 internal class TvGuestPlaybackTest : TvPlaybackScenario() {
     override fun report(message: String) {
@@ -336,6 +336,7 @@ internal class TvGuestPlaybackTest : TvPlaybackScenario() {
         val quality = target("qualityIndex")
         val source = target("sourceIndex")
         val ordinal = target("roomIndex")
+        val category = target("categoryIndex")
         val requested = if (!args.containsKey("guestBackend")) null else when (args.getString("guestBackend")) {
             "MEDIA3" -> Backend.MEDIA3
             "RUST_FLV" -> Backend.RUST_FLV
@@ -344,15 +345,22 @@ internal class TvGuestPlaybackTest : TvPlaybackScenario() {
         }
         check(inst.targetContext.packageName == "com.xycz.simple_live_tv.debug") { "请使用独立的调试包" }
         if (site == "bilibili") check(!biliSignedIn()) { "需要独立访客会话" }
-        report("站点 $site" + (ordinal?.let { " 推荐序号 $it" } ?: ""))
+        val selection = if (category != null) " 分类序号 $category 房间序号 ${ordinal ?: 1}"
+            else ordinal?.let { " 推荐序号 $it" }.orEmpty()
+        report("站点 $site$selection")
         if (quality != null || source != null) report("指定 画质 ${quality ?: 0} 线路 ${source ?: 0}")
         if (requested != null) report("请求后端 ${requested.name}")
         val room = runCatching {
+            val area = category?.let { index ->
+                SiteRequest().use { it.categories(site).getOrNull(index - 1) } ?: return@runCatching null
+            }
             SiteRequest().use { req ->
-                req.recommend(site, 1).rooms.asSequence().filter { it.live && it.site == site }
+                val page = if (area == null) req.recommend(site, 1) else req.categoryRooms(site, area, 1)
+                page.rooms.asSequence().filter { it.live && it.site == site }
                     .elementAtOrNull((ordinal ?: 1) - 1)
             }
-        }.getOrNull() ?: error("推荐页无可用公开直播，停止该站本轮检查")
+        }.getOrNull() ?: error(if (category == null) "推荐页无可用公开直播，停止该站本轮检查"
+            else "分类页无可用公开直播，停止该站本轮检查")
         launch(room, backend = requested ?: Backend.MEDIA3, muted = args.getString("guestMuted", "false").toBooleanStrict())
         val initial = playing(null, "起播")
         describe("起播", initial, requested)

@@ -28,6 +28,13 @@ class GuestSourcePlanTest(unittest.TestCase):
         self.assertFalse(guest.read_report(lines, "huya")["test_ok"])
         with self.assertRaises(ValueError):
             guest.read_report(lines, "huya", room_index=33)
+        category = lines.replace("推荐序号 2", "分类序号 3 房间序号 1")
+        self.assertTrue(guest.read_report(category, "huya", category_index=3)["test_ok"])
+        self.assertFalse(guest.read_report(category, "huya", category_index=2)["test_ok"])
+        self.assertFalse(guest.read_report(category, "huya", room_index=2, category_index=3)["test_ok"])
+        self.assertFalse(guest.read_report(lines, "huya", room_index=2, category_index=3)["test_ok"])
+        with self.assertRaises(ValueError):
+            guest.read_report(category, "huya", category_index=0)
 
     initial = record("起播", 1, "1/3", "1/1")
     order = "SLGUEST 选线 画质 总数 3 顺序 3,2,1"
