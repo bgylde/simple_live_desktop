@@ -69,7 +69,7 @@ internal class Preferences(
     val adaptiveOverlay get() = flag("adaptiveOverlay", true)
     private val overlayFps get() = number("fps", DanmakuStyle.FPS_AUTO).coerceAtLeast(DanmakuStyle.FPS_AUTO)
     val backend get() = when {
-        BuildConfig.DEBUG && flag("rustFlv") -> Backend.RUST_FLV
+        flag("rustFlv") -> Backend.RUST_FLV
         // 仅未选过播放器时使用新默认值，保留用户手选 Media3 写入的 false。
         flag("codec", true) -> Backend.MEDIA_CODEC
         else -> Backend.MEDIA3
@@ -141,7 +141,7 @@ internal class Preferences(
         val players = buildList {
             add(Backend.MEDIA3 to "Media3")
             add(Backend.MEDIA_CODEC to "MediaCodec · AVC/AAC FLV（默认）")
-            if (BuildConfig.DEBUG) add(Backend.RUST_FLV to "Rust FLV + MediaCodec · 调试")
+            add(Backend.RUST_FLV to "Rust FLV + MediaCodec · AVC/HEVC")
         }
         val selected = players.indexOfFirst { it.first == backend }
         if (!hevcSample) option("播放器", players[selected].second.substringBefore(" ·")) {
@@ -171,8 +171,8 @@ internal class Preferences(
                 }
             }
         }
-        if (BuildConfig.DEBUG && (hevcSample ||
-            (backend == Backend.RUST_FLV && android.os.Build.VERSION.SDK_INT >= 29))) {
+        if ((BuildConfig.DEBUG && hevcSample) ||
+            (backend == Backend.RUST_FLV && android.os.Build.VERSION.SDK_INT >= 29)) {
             val label = if (hevcSample) "HEVC 软件解码回退 · 仅本地样本" else "HEVC 软件解码回退"
             val allowed = if (hevcSample) allowHevcSampleSoftware else allowHevcSoftware
             fun setAllowed(value: Boolean) {
