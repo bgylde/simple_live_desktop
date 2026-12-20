@@ -50,7 +50,7 @@ internal class SourceFormats(
     private val fallbackHls: Boolean,
     sourceHls: List<Boolean>,
 ) {
-    private val flags = sourceHls.toList()
+    val flags = sourceHls.toList()
 
     fun hls(index: Int) = flags.getOrNull(index) ?: fallbackHls
 
@@ -133,6 +133,8 @@ internal class PlaybackPlan {
     var canRestoreQuality = false
         private set
     private var trial = false
+    private var previousCompatible = false
+    private var previousSoftwareOnly = false
     var paused = false
     var background = false
     private var count = 0
@@ -163,12 +165,19 @@ internal class PlaybackPlan {
             attempt = 0
             paused = false
         }
+        if (change == QualityChange.TRIAL && !trial) {
+            previousCompatible = compatible
+            previousSoftwareOnly = softwareOnly
+        }
         this.index = index
         this.count = count
         order = sourceOrder.toList()
         restart()
         trial = change == QualityChange.TRIAL
         if (change == QualityChange.RESTORE) {
+            // 旧画质可能只有兼容后端或经用户许可的软解才能出画。
+            compatible = previousCompatible
+            softwareOnly = previousSoftwareOnly
             // 原画质只试一次。正常稳定播放后才恢复预算。
             failures = ATTEMPT_LIMIT - 1
             recovery = previous.copy(automaticRetries = previous.automaticRetries + 1, qualityRestored = true)

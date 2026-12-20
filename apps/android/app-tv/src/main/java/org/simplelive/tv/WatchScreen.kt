@@ -287,6 +287,8 @@ internal class WatchScreen(
             return
         }
         requests.run(load, target, old, { error ->
+            if (change && !requests.canRefresh) discardPreviousQuality()
+            if (change && restorePreviousQuality(playback)) return@run
             // 手选画质也可能取代在途的降档。失败后不能把旧终态一直显示成恢复中。
             if (change && playback.phase == Phase.FAILED && playback.canLowerQuality) {
                 phase = Phase.FAILED
@@ -308,10 +310,12 @@ internal class WatchScreen(
                 controls()
             }
         }) { result ->
-            discardPreviousQuality()
-            if (change && !load.lowering && old?.ticket != null && result.ticket != null &&
-                presentedSource >= 0 && old.room.key == result.room.key &&
-                old.qualities.getOrNull(qualityIndex)?.id != load.quality) {
+            // 连续选档时中间档可能从未出画。只保留最后一张真正出画的同房票据。
+            if (!change || load.lowering || result.ticket == null || old?.room?.key != result.room.key) {
+                discardPreviousQuality()
+            } else if (old.ticket != null && presentedSource >= 0 &&
+                old.qualities.getOrNull(qualityIndex)?.id != load.quality && phase != Phase.FAILED) {
+                discardPreviousQuality()
                 previousQuality = PreviousQuality(old, qualityIndex, presentedSource)
             }
             room = result.room
@@ -329,7 +333,7 @@ internal class WatchScreen(
                     if (previousQuality != null) QualityChange.TRIAL else QualityChange.NONE)
                 overlay.showChat(handle, previous = if (change) old?.ticket else null)
             }
-            if (change && previousQuality == null) old?.ticket?.close()
+            if (change && previousQuality?.entry !== old) old?.ticket?.close()
         }
     }
 
@@ -371,6 +375,8 @@ internal class WatchScreen(
         generation++
         chosenQuality = null
         ticket = saved.entry
+        room = saved.entry.room
+        readFollow(saved.entry)
         qualityIndex = saved.quality
         switchSource(saved.source, true, change = QualityChange.RESTORE)
         overlay.showChat(checkNotNull(saved.entry.ticket), previous = failed)
@@ -390,7 +396,7 @@ internal class WatchScreen(
         }
         if (event.phase == Phase.FAILED) {
             if (restorePreviousQuality(event)) return
-            discardPreviousQuality()
+            if (!busy || !event.canRestoreQuality) discardPreviousQuality()
         }
         val lower = requests.lower(ticket, qualityIndex, event)
         val changedQuality = event.recovery.qualityFallbacks != playback.recovery.qualityFallbacks
@@ -408,6 +414,7 @@ internal class WatchScreen(
         pauseButton?.let { if (it.text != pauseLabel) it.text = pauseLabel }
         if (phase == Phase.PLAYING) {
             presentedSource = event.sourceIndex
+            if (bar.isVisible && event.recovery.qualityRestored) updateControlSummary()
             discardPreviousQuality()
             val target = ticket?.room
             if (target != null) chosenQuality?.let {
@@ -475,7 +482,7 @@ internal class WatchScreen(
         }
         val quality = ticket?.qualities?.getOrNull(qualityIndex)?.label?.let {
             when {
-                playback.recovery.qualityRestored -> "$it（已恢复原画质）"
+                playback.recovery.qualityRestored && presentedSource >= 0 -> "$it（已恢复原画质）"
                 playback.recovery.qualityFallbacks > 0 -> "$it（自动降档）"
                 else -> it
             }
@@ -617,6 +624,7 @@ internal class WatchScreen(
     private fun localVideo() = ticket == null && (demo == "flv" || demo == "hls" || demo == "channels" || hevcSample)
 
     private fun configurePlayer(restart: Boolean = false) {
+        if (restart) discardPreviousQuality()
         if (restart && requests.pending?.lowering == true) {
             // 先取消旧故障的选档，再投递配置。等待控制线程回调会让迟到票据抢先交接。
             generation++

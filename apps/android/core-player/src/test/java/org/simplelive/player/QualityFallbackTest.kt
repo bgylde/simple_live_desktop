@@ -40,6 +40,31 @@ class QualityFallbackTest {
         }
     }
 
+    @Test fun restoredQualityReturnsToTheBackendThatActuallyPresented() {
+        val plan = PlaybackPlan()
+        plan.open(0, 1)
+        plan.begin()
+        assertTrue(plan.recover(container, Backend.RUST_FLV))
+        plan.begin()
+        plan.presented()
+        assertTrue(plan.compatible)
+        plan.open(0, 1, true, QualityChange.TRIAL)
+        plan.begin()
+        assertFalse(plan.compatible)
+        // 尚未出画即再次选档，仍需回到最初成功的兼容路径。
+        plan.open(0, 1, true, QualityChange.TRIAL)
+        plan.begin()
+        val rejected = PlaybackIssue(FailureStage.OPEN, FailureReason.UNSUPPORTED, detail = "redirect_origin")
+        assertFalse(plan.recover(rejected, Backend.RUST_FLV))
+        assertTrue(plan.canRestoreQuality)
+        plan.open(0, 1, true, QualityChange.RESTORE)
+        assertTrue(plan.compatible)
+        plan.begin()
+        plan.presented()
+        plan.stable()
+        assertTrue(plan.recover(PlaybackIssue(FailureStage.READ, FailureReason.NETWORK), Backend.MEDIA3))
+    }
+
     @Test fun exhaustsCompatibilityAndSourcesBeforeSpendingTheLastAttemptOnQuality() {
         val plan = PlaybackPlan()
         plan.open(0, 2)
