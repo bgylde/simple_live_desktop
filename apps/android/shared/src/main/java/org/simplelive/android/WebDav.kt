@@ -63,6 +63,7 @@ internal class WebDav(
     private val host: ComponentActivity,
     private val library: Library,
     private val transport: DavTransport = NativeDav,
+    private val onUploaded: () -> Unit = {},
     private val onChanged: (Kind?) -> Unit = {},
 ) {
     private val television = webDavUsesRemote(host.resources.configuration.uiMode, host.packageManager::hasSystemFeature)
@@ -160,6 +161,18 @@ internal class WebDav(
     })
 
     fun menu() = menu(null)
+
+    fun connect() {
+        if (host.isFinishing || host.isDestroyed) return
+        stop()
+        form()
+    }
+
+    fun exportZip() {
+        if (host.isFinishing || host.isDestroyed) return
+        stop()
+        save { it.listBackup() }
+    }
 
     fun menu(parent: (() -> Unit)?) {
         if (host.isFinishing || host.isDestroyed) return
@@ -393,6 +406,7 @@ internal class WebDav(
                     .setPositiveButton("重新预览") { _, _ -> form() })
             } else failed(error)
         }, release = { plan.close() }) {
+            onUploaded()
             finish("服务器已确认上传")
         }
     }

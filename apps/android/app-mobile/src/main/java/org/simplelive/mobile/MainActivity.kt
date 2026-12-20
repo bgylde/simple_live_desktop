@@ -1,87 +1,116 @@
 package org.simplelive.mobile
 
 import android.app.PictureInPictureParams
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.util.Rational
 import androidx.activity.ComponentActivity
-import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import org.simplelive.android.Account
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
+import androidx.core.view.WindowCompat
 import org.simplelive.android.Exchange
 import org.simplelive.android.WebDav
-
-private val colors = darkColorScheme(
-    primary = Color(0xFF74D8FF),
-    onPrimary = Color(0xFF05283D),
-    primaryContainer = Color(0xFF183E57),
-    onPrimaryContainer = Color(0xFFC7EFFF),
-    secondary = Color(0xFFBED2E9),
-    secondaryContainer = Color(0xFF203D53),
-    onSecondaryContainer = Color(0xFFAEECFF),
-    background = Color(0xFF0C1421),
-    surface = Color(0xFF101C2B),
-    surfaceVariant = Color(0xFF18283A),
-    onSurface = Color(0xFFF0F5FC),
-    onBackground = Color(0xFFF0F5FC),
-    onSurfaceVariant = Color(0xFFAABED2)
-)
 
 class MainActivity : ComponentActivity() {
     private val app get() = application as MobileApp
     private lateinit var exchange: Exchange
     private lateinit var dav: WebDav
-    private lateinit var account: Account
     private var pip by mutableStateOf(false)
-    private var settings by mutableStateOf(false)
+    private var sharedText by mutableStateOf<String?>(null)
+    private var addresses by mutableStateOf<String?>(null)
     private var started = false
     private var leaving: RoomSession? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val bars = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
-        enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
-        exchange = Exchange(this, app.library)
-        dav = WebDav(this, app.library)
-        account = Account(this)
+        enableEdgeToEdge()
+        exchange = Exchange(this, app.library, showCode = { addresses = it })
+        dav = WebDav(this, app.library, onUploaded = { app.recordDavTransfer(upload = true) }) {
+            if (it != null) app.recordDavTransfer(upload = false)
+        }
         val sample = if (BuildConfig.DEBUG) intent.getStringExtra("demo")?.takeIf { it == "flv" || it == "hls" } else null
+        if (savedInstanceState == null) receiveShare(intent)
         if (sample != null && app.session == null && savedInstanceState == null) app.open(null, sample)
         setContent {
-            MaterialTheme(colorScheme = colors) {
+            MobileTheme(app) {
                 val current = app.session
-                Surface(Modifier.fillMaxSize(), color = colors.background, contentColor = colors.onBackground) {
-                    if (sample == null) {
-                        Home(app, onSettings = { settings = true },
-                            modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing))
-                    } else if (current == null) {
-                        LaunchedEffect(Unit) { finish() }
+                val light = MaterialTheme.colorScheme.surface.luminance() > .5f
+                SideEffect {
+                    WindowCompat.getInsetsController(window, window.decorView).apply {
+                        isAppearanceLightStatusBars = light
+                        isAppearanceLightNavigationBars = light
                     }
-                    if (current != null) key(current) {
-                        PlayerScreen(current, pip, supportsPip(), { enterPip(current) }) { app.exit(current) }
-                    }
-                    if (settings) {
-                        SettingsDialog(app, { settings = false }, account::show, exchange::menu, dav::menu)
+                }
+                CompositionLocalProvider(LocalFold provides rememberFold(this)) {
+                    Surface(Modifier.fillMaxSize()) {
+                        if (sample == null) {
+                            Home(app, exchange, dav, sharedText) { sharedText = null }
+                            if (current == null) FirstRunStatement(app)
+                            addresses?.let { value ->
+                                AlertDialog(onDismissRequest = { addresses = null },
+                                    properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
+                                    title = { Text("局域网同步") },
+                                    text = {
+                                        Column(Modifier.verticalScroll(rememberScrollState())) {
+                                            SyncQrCode(value)
+                                            Text("用同一局域网内的 Simple Live 扫码连接")
+                                        }
+                                    },
+                                    confirmButton = { TextButton(onClick = { addresses = null }) { Text("关闭") } })
+                            }
+                        } else if (current == null) {
+                            LaunchedEffect(Unit) { finish() }
+                        }
+                        if (current != null) key(current) {
+                            PlayerScreen(current, pip, supportsPip(), { enterPip(current) }) { app.exit(current) }
+                            if (sharedText != null && !pip) AlertDialog(
+                                onDismissRequest = { sharedText = null },
+                                title = { Text("打开分享内容？") },
+                                text = { Text("将停止当前播放并前往链接解析。") },
+                                confirmButton = { TextButton(onClick = { app.exit(current) }) { Text("前往") } },
+                                dismissButton = { TextButton(onClick = { sharedText = null }) { Text("取消") } },
+                            )
+                        }
                     }
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        receiveShare(intent)
+    }
+
+    private fun receiveShare(intent: Intent) {
+        if (intent.action != Intent.ACTION_SEND || intent.type != "text/plain") return
+        val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+        intent.removeExtra(Intent.EXTRA_TEXT)
+        if (text.isNullOrBlank() || text.length > 8192) app.notice("分享内容为空或过长")
+        else sharedText = text
     }
 
     private fun supportsPip() = Build.VERSION.SDK_INT >= 26 &&
@@ -130,7 +159,7 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         started = false
         leaving = null
-        account.stop()
+        addresses = null
         exchange.stop()
         dav.stop()
         app.session?.hide()

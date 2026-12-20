@@ -18,7 +18,7 @@ use crate::{
     http,
 };
 use player_net::LiveStream;
-use reqwest::Url;
+use reqwest::{Url, header::HeaderValue};
 use serde_json::{Value, json};
 use std::{collections::HashSet, sync::atomic::AtomicBool};
 
@@ -41,8 +41,28 @@ pub(super) fn quality_rank(id: &str) -> Option<u64> {
         .map(|index| index as u64)
 }
 
-#[derive(Clone, Copy, Default)]
-pub struct Douyin;
+#[derive(Clone, Default)]
+pub struct Douyin {
+    ttwid: Option<HeaderValue>,
+}
+
+impl Douyin {
+    pub const GUEST: Self = Self { ttwid: None };
+
+    /// 仅显式配置的当前访客使用。访客标识只发往本站直播间及其同源互动接口。
+    pub fn with_ttwid(input: Vec<u8>) -> SiteResult<Self> {
+        let input = zeroize::Zeroizing::new(input);
+        let raw = std::str::from_utf8(&input).map_err(|_| SiteError::InvalidInput)?;
+        let value = raw.strip_prefix("ttwid=").unwrap_or(raw);
+        if value.trim_end_matches('=').is_empty() || value.trim_end_matches('=').contains('=') {
+            return Err(SiteError::InvalidInput);
+        }
+        let cookie = guest::visitor_cookie(value).ok_or(SiteError::InvalidInput)?;
+        Ok(Self {
+            ttwid: Some(cookie),
+        })
+    }
+}
 
 fn denied(s: &str) -> bool {
     let s = s.to_ascii_lowercase();
@@ -539,9 +559,14 @@ fn room_info(doc: &str, expected: u64) -> SiteResult<Value> {
     Ok(info)
 }
 
-fn web_room(id: &str, cancel: &AtomicBool, resolve: bool) -> SiteResult<Value> {
+fn web_room(
+    id: &str,
+    cancel: &AtomicBool,
+    resolve: bool,
+    visitor: Option<&HeaderValue>,
+) -> SiteResult<Value> {
     let expected = positive(id)?;
-    let doc = http::html(WEB, id, cancel)?;
+    let (doc, _) = guest::page(id, cancel, visitor)?;
     let mut info = room_info(&doc, expected)?;
     if resolve && number(&info["room"]["status"]) == Some(2) {
         resolve_streams(&doc, &mut info)?;
@@ -871,7 +896,11 @@ fn tracks(info: &Value) -> SiteResult<Vec<(Quality, Vec<Source>)>> {
     }
 }
 
-fn playback(room: &Room, cancel: &AtomicBool) -> SiteResult<Vec<(Quality, Vec<Source>)>> {
+fn playback(
+    room: &Room,
+    cancel: &AtomicBool,
+    visitor: Option<&HeaderValue>,
+) -> SiteResult<Vec<(Quality, Vec<Source>)>> {
     http::check(cancel)?;
     if room.site != SITE || room.id.len() > 16 {
         return Err(SiteError::InvalidInput);
@@ -879,7 +908,7 @@ fn playback(room: &Room, cancel: &AtomicBool) -> SiteResult<Vec<(Quality, Vec<So
     if !room.live {
         return Err(SiteError::Offline);
     }
-    tracks(&web_room(&room.id, cancel, true)?)
+    tracks(&web_room(&room.id, cancel, true, visitor)?)
 }
 
 fn initial(info: &Value) -> SiteResult<Playback> {
@@ -917,10 +946,11 @@ fn with_interaction(info: &Value) -> SiteResult<(Playback, Option<DouyinChat>, V
 
 fn guest_playback(
     id: &str,
+    visitor: Option<&HeaderValue>,
     cancel: &AtomicBool,
 ) -> SiteResult<(Playback, Option<Interaction>, Vec<Source>)> {
     let id = web_id(id, cancel)?;
-    let (doc, cookie) = guest::page(&id, cancel)?;
+    let (doc, cookie) = guest::page(&id, cancel, visitor)?;
     let mut info = room_info(&doc, positive(&id)?)?;
     if number(&info["room"]["status"]) == Some(2) {
         resolve_streams(&doc, &mut info)?;
@@ -965,8 +995,13 @@ fn web_id(id: &str, cancel: &AtomicBool) -> SiteResult<String> {
     Ok(stable_id(&info)?.to_string())
 }
 
-fn lookup(id: &str, cancel: &AtomicBool, resolve: bool) -> SiteResult<Value> {
-    web_room(&web_id(id, cancel)?, cancel, resolve)
+fn lookup(
+    id: &str,
+    cancel: &AtomicBool,
+    resolve: bool,
+    visitor: Option<&HeaderValue>,
+) -> SiteResult<Value> {
+    web_room(&web_id(id, cancel)?, cancel, resolve, visitor)
 }
 
 impl LiveSite for Douyin {
@@ -1020,15 +1055,18 @@ impl LiveSite for Douyin {
     }
 
     fn room_detail(&self, id: &str, cancel: &AtomicBool) -> SiteResult<Room> {
-        metadata(&lookup(id, cancel, false)?, false)
+        metadata(&lookup(id, cancel, false, self.ttwid.as_ref())?, false)
     }
 
     fn live_status(&self, id: &str, cancel: &AtomicBool) -> SiteResult<bool> {
-        live_state(&lookup(id, cancel, false)?["room"], false)
+        live_state(
+            &lookup(id, cancel, false, self.ttwid.as_ref())?["room"],
+            false,
+        )
     }
 
     fn start_playback(&self, id: &str, cancel: &AtomicBool) -> SiteResult<Playback> {
-        let session = initial(&lookup(id, cancel, true)?)?;
+        let session = initial(&lookup(id, cancel, true, self.ttwid.as_ref())?)?;
         http::check(cancel)?;
         Ok(session)
     }
@@ -1038,16 +1076,16 @@ impl LiveSite for Douyin {
         id: &str,
         cancel: &AtomicBool,
     ) -> SiteResult<(Playback, Option<Interaction>)> {
-        guest_playback(id, cancel).map(|(session, chat, _)| (session, chat))
+        guest_playback(id, self.ttwid.as_ref(), cancel).map(|(session, chat, _)| (session, chat))
     }
 
     fn open_ticket(&self, id: &str, cancel: &AtomicBool) -> SiteResult<(RoomEntry, Vec<Source>)> {
-        let (session, chat, additional) = guest_playback(id, cancel)?;
+        let (session, chat, additional) = guest_playback(id, self.ttwid.as_ref(), cancel)?;
         Ok((RoomEntry::Playable(session, chat), additional))
     }
 
     fn qualities(&self, room: &Room, cancel: &AtomicBool) -> SiteResult<Vec<Quality>> {
-        Ok(playback(room, cancel)?
+        Ok(playback(room, cancel, self.ttwid.as_ref())?
             .into_iter()
             .map(|(q, _)| q)
             .collect())
@@ -1059,7 +1097,7 @@ impl LiveSite for Douyin {
         quality: &Quality,
         cancel: &AtomicBool,
     ) -> SiteResult<Vec<Source>> {
-        playback(room, cancel)?
+        playback(room, cancel, self.ttwid.as_ref())?
             .into_iter()
             .find(|(q, _)| q.id == quality.id)
             .map(|(_, lines)| lines)

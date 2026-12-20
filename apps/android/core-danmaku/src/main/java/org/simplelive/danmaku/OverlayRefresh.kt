@@ -42,6 +42,24 @@ private fun ratesFor(display: Display?): OverlayRates {
 
 fun availableOverlayFps(display: Display?): List<Int> = ratesFor(display).choices()
 
+data class OverlayFpsOption(val fps: Int, val label: String)
+
+/** 手机和 TV 共用同一组选项。换屏后保留手动选择，画布只在当前屏幕能力内绘制。 */
+fun overlayFpsOptions(display: Display?, selected: Int): List<OverlayFpsOption> =
+    overlayFpsOptions(availableOverlayFps(display), selected)
+
+internal fun overlayFpsOptions(fixed: List<Int>, selected: Int): List<OverlayFpsOption> {
+    val rates = (fixed + selected + DanmakuStyle.FPS_AUTO).distinct().sorted()
+    return rates.map { fps ->
+        val label = when {
+            fps == DanmakuStyle.FPS_AUTO -> "自动 · 跟随屏幕刷新率"
+            fps !in fixed -> "$fps FPS（受当前屏幕限制）"
+            else -> "$fps FPS"
+        }
+        OverlayFpsOption(fps, label)
+    }
+}
+
 /** 只在屏幕或档位变化时查询显示模式，不在绘制循环里查询系统服务。 */
 internal class OverlayRefresh(private val view: View, private val changed: () -> Unit) :
     DisplayManager.DisplayListener {

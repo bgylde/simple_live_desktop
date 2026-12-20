@@ -58,6 +58,8 @@ pub struct Room {
     pub online: u64,
     pub live: bool,
     pub introduction: String,
+    /// 平台给出的本场直播开始时间，Unix 秒。只在请求结果中使用。
+    pub live_started_at: Option<i64>,
 }
 
 /// 按子分区扁平排列，父分区 ID 和名称用于分组显示。
@@ -181,6 +183,11 @@ pub trait LiveSite: Send + Sync {
     ) -> SiteResult<Page>;
     fn recommend(&self, page: u32, cancel: &AtomicBool) -> SiteResult<Page>;
     fn search(&self, keyword: &str, page: u32, cancel: &AtomicBool) -> SiteResult<Page>;
+    /// 主播搜索可返回未开播的房间，不能用直播间标题搜索代替。
+    fn search_anchors(&self, _: &str, _: u32, cancel: &AtomicBool) -> SiteResult<Page> {
+        http::check(cancel)?;
+        Err(SiteError::Unsupported)
+    }
     fn room_detail(&self, id: &str, cancel: &AtomicBool) -> SiteResult<Room>;
     /// 关注列表只需要开播状态。站点可省略额外的身份、头像等请求。
     fn live_status(&self, id: &str, cancel: &AtomicBool) -> SiteResult<bool> {
@@ -189,6 +196,10 @@ pub trait LiveSite: Send + Sync {
             return Err(SiteError::Malformed);
         }
         Ok(room.live)
+    }
+    /// 开播时长必须来自同一次状态查询，缺少开播时间时不追加请求。
+    fn follow_status(&self, id: &str, cancel: &AtomicBool) -> SiteResult<(bool, Option<i64>)> {
+        Ok((self.live_status(id, cancel)?, None))
     }
     /// 同一响应能提供多种数据的站点覆盖此方法，后续换档仍获取新地址。
     fn start_playback(&self, id: &str, cancel: &AtomicBool) -> SiteResult<Playback> {

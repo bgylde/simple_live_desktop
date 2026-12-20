@@ -208,8 +208,37 @@ impl PlaybackTicket {
     }
 }
 
+/// 宿主仅在用户选择复制时提供系统剪贴板写入器。不得将内容存入页面状态、日志或历史。
+#[uniffi::export(callback_interface)]
+pub trait LinkClipboard: Send + Sync {
+    fn write_link(&self, value: String) -> bool;
+}
+
 #[uniffi::export]
 impl PlaybackTicket {
+    pub fn copy_link(
+        &self,
+        index: i32,
+        clipboard: Box<dyn LinkClipboard>,
+    ) -> Result<bool, LiveError> {
+        let source = self
+            .playback
+            .sources
+            .get(index as usize)
+            .ok_or(LiveError::InvalidInput)?;
+        Ok(source
+            .stream
+            .copy_link_for_user(|value| clipboard.write_link(value.to_owned())))
+    }
+
+    pub fn live_started_at(&self) -> Option<i64> {
+        self.playback.room.live_started_at
+    }
+
+    pub fn introduction(&self) -> String {
+        self.playback.room.introduction.clone()
+    }
+
     /// 站点声明的编码提示，顺序与本票据的 sources 和 reader(index) 一致。
     /// 不打开媒体，不返回地址、头部或原始字段。实际编码须由播放器核验。
     pub fn video_codecs(&self) -> Vec<SourceVideoCodec> {

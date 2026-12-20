@@ -1,4 +1,4 @@
-//! B 站扫码登录。所有操作仅由用户显式触发，需在后台线程调用。
+//! B 站扫码、网页登录和手动 Cookie 登录。所有操作仅由用户显式触发，需在后台线程调用。
 //! 扫码、确认、保存、恢复和忘记是分开的操作。没有自动登录、凭据导出或刷新。
 use crate::{SiteError, SiteResult, bilibili, fields, http};
 use reqwest::{
@@ -200,6 +200,16 @@ impl QrLogin {
 }
 
 impl Session {
+    /// 仅处理用户本次明确提交的 Cookie，复用扫码后的官方账号校验。
+    pub fn from_cookie(input: Vec<u8>, cancel: &AtomicBool) -> Result<Self> {
+        let input = Zeroizing::new(input);
+        check(cancel)?;
+        let raw = std::str::from_utf8(&input).map_err(|_| AccountError::Malformed)?;
+        let (ticket, expected) = submitted_cookie(raw)?;
+        drop(input);
+        Self::verify(&Network, ticket, expected, cancel)
+    }
+
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -329,11 +339,34 @@ impl Session {
 
 // 只读 API 仅需会话 Cookie。不保留 CSRF、刷新令牌、页面跳转 URL 或其他 Set-Cookie。
 fn confirmed_cookie(headers: &HeaderMap) -> Result<(Zeroizing<String>, Option<u64>)> {
+    let items = headers.get_all(header::SET_COOKIE).iter().map(|header| {
+        let raw = header.to_str().map_err(|_| AccountError::Malformed)?;
+        raw.split(';').next().ok_or(AccountError::Malformed)
+    });
+    session_parts(items)
+}
+
+fn submitted_cookie(raw: &str) -> Result<(Zeroizing<String>, Option<u64>)> {
+    if raw.len() > 16384 || raw.chars().any(char::is_control) {
+        return Err(AccountError::Malformed);
+    }
+    let raw = raw.trim();
+    let raw = raw.strip_prefix("Cookie:").unwrap_or(raw);
+    session_parts(
+        raw.split(';')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(Ok),
+    )
+}
+
+fn session_parts<'a>(
+    items: impl Iterator<Item = Result<&'a str>>,
+) -> Result<(Zeroizing<String>, Option<u64>)> {
     let mut ticket = None;
     let mut id = None;
-    for header in headers.get_all(header::SET_COOKIE) {
-        let raw = header.to_str().map_err(|_| AccountError::Malformed)?;
-        let item = raw.split(';').next().ok_or(AccountError::Malformed)?;
+    for item in items {
+        let item = item?;
         let (key, value) = item.split_once('=').ok_or(AccountError::Malformed)?;
         match key.trim() {
             "SESSDATA" if ticket.is_none() => ticket = Some(validated_ticket(value)?),
@@ -345,6 +378,27 @@ fn confirmed_cookie(headers: &HeaderMap) -> Result<(Zeroizing<String>, Option<u6
         }
     }
     Ok((ticket.ok_or(AccountError::Malformed)?, id))
+}
+
+#[test]
+fn submitted_cookie_retains_only_one_matching_session() {
+    let (ticket, expected) =
+        submitted_cookie("Cookie: x=unused; SESSDATA=sample%2Fabc==; DedeUserID=42;").unwrap();
+    assert_eq!(expected, Some(42));
+    assert_eq!(ticket.as_str(), "sample%2Fabc==");
+    for invalid in [
+        "",
+        "DedeUserID=42",
+        "SESSDATA=x; SESSDATA=x",
+        "SESSDATA=x\r\ny=1",
+        "SESSDATA=x; DedeUserID=0",
+    ] {
+        assert!(submitted_cookie(invalid).is_err());
+    }
+    assert!(matches!(
+        Session::from_cookie(Vec::new(), &AtomicBool::new(true)),
+        Err(AccountError::Cancelled)
+    ));
 }
 
 fn validated_ticket(value: &str) -> Result<Zeroizing<String>> {

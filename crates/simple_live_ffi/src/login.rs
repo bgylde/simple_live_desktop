@@ -1,4 +1,4 @@
-//! 访客为默认身份。只有扫码页仍有效并接收确认结果时才切换当前账号。
+//! 访客为默认身份。只有账号页仍有效并接收确认结果时才切换当前账号。
 //! 默认仅内存登录。用户显式选择保存或恢复时才调用平台安全存储适配器。
 use crate::{LiveError, SiteRequest, check};
 use qrcode::{Color, QrCode};
@@ -6,6 +6,50 @@ use simple_live_sites::account::{AccountError, LoginPoll, QrLogin, Session, Vaul
 use std::sync::{Arc, Mutex};
 
 static ACTIVE: Mutex<Option<Session>> = Mutex::new(None);
+static DOUYIN_VISITOR: Mutex<Option<simple_live_sites::Douyin>> = Mutex::new(None);
+
+pub(super) fn current_visitor(site: &str) -> Result<Option<simple_live_sites::Douyin>, LiveError> {
+    if site != "douyin" {
+        return Ok(None);
+    }
+    Ok(DOUYIN_VISITOR
+        .lock()
+        .map_err(|_| LiveError::Storage)?
+        .clone())
+}
+
+/// 输入仅解析一次。平台完成加密保存后再切换，写入失败时仍沿用旧配置。
+#[derive(uniffi::Object)]
+pub struct DouyinVisitor(simple_live_sites::Douyin);
+
+#[uniffi::export]
+impl DouyinVisitor {
+    #[uniffi::constructor]
+    pub fn new(value: Vec<u8>) -> Result<Arc<Self>, LiveError> {
+        Ok(Arc::new(Self(simple_live_sites::Douyin::with_ttwid(
+            value,
+        )?)))
+    }
+
+    pub fn apply(&self) -> Result<(), LiveError> {
+        *DOUYIN_VISITOR.lock().map_err(|_| LiveError::Storage)? = Some(self.0.clone());
+        Ok(())
+    }
+}
+
+#[uniffi::export]
+pub fn douyin_clear_visitor() -> Result<(), LiveError> {
+    DOUYIN_VISITOR
+        .lock()
+        .map_err(|_| LiveError::Storage)?
+        .take();
+    Ok(())
+}
+
+#[uniffi::export]
+pub fn douyin_custom_visitor() -> bool {
+    DOUYIN_VISITOR.lock().is_ok_and(|visitor| visitor.is_some())
+}
 
 impl From<AccountError> for LiveError {
     fn from(error: AccountError) -> Self {
@@ -32,6 +76,15 @@ pub(super) fn current(site: &str) -> Result<Option<Session>, LiveError> {
 #[uniffi::export]
 pub fn bili_signed_in() -> bool {
     ACTIVE.lock().is_ok_and(|active| active.is_some())
+}
+
+#[uniffi::export]
+pub fn bili_display_name() -> Option<String> {
+    ACTIVE
+        .lock()
+        .ok()?
+        .as_ref()
+        .map(|session| session.name().to_owned())
 }
 
 #[uniffi::export]
@@ -142,6 +195,13 @@ impl SiteRequest {
         })
     }
 
+    /// 网页登录和手动提交走同一验证路径，不直接覆盖当前账号。
+    pub fn bili_verify_cookie(&self, cookie: Vec<u8>) -> Result<Arc<BiliLogin>, LiveError> {
+        let session = Session::from_cookie(cookie, &self.cancel)?;
+        check(&self.cancel)?;
+        Ok(BiliLogin::pending(session))
+    }
+
     pub fn bili_save(&self, vault: Box<dyn BiliVault>) -> Result<(), LiveError> {
         check(&self.cancel)?;
         let session = current("bilibili")?.ok_or(LiveError::Expired)?;
@@ -156,17 +216,21 @@ impl SiteRequest {
     ) -> Result<Option<Arc<BiliLogin>>, LiveError> {
         let session = Session::restore_with(&PlatformVault(vault), &self.cancel)?;
         check(&self.cancel)?;
-        Ok(session.map(|session| {
-            Arc::new(BiliLogin {
-                qr: None,
-                confirmed: Mutex::new(Some(session)),
-            })
-        }))
+        Ok(session.map(BiliLogin::pending))
     }
 
     pub fn bili_forget(&self, vault: Box<dyn BiliVault>) -> Result<(), LiveError> {
         Session::forget_in(&PlatformVault(vault), &self.cancel)?;
         bili_sign_out()
+    }
+}
+
+impl BiliLogin {
+    fn pending(session: Session) -> Arc<Self> {
+        Arc::new(Self {
+            qr: None,
+            confirmed: Mutex::new(Some(session)),
+        })
     }
 }
 

@@ -279,13 +279,13 @@ internal class Account(private val activity: Activity, private val logo: Int = 0
     }
 }
 
-private fun BiliCode.clear() {
+internal fun BiliCode.clear() {
     modules.fill(0)
     login.close()
 }
 
 /** 每个模块占用整数像素。点阵不经过图片加载器、临时文件或缓存。 */
-private class CodeView(activity: Activity) : View(activity) {
+internal class CodeView(activity: Activity) : View(activity) {
     private val paint = Paint().apply { color = Color.BLACK }
     init {
         visibility = GONE

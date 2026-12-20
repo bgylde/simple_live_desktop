@@ -152,9 +152,19 @@ impl LiveSite for Bilibili {
         search::rooms(keyword, page, cancel)
     }
 
+    fn search_anchors(&self, keyword: &str, page: u32, cancel: &AtomicBool) -> SiteResult<Page> {
+        search::anchors(keyword, page, cancel)
+    }
+
     fn live_status(&self, id: &str, cancel: &AtomicBool) -> SiteResult<bool> {
         let (id, info) = room_info(id, cancel)?;
         Ok(catalog::status(&info, id)?.1)
+    }
+
+    fn follow_status(&self, id: &str, cancel: &AtomicBool) -> SiteResult<(bool, Option<i64>)> {
+        let (id, info) = room_info(id, cancel)?;
+        let live = catalog::status(&info, id)?.1;
+        Ok((live, catalog::started_at(&info, live)))
     }
 
     fn room_detail(&self, id: &str, cancel: &AtomicBool) -> SiteResult<Room> {
@@ -221,9 +231,17 @@ impl LiveSite for Session {
         self.check_active()?;
         Bilibili.search(keyword, page, cancel)
     }
+    fn search_anchors(&self, keyword: &str, page: u32, cancel: &AtomicBool) -> SiteResult<Page> {
+        self.check_active()?;
+        Bilibili.search_anchors(keyword, page, cancel)
+    }
     fn room_detail(&self, id: &str, cancel: &AtomicBool) -> SiteResult<Room> {
         self.check_active()?;
         Bilibili.room_detail(id, cancel)
+    }
+    fn follow_status(&self, id: &str, cancel: &AtomicBool) -> SiteResult<(bool, Option<i64>)> {
+        self.check_active()?;
+        Bilibili.follow_status(id, cancel)
     }
     fn qualities(&self, room: &Room, cancel: &AtomicBool) -> SiteResult<Vec<Quality>> {
         playback::qualities(&play(Some(self), room, "10000", cancel)?)

@@ -35,6 +35,31 @@ fn metadata(room: RoomInfo) -> Room {
     }
 }
 
+fn stored_room(row: Room) -> RoomInfo {
+    RoomInfo {
+        site: row.site,
+        id: row.id,
+        anchor: row.anchor,
+        title: row.title,
+        avatar: row.avatar,
+        cover: row.cover,
+        online: 0,
+        live: false,
+    }
+}
+
+#[derive(uniffi::Record)]
+pub struct WatchInfo {
+    pub room: RoomInfo,
+    pub watched_at: String,
+}
+
+#[derive(uniffi::Record)]
+pub struct WatchPage {
+    pub records: Vec<WatchInfo>,
+    pub has_more: bool,
+}
+
 fn storage<T>(_: T) -> LiveError {
     LiveError::Storage
 }
@@ -243,10 +268,7 @@ impl LiveLibrary {
     }
 
     pub fn rooms(&self, history: bool, page: i32) -> Result<RoomPage, LiveError> {
-        let number = u32::try_from(page)
-            .ok()
-            .filter(|n| *n > 0)
-            .ok_or(LiveError::InvalidInput)?;
+        let number = super::page_number(page)?;
         let window = self
             .db()?
             .library_page(history, number, 48)
@@ -256,18 +278,38 @@ impl LiveLibrary {
             rooms: window
                 .rows
                 .into_iter()
-                .map(|(row, _)| RoomInfo {
-                    site: row.site,
-                    id: row.id,
-                    anchor: row.anchor,
-                    title: row.title,
-                    avatar: row.avatar,
-                    cover: row.cover,
-                    online: 0,
-                    live: false,
+                .map(|(row, _)| stored_room(row))
+                .collect(),
+        })
+    }
+
+    pub fn watch_history(&self, page: i32) -> Result<WatchPage, LiveError> {
+        let number = super::page_number(page)?;
+        let window = self
+            .db()?
+            .library_display_window(true, number, 1, 120)
+            .map_err(storage)?;
+        Ok(WatchPage {
+            has_more: window.number as usize * 120 < window.total,
+            records: window
+                .rows
+                .into_iter()
+                .map(|(row, time)| WatchInfo {
+                    room: stored_room(row),
+                    watched_at: time.unwrap_or_default(),
                 })
                 .collect(),
         })
+    }
+
+    pub fn clear_history(&self) -> Result<(), LiveError> {
+        self.db()?.clear_history().map_err(storage)
+    }
+
+    pub fn save_favorite_tags(&self, expected: Vec<u8>, data: Vec<u8>) -> Result<(), LiveError> {
+        self.db()?
+            .save_local_tags(&expected, &data)
+            .map_err(storage)
     }
 
     pub fn follow(&self, room: RoomInfo, enabled: bool) -> Result<(), LiveError> {
@@ -1176,8 +1218,14 @@ mod tests {
         drop(db);
         let db = open();
         assert_eq!(db.rooms(false, 1).unwrap().rooms.len(), 1);
+        let records = db.watch_history(1).unwrap().records;
+        assert_eq!(records[0].room.id, row.id);
+        assert!(!records[0].watched_at.is_empty());
         db.forget(row.site.clone(), row.id.clone()).unwrap();
         assert!(db.rooms(true, 1).unwrap().rooms.is_empty());
+        db.watched(row.clone()).unwrap();
+        db.clear_history().unwrap();
+        assert!(db.watch_history(1).unwrap().records.is_empty());
         assert!(db.followed(row.site, row.id).unwrap());
     }
 }

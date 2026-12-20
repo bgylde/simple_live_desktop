@@ -10,7 +10,7 @@ import android.content.SharedPreferences
 import android.widget.EditText
 import androidx.activity.ComponentActivity
 import org.simplelive.danmaku.DanmakuStyle
-import org.simplelive.danmaku.availableOverlayFps
+import org.simplelive.danmaku.overlayFpsOptions
 import org.simplelive.danmaku.validPatterns
 import org.simplelive.player.Backend
 import org.simplelive.player.BufferProfile
@@ -210,18 +210,9 @@ internal class Preferences(
         mapped(PhoneOption.OPACITY)
         val fps = overlayFps
         option("弹幕刷新率", if (fps == DanmakuStyle.FPS_AUTO) "自动" else "$fps FPS") {
-            val fixed = availableOverlayFps(host.window.decorView.display)
-            // 更换显示器后保留已选档位，实际绘制由画布按当前屏幕限制。
-            val rates = (fixed + fps + DanmakuStyle.FPS_AUTO).distinct().sorted()
-            val labels = rates.map {
-                when {
-                    it == DanmakuStyle.FPS_AUTO -> "自动 · 跟随屏幕刷新率"
-                    it !in fixed -> "$it FPS（受当前屏幕限制）"
-                    else -> "$it FPS"
-                }
-            }
-            choices("弹幕刷新率", labels, rates.indexOf(fps)) {
-                editOption { data.edit().putInt("fps", rates[it]).apply() }
+            val rates = overlayFpsOptions(host.window.decorView.display, fps)
+            choices("弹幕刷新率", rates.map { it.label }, rates.indexOfFirst { it.fps == fps }) {
+                editOption { data.edit().putInt("fps", rates[it].fps).apply() }
                 changed()
             }
         }

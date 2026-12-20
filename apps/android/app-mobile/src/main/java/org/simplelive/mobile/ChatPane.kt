@@ -36,15 +36,8 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import org.simplelive.danmaku.ChatLine
 
-private val chatBackground = Color(0xFF0C1421)
-private val chatText = Color(0xFFF0F5FC)
-private val nickname = Color(0xFF98ADC4)
-private val chatAccent = Color(0xFF74D8FF)
-
-/** 宿主按到达顺序追加有界历史。付费留言单独置顶，滚动位置只跟随普通聊天。 */
 @Composable
-internal fun ChatPane(lines: List<ChatLine>, modifier: Modifier = Modifier) {
-    val messages = lines.filter { it.superChat == null }
+internal fun activePaid(lines: List<ChatLine>): List<ChatLine> {
     var expiredThrough by remember { mutableLongStateOf(0) }
     val now = maxOf(expiredThrough, System.currentTimeMillis() / 1000)
     val pinned = lines.filter { (it.superChat?.endTime ?: 0L) > now }.asReversed()
@@ -56,7 +49,14 @@ internal fun ChatPane(lines: List<ChatLine>, modifier: Modifier = Modifier) {
             expiredThrough = deadline
         }
     }
-    Column(modifier.fillMaxSize().background(chatBackground)) {
+    return pinned
+}
+
+/** 宿主按到达顺序追加有界历史。付费留言单独置顶，滚动位置只跟随普通聊天。 */
+@Composable
+internal fun ChatPane(lines: List<ChatLine>, pinned: List<ChatLine>, appearance: ChatAppearance) {
+    val messages = lines.filter { it.superChat == null }
+    Column(Modifier.fillMaxSize()) {
         if (pinned.isNotEmpty()) {
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
@@ -71,14 +71,14 @@ internal fun ChatPane(lines: List<ChatLine>, modifier: Modifier = Modifier) {
             if (messages.isEmpty()) {
                 EmptyChat(Modifier.align(Alignment.Center))
             } else {
-                ChatHistory(messages)
+                ChatHistory(messages, appearance)
             }
         }
     }
 }
 
 @Composable
-private fun BoxScope.ChatHistory(messages: List<ChatLine>) {
+private fun BoxScope.ChatHistory(messages: List<ChatLine>, appearance: ChatAppearance) {
     val list = rememberLazyListState()
     var following by remember { mutableStateOf(true) }
     // 仅在滚动开始或结束时改变跟随状态。插入和裁剪历史也会改变索引，不能视为用户操作。
@@ -97,18 +97,22 @@ private fun BoxScope.ChatHistory(messages: List<ChatLine>) {
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
     ) {
         items(messages.asReversed(), key = { it.sequence }) { line ->
+            val bubble = if (appearance.bubbles) Modifier.background(
+                MaterialTheme.colorScheme.surfaceContainerHigh,
+                RoundedCornerShape(0.dp, 12.dp, 12.dp, 12.dp)
+            ).padding(horizontal = 12.dp, vertical = 4.dp) else Modifier.fillMaxWidth()
             Text(
                 text = buildAnnotatedString {
-                    withStyle(SpanStyle(color = nickname)) {
+                    withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant)) {
                         append(line.user.ifBlank { "访客" })
-                        append("　")
+                        append("：")
                     }
                     append(line.text)
                 },
-                modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
-                color = chatText,
-                fontSize = 15.sp,
-                lineHeight = 22.sp,
+                modifier = Modifier.padding(vertical = appearance.gap.dp).then(bubble),
+                color = MaterialTheme.colorScheme.onSurface,
+                fontSize = appearance.size.sp,
+                lineHeight = (appearance.size * 1.4f).sp,
             )
         }
     }
@@ -119,7 +123,6 @@ private fun BoxScope.ChatHistory(messages: List<ChatLine>) {
                 list.requestScrollToItem(0)
             },
             modifier = Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 8.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = chatAccent, contentColor = chatBackground),
             contentPadding = PaddingValues(horizontal = 14.dp),
         ) {
             Icon(Icons.Default.KeyboardArrowDown, contentDescription = null)
@@ -130,8 +133,11 @@ private fun BoxScope.ChatHistory(messages: List<ChatLine>) {
 }
 
 @Composable
-private fun PaidMessage(line: ChatLine, modifier: Modifier) {
+internal fun PaidMessage(line: ChatLine, modifier: Modifier) {
     val paid = checkNotNull(line.superChat)
+    val chatAccent = MaterialTheme.colorScheme.primary
+    val chatBackground = MaterialTheme.colorScheme.surface
+    val chatText = MaterialTheme.colorScheme.onSurface
     var expanded by remember { mutableStateOf(false) }
     val gradient = Brush.horizontalGradient(listOf(
         lerp(chatBackground, Color(line.color), .32f),
@@ -159,7 +165,6 @@ private fun PaidMessage(line: ChatLine, modifier: Modifier) {
     if (expanded) {
         AlertDialog(
             onDismissRequest = { expanded = false },
-            containerColor = Color(0xFF152337),
             title = { Text("${line.user}　¥${paid.price}", color = chatAccent, maxLines = 2,
                 overflow = TextOverflow.Ellipsis) },
             text = { Text(line.text, color = chatText, modifier = Modifier.verticalScroll(rememberScrollState())) },
@@ -172,6 +177,7 @@ private fun PaidMessage(line: ChatLine, modifier: Modifier) {
 
 @Composable
 private fun EmptyChat(modifier: Modifier) {
+    val chatAccent = MaterialTheme.colorScheme.primary
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         Canvas(Modifier.size(38.dp)) {
             val d = size.minDimension
@@ -187,6 +193,6 @@ private fun EmptyChat(modifier: Modifier) {
             repeat(3) { drawCircle(chatAccent, d * .045f, Offset(d * (.33f + it * .17f), .46f * d)) }
         }
         Spacer(Modifier.height(10.dp))
-        Text("等待聊天消息", color = nickname, fontSize = 14.sp)
+        Text("等待聊天消息", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
     }
 }

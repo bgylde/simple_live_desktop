@@ -34,8 +34,12 @@ class BiliCredentials(context: Context) {
     }
 }
 
+// 站点层序列化为 8 字节账号 ID 和 1～2048 字节凭据。
+internal class AndroidBiliVault(context: Context, alias: String) :
+    AndroidSecretFile(context, alias, 9..2056), BiliVault
+
 /** AndroidKeyStore 持有密钥。备份目录之外的文件仅含版本、随机 IV、密文和认证标签。 */
-internal class AndroidBiliVault(context: Context, private val alias: String) : BiliVault {
+internal open class AndroidSecretFile(context: Context, private val alias: String, private val sizes: IntRange) {
     private val file = AtomicFile(File(context.noBackupFilesDir, alias))
     private var restored: ByteArray? = null
 
@@ -59,9 +63,9 @@ internal class AndroidBiliVault(context: Context, private val alias: String) : B
         }
     }
 
-    override fun store(secret: ByteArray): Boolean = synchronized(lock) {
+    fun store(secret: ByteArray): Boolean = synchronized(lock) {
         try {
-            require(secret.size in SECRET_SIZE)
+            require(secret.size in sizes)
             val cipher = Cipher.getInstance(TRANSFORM)
             cipher.init(Cipher.ENCRYPT_MODE, key(create = true))
             cipher.updateAAD(alias.toByteArray())
@@ -87,7 +91,7 @@ internal class AndroidBiliVault(context: Context, private val alias: String) : B
     }
 
     /** 空数组表示没有记录。任何读取或认证失败都返回 null，不覆盖旧文件。 */
-    override fun load(): ByteArray? = synchronized(lock) {
+    fun load(): ByteArray? = synchronized(lock) {
         clear()
         try {
             val stream = try {
@@ -97,7 +101,7 @@ internal class AndroidBiliVault(context: Context, private val alias: String) : B
             }
             val envelope = stream.use {
                 val size = it.channel.size()
-                require(size - 1 - IV_SIZE - TAG_SIZE in SECRET_SIZE)
+                require(size - 1 - IV_SIZE - TAG_SIZE in sizes)
                 ByteArray(size.toInt()).also { bytes -> DataInputStream(it).readFully(bytes) }
             }
             require(envelope[0].toInt() == VERSION)
@@ -112,7 +116,7 @@ internal class AndroidBiliVault(context: Context, private val alias: String) : B
         }
     }
 
-    override fun remove(): Boolean = synchronized(lock) {
+    fun remove(): Boolean = synchronized(lock) {
         clear()
         try {
             val keys = keyStore()
@@ -131,8 +135,6 @@ internal class AndroidBiliVault(context: Context, private val alias: String) : B
 
     private companion object {
         val lock = Any()
-        // 与站点层序列化的 8 字节账号 ID 和 1～2048 字节凭据一致。
-        val SECRET_SIZE = 9..2056
         const val VERSION = 1
         const val IV_SIZE = 12
         const val TAG_SIZE = 16

@@ -5,6 +5,7 @@ import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Typeface
 import android.os.Build
 import android.os.Looper
 import android.os.SystemClock
@@ -35,6 +36,7 @@ data class DanmakuStyle(
     val regex: List<String> = emptyList(),
     val colored: Boolean = true,
     val cacheKiB: Int = 96,
+    val fontWeight: Int = 400,
 ) {
     companion object {
         /** 只用于持久化选择，实际帧率由当前显示器决定。 */
@@ -180,6 +182,7 @@ class DanmakuView @JvmOverloads constructor(
             opacity = value.opacity.coerceIn(0.1f, 1f),
             fps = if (value.fps == DanmakuStyle.FPS_AUTO) value.fps else value.fps.coerceAtLeast(10),
             cacheKiB = value.cacheKiB.coerceIn(0, 96),
+            fontWeight = value.fontWeight.coerceIn(100, 900),
             blocked = value.blocked.toList(),
             regex = value.regex.toList(),
         )
@@ -187,7 +190,8 @@ class DanmakuView @JvmOverloads constructor(
         style = next
         if (old.fps != next.fps) updateCadence()
         if (!old.enabled && next.enabled) (feed as? Feed.Live)?.status?.enable()
-        if (old.enabled != next.enabled || old.sizeDp != next.sizeDp || old.area != next.area ||
+        if (old.enabled != next.enabled || old.sizeDp != next.sizeDp || old.fontWeight != next.fontWeight ||
+            old.area != next.area ||
             old.blocked != next.blocked || old.regex != next.regex || old.cacheKiB != next.cacheKiB
         ) {
             refresh()
@@ -396,6 +400,18 @@ class DanmakuView @JvmOverloads constructor(
 
     private fun layoutSpec(): LayoutSpec {
         val density = resources.displayMetrics.density
+        // 同一字重同时用于工作线程测量、填充和描边，旧系统按最相近的系统字体回退。
+        val weight = style.fontWeight
+        paint.typeface = when {
+            weight == 400 -> null
+            Build.VERSION.SDK_INT >= 28 -> Typeface.create(Typeface.DEFAULT, weight, false)
+            weight <= 200 -> Typeface.create("sans-serif-thin", Typeface.NORMAL)
+            weight < 400 -> Typeface.create("sans-serif-light", Typeface.NORMAL)
+            weight < 600 -> Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            weight < 800 -> Typeface.DEFAULT_BOLD
+            else -> Typeface.create("sans-serif-black", Typeface.NORMAL)
+        }
+        outline.typeface = paint.typeface
         paint.textSize = style.sizeDp * density
         paint.applyTextLocales(resources.configuration)
         outline.applyTextLocales(resources.configuration)

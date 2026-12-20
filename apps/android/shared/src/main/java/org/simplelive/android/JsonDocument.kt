@@ -7,7 +7,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
-/** 一次 SAF 列表读取。文件提供器可能阻塞在打开、读取或关闭，均不能占用主线程或数据库线程。 */
+/** 一次 SAF 文档读取。文件提供器可能阻塞在打开、读取或关闭，均不能占用主线程或数据库线程。 */
 internal class JsonDocument(private val cancelOpen: () -> Unit) {
     class TooLarge : IOException()
 
@@ -18,7 +18,8 @@ internal class JsonDocument(private val cancelOpen: () -> Unit) {
         if (cancelled.get()) throw IOException()
     }
 
-    fun read(open: () -> InputStream): ByteArray {
+    fun read(maxBytes: Int = MAX_BYTES, open: () -> InputStream): ByteArray {
+        require(maxBytes in 1..MAX_BYTES)
         checkActive()
         val stream = open()
         active.set(stream)
@@ -27,13 +28,13 @@ internal class JsonDocument(private val cancelOpen: () -> Unit) {
             val buffer = ByteArray(8192)
             while (true) {
                 checkActive()
-                // 达到上限后只读一个字节，区分恰好 8 MiB 和超限。
-                val limit = minOf(buffer.size, MAX_BYTES - data.size() + 1)
+                // 达到上限后只读一个字节，区分恰好等于上限和超限。
+                val limit = minOf(buffer.size, maxBytes - data.size() + 1)
                 val count = stream.read(buffer, 0, limit)
                 checkActive()
                 if (count == -1) return data.toByteArray()
                 if (count !in 1..limit) throw IOException()
-                if (data.size() + count > MAX_BYTES) throw TooLarge()
+                if (data.size() + count > maxBytes) throw TooLarge()
                 data.write(buffer, 0, count)
             }
         } finally {
@@ -50,9 +51,9 @@ internal class JsonDocument(private val cancelOpen: () -> Unit) {
         }
     }
 
-    private companion object {
+    companion object {
         const val MAX_BYTES = 8 * 1024 * 1024
-        val closer = Executors.newFixedThreadPool(2) { task ->
+        private val closer = Executors.newFixedThreadPool(2) { task ->
             Thread(task, "SimpleLive-Document-Close").apply { isDaemon = true }
         }
     }

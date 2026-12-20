@@ -36,6 +36,11 @@ pub(super) fn categories(data: &Value) -> SiteResult<Vec<Category>> {
     Ok(result)
 }
 
+pub(super) fn started_at(value: &Value, live: bool) -> Option<i64> {
+    crate::fields::live_started_at(&value["live_start_time"], live)
+        .or_else(|| crate::fields::live_started_at(&value["live_time"], live))
+}
+
 fn room(value: &Value, id: u64, live: bool) -> Room {
     let title = text(&value["title"], 256);
     Room {
@@ -56,6 +61,7 @@ fn room(value: &Value, id: u64, live: bool) -> Room {
         online: number(&value["online"]).unwrap_or_default(),
         live,
         introduction: text(&value["description"], 1024),
+        live_started_at: started_at(value, live),
     }
 }
 

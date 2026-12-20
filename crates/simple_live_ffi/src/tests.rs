@@ -12,6 +12,27 @@ fn mobile_core_contract_is_v2() {
     assert_eq!(core_api_version(), 2);
 }
 
+#[test]
+fn resolve_share_returns_only_the_room_identity() {
+    let request = SiteRequest::new();
+    let room = request
+        .resolve_share("【主播】https://live.bilibili.com/123?source=example")
+        .unwrap()
+        .unwrap();
+    assert_eq!((room.site.as_str(), room.id.as_str()), ("bilibili", "123"));
+    assert!(request.resolve_share("普通关键词").unwrap().is_none());
+    assert!(
+        request
+            .resolve_share("https://example.invalid/123")
+            .is_err()
+    );
+    request.cancel();
+    assert!(matches!(
+        request.resolve_share("123"),
+        Err(LiveError::Cancelled)
+    ));
+}
+
 fn fixture(stream: LiveStream) -> RoomEntry {
     RoomEntry::try_from(sites::RoomEntry::Playable(
         sites::Playback {

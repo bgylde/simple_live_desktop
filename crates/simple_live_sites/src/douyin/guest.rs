@@ -1,4 +1,4 @@
-//! 抖音公开房间的一次性访客上下文。只向同源的只读接口发送本次响应里的 ttwid。
+//! 抖音公开房间的一次性访客上下文。仅允许一个 ttwid，来自本次响应或用户显式配置。
 use super::{WEB, check_access, embedded, http, number, positive};
 use crate::{SiteError, SiteResult};
 use reqwest::{
@@ -34,8 +34,14 @@ fn session_cookie(headers: &HeaderMap) -> Option<HeaderValue> {
             .strip_prefix("ttwid=")
     });
     let value = values.next()?;
-    if values.next().is_some()
-        || value.is_empty()
+    if values.next().is_some() {
+        return None;
+    }
+    visitor_cookie(value)
+}
+
+pub(super) fn visitor_cookie(value: &str) -> Option<HeaderValue> {
+    if value.is_empty()
         || value.len() > 1024
         || !value
             .bytes()
@@ -43,21 +49,29 @@ fn session_cookie(headers: &HeaderMap) -> Option<HeaderValue> {
     {
         return None;
     }
-    let mut cookie = HeaderValue::from_str(&format!("ttwid={value}")).ok()?;
+    let raw = zeroize::Zeroizing::new(format!("ttwid={value}"));
+    let mut cookie = HeaderValue::from_str(&raw).ok()?;
     cookie.set_sensitive(true);
     Some(cookie)
 }
 
-pub(super) fn page(id: &str, cancel: &AtomicBool) -> SiteResult<(String, Option<HeaderValue>)> {
+pub(super) fn page(
+    id: &str,
+    cancel: &AtomicBool,
+    visitor: Option<&HeaderValue>,
+) -> SiteResult<(String, Option<HeaderValue>)> {
     positive(id)?;
     http::wait(cancel, async {
-        let response = http::client()?
+        let mut request = http::client()?
             .get(format!("{WEB}{id}"))
-            .header(header::REFERER, WEB)
-            .send()
-            .await
-            .map_err(http::network)?;
-        let cookie = session_cookie(response.headers());
+            .header(header::REFERER, WEB);
+        if let Some(cookie) = visitor {
+            request = request.header(header::COOKIE, cookie.clone());
+        }
+        let response = request.send().await.map_err(http::network)?;
+        let cookie = visitor
+            .cloned()
+            .or_else(|| session_cookie(response.headers()));
         let bytes = http::read_body(response, cancel).await?;
         Ok((
             String::from_utf8(bytes).map_err(|_| SiteError::Malformed)?,
@@ -116,7 +130,7 @@ impl DouyinGuest {
         {
             return Err(SiteError::InvalidInput);
         }
-        // 字段与 rust-srec 的公开 IM 握手及原房间协议对照。没有用户账号或浏览器 Cookie。
+        // 字段与 rust-srec 的公开 IM 握手及原房间协议对照。不携带用户账号及其他 Cookie。
         let response = self
             .client
             .get(FETCH)

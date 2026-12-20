@@ -15,14 +15,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.core.view.updateLayoutParams
 import org.simplelive.android.AdaptiveOverlay
 import org.simplelive.android.followPlayback
 import org.simplelive.android.LiveApp
 import org.simplelive.android.RoomLoad
 import org.simplelive.android.RoomRequests
 import org.simplelive.android.publicMessage
+import org.simplelive.bridge.DouyinCredentials
 import org.simplelive.bridge.Library
 import org.simplelive.danmaku.ChatLine
+import org.simplelive.danmaku.DanmakuStyle
 import org.simplelive.danmaku.DanmakuView
 import org.simplelive.danmaku.appendChat
 import org.simplelive.player.LivePlayer
@@ -36,6 +39,15 @@ internal val RoomInfo.key get() = "$site:$id"
 internal val RoomInfo.name get() = anchor.ifBlank { title.ifBlank { id } }
 
 class MobileApp : LiveApp() {
+    override fun onCreate() {
+        super.onCreate()
+        // 仅在用户选择过“加密保存并使用”后恢复。读取密钥和初始化绑定均放在后台。
+        DouyinCredentials.initialize(this) {
+            notice("抖音配置恢复失败，暂用默认访客。可在账号管理中重新配置。")
+        }
+    }
+
+    internal val playbackLog by lazy { Diagnostics(this) }
     internal val library by lazy {
         Library(filesDir.resolve("library.db").path) { notice(it.publicMessage()) }
     }
@@ -61,11 +73,14 @@ class MobileApp : LiveApp() {
 
 /** 每次进房只有一个播放器。Activity 和听直播服务均引用同一会话。 */
 internal class RoomSession(
-    private val app: MobileApp,
+    val app: MobileApp,
     initial: RoomInfo?,
     private val sample: String?
 ) {
     private val preferences = app.getSharedPreferences("watch", Context.MODE_PRIVATE)
+    val options = WatchOptions(app)
+    val fullscreen = mutableStateOf(initial != null && options.autoFullscreen)
+    val lastTimerMinutes get() = preferences.getInt("roomTimerMinutes", 60).coerceIn(1, 1439)
     private val player = LivePlayer(app, ::changed)
     private val requests = RoomRequests()
     private val main = Handler(Looper.getMainLooper())
@@ -83,6 +98,7 @@ internal class RoomSession(
     private val resolving get() = requests.pending != null
     private var blocked = emptyList<String>()
     private var showChat = false
+    private var scOnly = false
     private var boundChat = false
     private var listener: ((List<ChatLine>) -> Unit)? = null
 
@@ -96,12 +112,16 @@ internal class RoomSession(
         private set
     var status by mutableStateOf("")
         private set
+    var openProblem by mutableStateOf<String?>(null)
+        private set
     var chatStatus by mutableStateOf<String?>(null)
         private set
     var lines by mutableStateOf<List<ChatLine>>(emptyList())
         private set
     var followed by mutableStateOf(false)
         private set
+    private var followKey: String? = null
+    private var savingFollow = false
     var quality by mutableStateOf(0)
         private set
     var source by mutableStateOf(0)
@@ -116,28 +136,66 @@ internal class RoomSession(
         private set
     var timerAt by mutableStateOf(0L)
         private set
-    var metrics by mutableStateOf("")
+    var liveStartedAt by mutableStateOf<Long?>(null)
         private set
+    private var videoMetrics by mutableStateOf("")
+    val metrics: String
+        get() {
+            val target = plane?.overlay?.effectiveFps
+            if (videoMetrics.isEmpty() || target == null || !enabled || pip) return videoMetrics
+            val selected = if (messageSettings.fps == DanmakuStyle.FPS_AUTO) "自动" else "${messageSettings.fps} FPS"
+            return "$videoMetrics\n弹幕 $selected · 调度上限 $target FPS"
+        }
     var diagnostics by mutableStateOf(sample != null)
         private set
-    var videoAspect = 16f / 9
+    var videoAspect by mutableStateOf(16f / 9)
         private set
     var serviceChanged: (() -> Unit)? = null
     val title get() = room?.let { it.title.ifBlank { it.name } } ?: "本地测试 · ${sample?.uppercase()}"
     val playing get() = phase == Phase.PLAYING
 
     fun videoBounds(): Rect? = Rect().takeIf { plane?.video?.getGlobalVisibleRect(it) == true }
+    fun videoSurface(): SurfaceView? = plane?.video?.takeIf { playing && it.holder.surface.isValid }
 
     fun start() {
+        app.playbackLog.start(options.backend)
+        player.backend(options.backend, options.buffer, options.software)
         player.diagnostics(diagnostics)
+        if (sample == null && options.autoTimer) scheduleStop(options.timerMinutes * 60_000L)
+        room?.let(::readFollow)
         loadKeywords()
         resolve()
+    }
+
+    fun refresh() {
+        if (closed || background) return
+        resolve(entry?.qualities?.getOrNull(quality)?.let { RoomLoad.Open(it.id) } ?: options.opening())
+    }
+
+    fun switchRoom(next: RoomInfo) {
+        if (closed || room?.key == next.key) return
+        val deadline = timerAt
+        if (deadline > 0 && deadline <= SystemClock.elapsedRealtime()) return app.exit(this)
+        app.open(next)
+        app.session?.let {
+            it.fullscreen.value = fullscreen.value
+            // 快速换台不重置定时器，也不重新启用本次已取消的全局定时。
+            if (sample == null) it.scheduleStop(
+                if (deadline == 0L) 0L else (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(1)
+            )
+        }
+    }
+
+    fun scale(value: VideoScale) {
+        options.useScale(value)
+        plane?.scale = value
     }
 
     fun loadKeywords() {
         app.library.run({ it.keywords() }) {
             if (closed || blocked == it) return@run
             blocked = it
+            lines = emptyList()
             unbindChat()
             plane?.overlay?.configure(style())
             updateChat()
@@ -145,6 +203,9 @@ internal class RoomSession(
     }
 
     private fun style() = messageSettings.style(enabled, blocked)
+    private fun chatOptions() = messageSettings.chat(blocked).let {
+        if (scOnly) it.copy(messages = false) else it
+    }
 
     fun configureMessages(value: MessageSettings) {
         if (closed || value == messageSettings) return
@@ -155,14 +216,15 @@ internal class RoomSession(
         val options = value.chat(blocked)
         if (old != options) {
             lines = emptyList()
-            listener?.let { plane?.overlay?.setChatListener(options, it) }
+            listener?.let { plane?.overlay?.setChatListener(chatOptions(), it) }
         }
         val newStyle = style()
         if (oldStyle != newStyle) plane?.overlay?.configure(newStyle)
+        plane?.overlayMargins(value, pip)
         updatePower()
     }
 
-    private fun resolve(load: RoomLoad = RoomLoad.Open()) {
+    private fun resolve(load: RoomLoad = options.opening()) {
         if (closed) return
         val old = entry
         val current = room
@@ -178,14 +240,17 @@ internal class RoomSession(
             else -> "正在进入直播间"
         }
         if (!keep) {
+            openProblem = null
             phase = Phase.PREPARING
             player.stop()
             if (listening) player.audioOnly(background, keepOnSurfaceLoss = true)
             unbindChat()
             entry = null
+            liveStartedAt = null
             old?.ticket?.close()
         }
         requests.run(load, current, old, { error ->
+            app.playbackLog.loadFailed()
             if (keep && playback.phase == Phase.FAILED && playback.canLowerQuality) {
                 phase = Phase.FAILED
                 status = error.publicMessage()
@@ -203,18 +268,18 @@ internal class RoomSession(
                 }
             } else {
                 status = error.publicMessage()
+                openProblem = status
                 phase = Phase.FAILED
                 serviceChanged?.invoke()
             }
         }) { result ->
             room = result.room
             entry = result
-            quality = result.qualities.indexOfFirst { it.id == load.quality }.coerceAtLeast(0)
-            app.library.run({ it.followed(result.room.site, result.room.id) }) {
-                if (!closed && entry === result) followed = it
-            }
+            quality = result.qualities.indexOfFirst { it.id == requests.selectedQuality }.coerceAtLeast(0)
+            if (followKey != result.room.key) readFollow(result.room)
             val handle = result.ticket
             if (handle != null) {
+                liveStartedAt = handle.liveStartedAt()?.takeIf { it in 946684800L..(System.currentTimeMillis() / 1000) }
                 if (keep && boundChat) plane?.overlay?.showChat(handle, previous = old?.ticket)
                 switch(0, load !is RoomLoad.Open, (load as? RoomLoad.Select)?.lowerAfter)
                 updateChat()
@@ -222,6 +287,7 @@ internal class RoomSession(
                 phase = Phase.FAILED
                 updatePower()
                 status = "请在原站完成验证"
+                openProblem = status
             }
             if (keep) old?.ticket?.close()
         }
@@ -253,6 +319,7 @@ internal class RoomSession(
 
     private fun changed(state: PlaybackState) {
         if (closed || state.phase == Phase.IDLE || resolving && entry == null || requests.superseded(state)) return
+        app.playbackLog.update(state)
         val lower = if (background || state.audioOnly) null else requests.lower(entry, quality, state)
         playback = state
         phase = if (state.phase == Phase.FAILED && (lower != null || requests.pending?.lowering == true))
@@ -265,10 +332,11 @@ internal class RoomSession(
             videoAspect = state.videoAspect
             plane?.aspect = videoAspect
         }
-        if (diagnostics) metrics = state.diagnostics
+        if (diagnostics) videoMetrics = state.diagnostics
         if (playing && !logged) room?.let { r ->
             logged = true
             app.library.run({ it.watched(r) })
+            if (options.autoListen && !background) enableListening(true)
         }
         if (phase == Phase.FAILED && refreshIfExpired()) return
         if (lower != null) resolve(lower)
@@ -287,8 +355,10 @@ internal class RoomSession(
         plane?.let { detach(it) }
         plane = view
         view.aspect = videoAspect
+        view.scale = options.scale
         player.attach(view.video)
         view.overlay.configure(style())
+        view.overlayMargins(messageSettings, pip)
         view.overlay.onChatStatusChanged = { chatStatus = it }
         view.addOnAttachStateChangeListener(window)
         updateChat()
@@ -303,9 +373,15 @@ internal class RoomSession(
         plane = null
     }
 
-    fun interactive(chat: Boolean, inPip: Boolean) {
+    fun interactive(chat: Boolean, inPip: Boolean, playerSc: Boolean = false) {
+        if (pip != inPip) plane?.overlayMargins(messageSettings, inPip)
         pip = inPip
-        showChat = chat
+        showChat = chat || playerSc
+        val onlyPaid = playerSc && !chat
+        if (onlyPaid != scOnly) {
+            scOnly = onlyPaid
+            if (showChat) listener?.let { plane?.overlay?.setChatListener(chatOptions(), it) }
+        }
         updateChat()
     }
 
@@ -333,7 +409,7 @@ internal class RoomSession(
     private fun updateChat() {
         val view = plane ?: return
         view.keepScreenOn = !background && (playing || phase == Phase.BUFFERING)
-        if (background || pip || closed || !view.isAttachedToWindow) {
+        if (background || (pip && options.hidePipDanmaku) || closed || !view.isAttachedToWindow) {
             if (boundChat) unbindChat()
             return
         }
@@ -354,7 +430,7 @@ internal class RoomSession(
                     lines = lines.appendChat(batch, System.currentTimeMillis() / 1000)
             }
             listener = receive
-            overlay.setChatListener(messageSettings.chat(blocked), receive)
+            overlay.setChatListener(chatOptions(), receive)
         } else if (!showChat && listener != null) {
             listener = null
             overlay.setChatListener(null)
@@ -372,14 +448,42 @@ internal class RoomSession(
 
     fun showDiagnostics() {
         diagnostics = !diagnostics
-        player.diagnostics(diagnostics) { if (!closed && diagnostics) metrics = it }
-        if (!diagnostics) metrics = ""
+        player.diagnostics(diagnostics) { if (!closed && diagnostics) videoMetrics = it }
+        if (!diagnostics) videoMetrics = ""
+    }
+
+    private fun readFollow(current: RoomInfo) {
+        // 未开播时也允许管理已有关注；站点将短号解析为真实房间号后重新核对。
+        followKey = null
+        followed = false
+        app.library.run({ it.followed(current.site, current.id) }) {
+            if (!closed && room?.key == current.key) {
+                followKey = current.key
+                followed = it
+            }
+        }
     }
 
     fun toggleFollow() {
         val current = room ?: return
+        if (closed || savingFollow) return
+        if (followKey != current.key) {
+            readFollow(current)
+            return
+        }
+        if (!followed && entry == null && current.title.isBlank() && current.anchor.isBlank()) {
+            app.notice("请先加载直播间资料")
+            return
+        }
         val add = !followed
-        app.library.run({ it.follow(current, add) }) { if (!closed) followed = add }
+        savingFollow = true
+        app.library.run({ it.follow(current, add) }, {
+            savingFollow = false
+            if (!closed) app.notice(it.publicMessage())
+        }) {
+            savingFollow = false
+            if (!closed && room?.key == current.key) followed = add
+        }
     }
 
     fun togglePlayback() {
@@ -391,6 +495,7 @@ internal class RoomSession(
     }
 
     fun setTimer(minutes: Int) {
+        if (minutes in 1..1439) preferences.edit().putInt("roomTimerMinutes", minutes).apply()
         scheduleStop(minutes * 60_000L)
     }
 
@@ -464,6 +569,7 @@ internal class RoomSession(
     fun close() {
         if (closed) return
         closed = true
+        app.playbackLog.stop()
         main.removeCallbacksAndMessages(null)
         requests.cancel()
         plane?.let { detach(it) }
@@ -487,11 +593,25 @@ internal class VideoPlane(context: Context) : FrameLayout(context) {
             field = value
             requestLayout()
         }
+    var scale = VideoScale.FIT
+        set(value) {
+            if (field == value) return
+            field = value
+            requestLayout()
+        }
 
     init {
         setBackgroundColor(android.graphics.Color.BLACK)
         addView(video, LayoutParams(-1, -1, Gravity.CENTER))
         addView(overlay, -1, -1)
+    }
+
+    fun overlayMargins(settings: MessageSettings, pip: Boolean) {
+        val density = if (pip) 0f else resources.displayMetrics.density
+        overlay.updateLayoutParams<LayoutParams> {
+            topMargin = (settings.topMargin * density).toInt()
+            bottomMargin = (settings.bottomMargin * density).toInt()
+        }
     }
 
     override fun onVisibilityAggregated(isVisible: Boolean) {
@@ -506,8 +626,16 @@ internal class VideoPlane(context: Context) : FrameLayout(context) {
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
-        val w = minOf(measuredWidth, (measuredHeight * aspect).toInt())
-        val h = minOf(measuredHeight, (measuredWidth / aspect).toInt())
+        val ratio = when (scale) {
+            VideoScale.STRETCH -> return
+            VideoScale.WIDE -> 16f / 9
+            VideoScale.CLASSIC -> 4f / 3
+            else -> aspect.coerceIn(.2f, 5f)
+        }
+        val crop = scale == VideoScale.FILL
+        val fullWidth = (measuredWidth <= measuredHeight * ratio) != crop
+        val w = if (fullWidth) measuredWidth else (measuredHeight * ratio).toInt()
+        val h = if (fullWidth) (measuredWidth / ratio).toInt() else measuredHeight
         video.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY),
             MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY))
     }

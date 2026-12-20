@@ -19,8 +19,9 @@ pub use playback::{
     PlaybackTicket, QualityInfo, RoomEntry, SourceInfo, SourceVideoCodec, StreamReader,
 };
 use simple_live_sites::{self as sites, LiveSite, SiteError};
+use std::collections::HashMap;
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
 
@@ -113,6 +114,12 @@ impl From<sites::Room> for RoomInfo {
 }
 
 #[derive(uniffi::Record)]
+pub struct FollowStatus {
+    pub live: bool,
+    pub started_at: Option<i64>,
+}
+
+#[derive(uniffi::Record)]
 pub struct RoomPage {
     pub rooms: Vec<RoomInfo>,
     pub has_more: bool,
@@ -182,10 +189,11 @@ impl From<sites::Category> for CategoryInfo {
 }
 
 fn service(site: &str) -> Result<&'static dyn LiveSite, LiveError> {
+    static DOUYIN: sites::Douyin = sites::Douyin::GUEST;
     match site {
         "bilibili" => Ok(&sites::Bilibili),
         "huya" => Ok(&sites::Huya),
-        "douyin" => Ok(&sites::Douyin),
+        "douyin" => Ok(&DOUYIN),
         "douyu" => Ok(&sites::Douyu),
         _ => Err(LiveError::InvalidInput),
     }
@@ -207,13 +215,36 @@ fn check(cancel: &AtomicBool) -> Result<(), LiveError> {
     }
 }
 
+/// 部分抖音分区只有临时封面，不能将地址写入 RoomInfo、历史或图片缓存。
+#[derive(uniffi::Object)]
+pub struct CardCover(sites::DirectoryCover);
+
+#[uniffi::export]
+impl CardCover {
+    pub fn cache_key(&self) -> String {
+        self.0.cache_key().to_owned()
+    }
+}
+
 /// 一个请求作用域对应宿主的一次加载。取消不影响其他页面，也不能重置复用。
 #[derive(Default, uniffi::Object)]
 pub struct SiteRequest {
     cancel: AtomicBool,
+    covers: Mutex<HashMap<String, Arc<CardCover>>>,
 }
 
 impl SiteRequest {
+    fn directory_page(&self, mut page: sites::Page) -> Result<RoomPage, LiveError> {
+        let mut covers = self.covers.lock().map_err(|_| LiveError::Storage)?;
+        covers.clear();
+        for room in &mut page.rooms {
+            if let Some(cover) = room.directory_cover.take() {
+                covers.insert(room.id.clone(), Arc::new(CardCover(cover)));
+            }
+        }
+        Ok(page.into())
+    }
+
     fn run<T>(
         &self,
         site: &str,
@@ -221,9 +252,11 @@ impl SiteRequest {
     ) -> Result<T, LiveError> {
         check(&self.cancel)?;
         let session = login::current(site)?;
-        let service = match &session {
-            Some(session) => session as &dyn LiveSite,
-            None => service(site)?,
+        let visitor = login::current_visitor(site)?;
+        let service: &dyn LiveSite = match (&session, &visitor) {
+            (Some(session), _) => session,
+            (_, Some(visitor)) => visitor,
+            _ => service(site)?,
         };
         let result = load(service, &self.cancel);
         // 读取到最后一个字节后仍可能被取消。该分支负责丢弃旧票据。
@@ -243,8 +276,21 @@ impl SiteRequest {
         self.cancel.store(true, Ordering::Release);
     }
 
+    /// 取走本次目录查询的临时图片句柄。取图使用独立请求，卡片离屏可以单独取消。
+    pub fn take_card_covers(&self) -> Result<HashMap<String, Arc<CardCover>>, LiveError> {
+        check(&self.cancel)?;
+        let mut covers = self.covers.lock().map_err(|_| LiveError::Storage)?;
+        Ok(std::mem::take(&mut *covers))
+    }
+
+    pub fn read_card_cover(&self, cover: &CardCover) -> Result<Vec<u8>, LiveError> {
+        Ok(cover.0.read_image(&self.cancel)?)
+    }
+
     pub fn recommend(&self, site: &str, page: i32) -> Result<RoomPage, LiveError> {
-        self.run(site, |s, c| Ok(s.recommend(page_number(page)?, c)?.into()))
+        self.run(site, |s, c| {
+            self.directory_page(s.recommend(page_number(page)?, c)?)
+        })
     }
 
     pub fn categories(&self, site: &str) -> Result<Vec<CategoryInfo>, LiveError> {
@@ -267,14 +313,44 @@ impl SiteRequest {
                 parent_name: category.parent_name,
                 icon: category.icon,
             };
-            Ok(s.category_rooms(&category, page_number(page)?, c)?.into())
+            self.directory_page(s.category_rooms(&category, page_number(page)?, c)?)
         })
     }
 
     pub fn search(&self, site: &str, keyword: &str, page: i32) -> Result<RoomPage, LiveError> {
         self.run(site, |s, c| {
-            Ok(s.search(keyword, page_number(page)?, c)?.into())
+            self.directory_page(s.search(keyword, page_number(page)?, c)?)
         })
+    }
+
+    pub fn search_anchors(
+        &self,
+        site: &str,
+        keyword: &str,
+        page: i32,
+    ) -> Result<RoomPage, LiveError> {
+        self.run(site, |s, c| {
+            self.directory_page(s.search_anchors(keyword, page_number(page)?, c)?)
+        })
+    }
+
+    /// 仅接受用户主动提交的分享内容。普通文本返回 None，非法或混合地址不回退到关键词搜索。
+    pub fn resolve_share(&self, text: &str) -> Result<Option<RoomInfo>, LiveError> {
+        check(&self.cancel)?;
+        let Some(share) = sites::share::parse(text)? else {
+            return Ok(None);
+        };
+        let site = share.site().to_owned();
+        let id = share.resolve(&self.cancel)?;
+        check(&self.cancel)?;
+        Ok(Some(
+            sites::Room {
+                site,
+                id,
+                ..Default::default()
+            }
+            .into(),
+        ))
     }
 
     pub fn room_detail(&self, site: &str, id: &str) -> Result<RoomInfo, LiveError> {
@@ -283,6 +359,13 @@ impl SiteRequest {
 
     pub fn live_status(&self, site: &str, id: &str) -> Result<bool, LiveError> {
         self.run(site, |s, c| Ok(s.live_status(id, c)?))
+    }
+
+    pub fn follow_status(&self, site: &str, id: &str) -> Result<FollowStatus, LiveError> {
+        self.run(site, |s, c| {
+            let (live, started_at) = s.follow_status(id, c)?;
+            Ok(FollowStatus { live, started_at })
+        })
     }
 
     pub fn open_room(&self, site: &str, id: &str) -> Result<RoomEntry, LiveError> {

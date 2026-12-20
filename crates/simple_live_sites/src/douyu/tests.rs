@@ -6,6 +6,17 @@ fn fixture() -> Value {
 }
 
 #[test]
+fn anchor_search_excludes_replay_from_live_status() {
+    let data = json!({"code":0, "data":{"relateUser":[
+        {"anchorInfo":{"rid":11,"nickName":"甲","isLive":"1","roomType":0}},
+        {"anchorInfo":{"rid":12,"nickName":"乙","isLive":1,"roomType":1}}
+    ]}});
+    let page = listing(&data, 1, List::Anchors).unwrap();
+    assert_eq!(page.rooms[0].anchor, "甲");
+    assert!(page.rooms[0].live && !page.rooms[1].live);
+}
+
+#[test]
 fn pages_ignore_non_room_cards_and_convert_heat() {
     let f = fixture();
     let area = categories(&f["categories"]).unwrap();

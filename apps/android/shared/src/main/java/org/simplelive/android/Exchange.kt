@@ -25,6 +25,7 @@ internal class Exchange(
     private val host: ComponentActivity,
     private val library: Library,
     private val onChanged: (Kind?) -> Unit = {},
+    private val showCode: ((String) -> Unit)? = null,
 ) {
     private var receiver: LanReceiver? = null
     private var receiving: AlertDialog? = null
@@ -112,28 +113,9 @@ internal class Exchange(
             when (it) {
                 0 -> receive()
                 1 -> select(::manual)
-                2 -> select { kind ->
-                    importing = kind
-                    try {
-                        picker.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
-                    } catch (_: ActivityNotFoundException) {
-                        importing = null
-                        host.notice("本机没有文件选择器，请使用局域网接收")
-                    }
-                }
-                3 -> try {
-                    zipPicker.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
-                } catch (_: ActivityNotFoundException) {
-                    host.notice("本机没有文件选择器，请使用局域网接收")
-                }
-                4 -> show(AlertDialog.Builder(host).setTitle("撤销最近一次列表更改？")
-                    .setMessage("只撤销最近一次导入或屏蔽词保存。之后单独编辑过的记录会保留。")
-                    .setNegativeButton("取消", null).setPositiveButton("撤销") { _, _ ->
-                        library.run({ db -> db.undo() }) { n ->
-                            if (n > 0) onChanged(null)
-                            host.notice(if (n == 0) "没有可恢复的记录" else "已还原 $n 项")
-                        }
-                    }).getButton(AlertDialog.BUTTON_NEGATIVE).requestFocus()
+                2 -> importJson()
+                3 -> importZip()
+                4 -> confirmUndo()
             }
         }
         menu.restoreParentOnCancel(parent) {
@@ -142,6 +124,35 @@ internal class Exchange(
                 true
             }
         }
+    }
+
+    fun importJson() = select { kind ->
+        importing = kind
+        try {
+            picker.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
+        } catch (_: ActivityNotFoundException) {
+            importing = null
+            host.notice("本机没有文件选择器，请使用局域网接收")
+        }
+    }
+
+    fun importZip() {
+        try {
+            zipPicker.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
+        } catch (_: ActivityNotFoundException) {
+            host.notice("本机没有文件选择器，请使用局域网接收")
+        }
+    }
+
+    fun confirmUndo() {
+        show(AlertDialog.Builder(host).setTitle("撤销最近一次列表更改？")
+            .setMessage("只撤销最近一次导入或屏蔽词保存。之后单独编辑过的记录会保留。")
+            .setNegativeButton("取消", null).setPositiveButton("撤销") { _, _ ->
+                library.run({ db -> db.undo() }) { n ->
+                    if (n > 0) onChanged(null)
+                    host.notice(if (n == 0) "没有可恢复的记录" else "已还原 $n 项")
+                }
+            }).getButton(AlertDialog.BUTTON_NEGATIVE).requestFocus()
     }
 
     private fun openZip(uri: Uri) {
@@ -206,6 +217,12 @@ internal class Exchange(
 
     private fun select(action: (Kind) -> Unit) {
         pick("选择列表", lists.values.toList()) { action(lists.keys.elementAt(it)) }
+    }
+
+    /** 扫码只填入已确认的地址，后续仍核对设备并单独确认要发送的列表。 */
+    fun sendListTo(address: String) {
+        stop()
+        select { kind -> connect(kind, address) }
     }
 
     private fun manual(kind: Kind) {
@@ -288,10 +305,24 @@ internal class Exchange(
         show(dialog) { if (!accepted) peer.close() }.getButton(AlertDialog.BUTTON_NEGATIVE).requestFocus()
     }
 
-    private fun receive() {
+    fun receive() {
+        if (host.isFinishing || host.isDestroyed || receiving != null) return
         val epoch = ++generation
         val dialog = AlertDialog.Builder(host).setTitle("局域网接收与发现")
             .setMessage("正在开启，请只在可信网络使用")
+            .apply {
+                showCode?.let { display ->
+                    setView(android.widget.Button(host).apply {
+                        text = "显示本机二维码"
+                        setOnClickListener {
+                            val status = receiver?.status()
+                            if (status?.receiving == true && status.addresses.isNotEmpty()) {
+                                display(status.addresses.joinToString(";"))
+                            } else host.notice("暂时没有可用的接收地址")
+                        }
+                    })
+                }
+            }
             .setNegativeButton("停止", null)
             .setNeutralButton("选择设备发送", null)
             .setPositiveButton("预览下一份", null)

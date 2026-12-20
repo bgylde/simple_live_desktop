@@ -210,6 +210,34 @@ impl Store {
         self.preview_groups(data, None)
     }
 
+    /// 本机标签编辑器保存完整顺序。只允许基于当前快照的编辑，不能用旧页面覆盖同步结果。
+    pub fn save_local_tags(&mut self, expected: &[u8], data: &[u8]) -> Result<()> {
+        let plan = self.preview_tags(data)?;
+        ensure!(plan.duplicates() == 0, "标签名重复");
+        ensure!(
+            self.export_for_preview(&plan)?.0 == expected,
+            "本地标签已更改"
+        );
+        if data != b"[]" {
+            self.apply_sync(plan, true)?;
+            return Ok(());
+        }
+
+        // 只有明确编辑到空数组才允许删除最后一组。同步和文件导入继续拒绝空覆盖。
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        ensure!(revision(&tx)? == plan.revision, "本地标签已更改");
+        if expected != b"[]" {
+            reset_log(&tx)?;
+            snapshot(&tx)?;
+            let changes = tx.execute("DELETE FROM favorite_tags", [])?;
+            tx.execute("INSERT INTO undo_tags_ready VALUES(1,?)", [changes])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     fn preview_groups(&self, data: &[u8], favorites: Option<&mut Preview>) -> Result<Preview> {
         let (groups, duplicates) = parse_groups(data)?;
         let tx = self.db.unchecked_transaction()?;

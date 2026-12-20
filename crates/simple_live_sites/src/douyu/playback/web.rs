@@ -243,14 +243,14 @@ fn line(
         Some(started),
         declared_codec(body, false)?,
     )?;
-    // 斗鱼 hs-h5 通过 302 分配 HTTPS FLV 边缘节点。与虎牙 TX 一样，
-    // 只授权给本次返回的特定线路，跨域跳转由 player-net 移除原站请求头。
-    if body["rtmp_cdn"].as_str() == Some("hs-h5") {
-        line.stream = line
-            .stream
-            .with_public_cdn(&["bytefcdnrd.com"])
-            .map_err(|_| SiteError::Malformed)?;
+    // 这两条 H5 线路会通过 302 分配不同的 HTTPS FLV 边缘节点。只允许各自
+    // 已验证的域，不合并白名单。player-net 跨域时移除原站请求头。
+    line.stream = match body["rtmp_cdn"].as_str() {
+        Some("hs-h5") => line.stream.with_public_cdn(&["bytefcdnrd.com"]),
+        Some("hw-h5") => line.stream.with_public_cdn(&["livehwc4.com"]),
+        _ => return Ok(line),
     }
+    .map_err(|_| SiteError::Malformed)?;
     Ok(line)
 }
 
@@ -404,6 +404,27 @@ mod tests {
         assert_eq!(address(&body, "4").err(), Some(SiteError::Unsupported));
         body["multirates"][3]["diamondFan"] = json!(1);
         assert_eq!(qualities(&body).err(), Some(SiteError::Forbidden));
+    }
+
+    #[test]
+    fn public_cdn_is_scoped_to_the_returned_h5_route() {
+        let url = endpoint("https://fixture.douyucdn2.cn/live.flv").unwrap();
+        let stream = |route: &str| {
+            line(&json!({"rtmp_cdn":route}), "4", &url, 1, 4_102_444_800)
+                .unwrap()
+                .stream
+        };
+        let direct = stream("");
+        assert_eq!(stream("hw-h5-extra"), direct);
+        assert_eq!(stream("hw"), direct);
+        assert_eq!(
+            stream("hw-h5"),
+            direct.clone().with_public_cdn(&["livehwc4.com"]).unwrap()
+        );
+        assert_eq!(
+            stream("hs-h5"),
+            direct.with_public_cdn(&["bytefcdnrd.com"]).unwrap()
+        );
     }
 
     #[test]

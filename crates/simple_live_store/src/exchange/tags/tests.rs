@@ -16,6 +16,24 @@ fn seeded() -> Result<(TempDir, Store)> {
 }
 
 #[test]
+fn local_tag_editor_checks_previous_order_and_can_undo_last_deletion() -> Result<()> {
+    let (_dir, mut db) = seeded()?;
+    let original = db.export_tags()?;
+    let one = br#"[{"id":"g","tag":"renamed","userId":["huya_b"]}]"#;
+    db.save_local_tags(&original, one)?;
+    assert_eq!(db.favorite_tag("huya", "b")?.as_deref(), Some("renamed"));
+    assert!(db.save_local_tags(&original, b"[]").is_err());
+    let current = db.export_tags()?;
+    db.save_local_tags(&current, b"[]")?;
+    assert_eq!(db.export_tags()?, b"[]");
+    assert_eq!(db.undo_exchange()?, 1);
+    assert_eq!(db.export_tags()?, current);
+    let empty = db.preview_tags(b"[]")?;
+    assert!(db.apply_sync(empty, true).is_err());
+    Ok(())
+}
+
+#[test]
 fn duplicate_names_count_source_rows_and_keep_members() -> Result<()> {
     let (_dir, db) = seeded()?;
     let preview = db.preview_tags(

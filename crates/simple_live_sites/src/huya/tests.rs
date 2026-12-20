@@ -3,6 +3,17 @@ use serde_json::json;
 
 const DOC: &str = include_str!("../../tests/fixtures/huya.html");
 
+#[test]
+fn anchor_search_uses_the_user_group_and_its_live_flag() {
+    let data = json!({"response":{"1":{"docs":[
+        {"room_id":7,"game_nick":"甲","gameLiveOn":false},
+        {"room_id":8,"game_nick":"乙","gameLiveOn":true}
+    ]}, "3":{"docs":[]}}});
+    let page = parse_listing(&data, 1, Some("1")).unwrap();
+    assert_eq!(page.rooms[1].anchor, "乙");
+    assert!(!page.rooms[0].live && page.rooms[1].live);
+}
+
 fn fixture_stream(doc: &str, id: u64) -> SiteResult<Value> {
     streaming(doc, &variable(doc, "var TT_ROOM_DATA")?, id)
 }

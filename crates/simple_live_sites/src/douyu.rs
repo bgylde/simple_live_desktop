@@ -167,12 +167,19 @@ enum List {
     Recommend,
     Category,
     Search,
+    Anchors,
 }
 
 fn listing(response: &Value, page: u32, kind: List) -> SiteResult<Page> {
-    let search = kind == List::Search;
+    let search = matches!(kind, List::Search | List::Anchors);
     let data = data(response)?;
-    let items = array(&data[if search { "relateShow" } else { "rl" }])?;
+    let items = array(
+        &data[match kind {
+            List::Search => "relateShow",
+            List::Anchors => "relateUser",
+            _ => "rl",
+        }],
+    )?;
     if items.len() > 200 {
         return Err(SiteError::Malformed);
     }
@@ -180,6 +187,11 @@ fn listing(response: &Value, page: u32, kind: List) -> SiteResult<Page> {
     let mut seen = HashSet::new();
     let mut missing_id = false;
     for entry in items {
+        let entry = if kind == List::Anchors {
+            &entry["anchorInfo"]
+        } else {
+            entry
+        };
         if !search && number(&entry["type"]) != Some(1) {
             continue;
         }
@@ -200,7 +212,9 @@ fn listing(response: &Value, page: u32, kind: List) -> SiteResult<Page> {
             cover: image(field("rs16", "roomSrc")),
             avatar: image(field("av", "avatar")),
             online: popularity(field("ol", "hot")),
-            live: (!search || flag(&entry["isLive"])) && !replay(entry),
+            live: (!search || flag(&entry["isLive"]))
+                && !replay(entry)
+                && (kind != List::Anchors || !flag(&entry["roomType"])),
             ..Default::default()
         });
     }
@@ -281,6 +295,7 @@ fn detail(response: &Value, requested: &str) -> SiteResult<Room> {
         },
         live,
         introduction: text(&entry["show_details"], 1024),
+        live_started_at: crate::fields::live_started_at(&entry["show_time"], live),
     })
 }
 
@@ -357,17 +372,41 @@ impl LiveSite for Douyu {
         )
     }
 
+    fn search_anchors(&self, keyword: &str, page: u32, cancel: &AtomicBool) -> SiteResult<Page> {
+        let keyword = keyword.trim();
+        if keyword.is_empty() || keyword.len() > 384 || keyword.chars().any(char::is_control) {
+            return Err(SiteError::InvalidInput);
+        }
+        let params = [
+            ("kw", keyword),
+            ("page", &page_id(page)?),
+            ("pageSize", "20"),
+            ("filterType", "1"),
+        ];
+        let url = "https://www.douyu.com/japi/search/api/searchUser";
+        listing(&http::get(url, &params, WEB, cancel)?, page, List::Anchors)
+    }
+
     fn room_detail(&self, id: &str, cancel: &AtomicBool) -> SiteResult<Room> {
         let id = id.trim();
         detail(&fetch(id, cancel)?, id)
     }
 
     fn live_status(&self, id: &str, cancel: &AtomicBool) -> SiteResult<bool> {
+        Ok(self.follow_status(id, cancel)?.0)
+    }
+
+    fn follow_status(&self, id: &str, cancel: &AtomicBool) -> SiteResult<(bool, Option<i64>)> {
         // 与 UWP 的 GetLiveStatus 一致，批量检查关注时免去标题、图片和简介的转换。
         let id = id.trim();
         let response = fetch(id, cancel)?;
         http::check(cancel)?;
-        live(room_entry(&response, id)?)
+        let entry = room_entry(&response, id)?;
+        let live = live(entry)?;
+        Ok((
+            live,
+            crate::fields::live_started_at(&entry["show_time"], live),
+        ))
     }
 
     fn start_playback(&self, id: &str, cancel: &AtomicBool) -> SiteResult<Playback> {

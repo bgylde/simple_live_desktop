@@ -75,9 +75,40 @@ fn areas(data: &Value, parent_id: &str, parent_name: &str) -> SiteResult<Vec<Cat
     Ok(result)
 }
 
+fn search_data(keyword: &str, page: u32, version: &str, cancel: &AtomicBool) -> SiteResult<Value> {
+    let keyword = keyword.trim();
+    if keyword.is_empty() || keyword.len() > 384 || keyword.chars().any(char::is_control) {
+        return Err(SiteError::InvalidInput);
+    }
+    page_id(page)?;
+    let (start, count) = search_window(page);
+    http::get(
+        SEARCH,
+        &[
+            ("m", "Search"),
+            ("do", "getSearchContent"),
+            ("q", keyword),
+            ("uid", "0"),
+            ("v", version),
+            ("typ", "-5"),
+            ("livestate", "0"),
+            ("rows", &count.to_string()),
+            ("start", &start.to_string()),
+        ],
+        WEB,
+        cancel,
+    )
+}
+
 fn listing(data: &Value, page: u32, search: bool) -> SiteResult<Page> {
-    let (items, more) = if search {
-        let block = &data["response"]["3"];
+    parse_listing(data, page, search.then_some("3"))
+}
+
+fn parse_listing(data: &Value, page: u32, section: Option<&str>) -> SiteResult<Page> {
+    let search = section.is_some();
+    let anchors = section == Some("1");
+    let (items, more) = if let Some(key) = section {
+        let block = &data["response"][key];
         // 搜索与目录的成功包不同，但显式拒绝和限流都不能被缓存条目遮住。
         for scope in [data, &data["response"], block] {
             match number(&scope["status"]) {
@@ -145,9 +176,15 @@ fn listing(data: &Value, page: u32, search: bool) -> SiteResult<Page> {
             title,
             anchor: text(field("nick", "game_nick"), 64),
             cover: image(field("screenshot", "game_screenshot")),
-            avatar: image(field("avatar180", "game_imgUrl")),
+            avatar: if anchors {
+                image(&entry["game_avatarUrl180"])
+            } else {
+                image(field("avatar180", "game_imgUrl"))
+            },
             online: number(field("totalCount", "game_total_count")).unwrap_or_default(),
-            live: true,
+            live: !anchors
+                || number(&entry["gameLiveOn"]) == Some(1)
+                || entry["gameLiveOn"] == true,
             ..Room::default()
         });
     }
@@ -235,6 +272,7 @@ fn detail(data: &Value, profile: &Value, requested: &str) -> SiteResult<Room> {
         online: number(&data["totalCount"]).unwrap_or_default(),
         live: live(data)?,
         introduction: text(&data["introduction"], 1024),
+        live_started_at: None,
     })
 }
 
@@ -358,29 +396,10 @@ impl LiveSite for Huya {
         rooms(None, page, cancel)
     }
     fn search(&self, keyword: &str, page: u32, cancel: &AtomicBool) -> SiteResult<Page> {
-        let keyword = keyword.trim();
-        if keyword.is_empty() || keyword.len() > 384 || keyword.chars().any(char::is_control) {
-            return Err(SiteError::InvalidInput);
-        }
-        page_id(page)?;
-        let (start, count) = search_window(page);
-        let data = http::get(
-            SEARCH,
-            &[
-                ("m", "Search"),
-                ("do", "getSearchContent"),
-                ("q", keyword),
-                ("uid", "0"),
-                ("v", "4"),
-                ("typ", "-5"),
-                ("livestate", "0"),
-                ("rows", &count.to_string()),
-                ("start", &start.to_string()),
-            ],
-            WEB,
-            cancel,
-        )?;
-        listing(&data, page, true)
+        listing(&search_data(keyword, page, "4", cancel)?, page, true)
+    }
+    fn search_anchors(&self, keyword: &str, page: u32, cancel: &AtomicBool) -> SiteResult<Page> {
+        parse_listing(&search_data(keyword, page, "1", cancel)?, page, Some("1"))
     }
     fn room_detail(&self, id: &str, cancel: &AtomicBool) -> SiteResult<Room> {
         let id = id.trim();

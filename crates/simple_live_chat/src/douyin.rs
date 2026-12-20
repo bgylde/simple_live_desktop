@@ -288,7 +288,7 @@ mod tests {
             time::{Duration, Instant},
         };
         let id = std::env::var("SIMPLE_LIVE_DESKTOP_DOUYIN_ROOM").unwrap_or_else(|_| {
-            Douyin
+            Douyin::GUEST
                 .recommend(1, &AtomicBool::new(false))
                 .unwrap()
                 .rooms
@@ -297,7 +297,7 @@ mod tests {
                 .expect("empty directory")
                 .id
         });
-        let (_, endpoint) = Douyin
+        let (_, endpoint) = Douyin::GUEST
             .start_with_interaction(&id, &AtomicBool::new(false))
             .unwrap_or_else(|e| panic!("playback={}", e.kind()));
         let chat = match endpoint {

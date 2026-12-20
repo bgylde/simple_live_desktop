@@ -19,7 +19,8 @@ Simple Live 桌面版和 Android 版沿用 [dart_simple_live 的图标设计](ht
 
 - 跨语言接口使用 [UniFFI 0.30.0](https://github.com/mozilla/uniffi-rs/tree/47cb43774d7d4dc2fb13225fb95fb1eb24efa893)（MPL-2.0）和 [JNA 5.17.0](https://github.com/java-native-access/jna/tree/5.17.0)（选用 Apache-2.0）。另附 JNA 所含 [libffi 的版权与许可](https://github.com/java-native-access/jna/blob/5.17.0/native/libffi/LICENSE)。
 - 界面、图像与播放使用 AndroidX Activity、RecyclerView、[Coil](https://github.com/coil-kt/coil/tree/2.7.0) 和 [AndroidX Media3](https://github.com/androidx/media/tree/1.6.1)。运行依赖还包括 Kotlin 标准库、协程、Guava、[OkHttp](https://github.com/square/okhttp/tree/parent-4.12.0) 和 Okio，以上组件均附 Apache-2.0 许可。OkHttp 内含的 [Public Suffix List](https://publicsuffix.org/list/) 另适用 MPL-2.0，保留其原始 NOTICE。
-- 手机界面使用 Jetpack Compose、Material 3、Material Icons Core 和 Coil Compose。界面运行依赖包括 AndroidX Graphics Path、Accompanist Drawable Painter 和 JSpecify，以上组件均附 Apache-2.0 许可。两个应用分别按各自的运行依赖生成清单。
+- 手机界面使用 Jetpack Compose、Material 3、Material Icons Core 与 Extended、AndroidX WindowManager 和 Coil Compose。界面运行依赖包括 AndroidX Graphics Path、Accompanist Drawable Painter 和 JSpecify，以上组件均附 Apache-2.0 许可。两个应用分别按各自的运行依赖生成清单。
+- 手机端同步二维码使用 [ZXing Core 3.5.3](https://github.com/zxing/zxing/tree/zxing-3.5.3/core) 和 [ZXing Android Embedded 4.3.0](https://github.com/journeyapps/zxing-android-embedded/tree/v4.3.0)，附 Apache-2.0 许可。
 - MediaCodec 和 AudioTrack 由 Android 系统提供。当前 APK 未包含 FFmpeg。调试与测试中的 FLV、HLS 由构建机 FFmpeg 从内置图案和正弦波合成，不含直播录制内容。
 - APK 的 `assets/licenses/` 下有项目许可、本声明、`rust/index.json`、`gradle/index.json` 及各索引指向的许可文件。完整版本、来源和核对范围见[收集说明](docs/android-notices.md)。对外分发前还需核对 `review.json` 的事项和实际打包内容。
 

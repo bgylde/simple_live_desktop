@@ -11,7 +11,11 @@ import uniffi.simple_live_ffi.lowerPlaybackQuality
 
 /** 挂起只保留请求意图。当前票据由观看页持有，过期重开时使用原画质 ID。 */
 internal sealed class RoomLoad(val quality: String?) {
-    class Open(preferred: String? = null) : RoomLoad(preferred)
+    class Open(
+        preferred: String? = null,
+        // 首次进房时可在工作线程根据已获配的菜单选档，先选档再启动播放器。
+        val chooseQuality: ((RoomEntry) -> String?)? = null,
+    ) : RoomLoad(preferred)
     class Refresh(previous: String?) : RoomLoad(previous)
     class Select(val id: String, val lowerAfter: PlaybackFailure? = null) : RoomLoad(id)
 
@@ -23,6 +27,8 @@ internal class RoomRequests(private val slot: RequestSlot = RequestSlot()) {
     var pending: RoomLoad? = null
         private set
     var canRefresh = true
+        private set
+    var selectedQuality: String? = null
         private set
     private var requestedLower: PlaybackFailure? = null
     private var handedOff: PlaybackFailure? = null
@@ -70,14 +76,19 @@ internal class RoomRequests(private val slot: RequestSlot = RequestSlot()) {
         if (load !is RoomLoad.Select) canRefresh = load is RoomLoad.Open
         slot.run({ req ->
             if (load is RoomLoad.Select) {
-                req.selectQuality(checkNotNull(old?.ticket), load.id)
+                req.selectQuality(checkNotNull(old?.ticket), load.id) to load.id
             } else {
                 val opened = req.openRoom(target.site, target.id)
                 val ticket = opened.ticket
-                val wanted = load.quality
+                val wanted = try {
+                    load.quality ?: (load as? RoomLoad.Open)?.chooseQuality?.invoke(opened)
+                } catch (error: Throwable) {
+                    ticket?.close()
+                    throw error
+                }
                 if (wanted != null && ticket != null && opened.qualities.indexOfFirst { it.id == wanted } > 0)
-                    ticket.use { req.selectQuality(it, wanted) }
-                else opened
+                    ticket.use { req.selectQuality(it, wanted) to wanted }
+                else opened to opened.qualities.firstOrNull()?.id
             }
         }, { error ->
             pending = null
@@ -89,8 +100,9 @@ internal class RoomRequests(private val slot: RequestSlot = RequestSlot()) {
                 restricted = true
             }
             failed(error)
-        }, { it.ticket?.close() }) { result ->
+        }, { it.first.ticket?.close() }) { (result, quality) ->
             pending = null
+            selectedQuality = quality
             restricted = result.ticket == null
             handedOff = (load as? RoomLoad.Select)?.lowerAfter?.takeIf { result.ticket != null }
             if (load is RoomLoad.Select && result.ticket != null) canRefresh = true

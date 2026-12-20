@@ -1,6 +1,6 @@
 # Android TV 弹幕与离线回放
 
-TV 弹幕默认使用「自动」，已保存的手动档位继续生效。[屏幕刷新率](../apps/android/core-danmaku/src/main/java/org/simplelive/danmaku/OverlayRefresh.kt)按当前分辨率筛选支持的模式。只在有滚动弹幕时请求高刷新率。Android 15 起使用[视图帧率请求](https://developer.android.com/develop/ui/views/animations/adaptive-refresh-rate)，较早版本使用窗口的刷新率偏好。系统最终决定生效频率，诊断中的 FPS 表示动画调度目标。真实直播在省电、低电量或发热时，按[系统监听策略](android-power.md)临时减少特效、同屏数量和刷新频率。离线基准保持固定配置。
+手机、平板、折叠屏和 TV 的弹幕刷新率默认使用「自动」，已保存的手动档位继续生效。[屏幕刷新率](../apps/android/core-danmaku/src/main/java/org/simplelive/danmaku/OverlayRefresh.kt)按当前分辨率筛选支持的模式。只在有滚动弹幕时请求高刷新率。Android 15 起使用[视图帧率请求](https://developer.android.com/develop/ui/views/animations/adaptive-refresh-rate)，较早版本使用窗口的刷新率偏好。系统最终决定生效频率，诊断中的 FPS 表示动画调度目标。真实直播在省电、低电量或发热时，按[系统监听策略](android-power.md)临时减少特效、同屏数量和刷新频率。离线基准保持固定配置。
 
 ## 如何复现
 
