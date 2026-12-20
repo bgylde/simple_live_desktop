@@ -121,8 +121,12 @@ internal class CodecOutput(
             } catch (failure: Exception) {
                 if (failure is AudioOutputFailure) throw failure
                 val reason = if (audio.started) FailureReason.FORMAT else FailureReason.DECODER_INIT
-                events.failed(PlaybackIssue(FailureStage.AUDIO_OUTPUT, reason,
-                    detail = if (audio.started) "audio_decode" else null))
+                val detail = when {
+                    !audio.started -> null
+                    failure is java.nio.BufferOverflowException -> "audio_oversize"
+                    else -> audio.operation
+                }
+                events.failed(PlaybackIssue(FailureStage.AUDIO_OUTPUT, reason, detail = detail))
                 return
             }
             if (surface != null) {
@@ -266,6 +270,8 @@ internal class CodecOutput(
         private var codec: MediaCodec? = null
         var started = false
             private set
+        var operation = "audio_decode"
+            private set
         private var inputEnded = false
         private var outputEnded = false
         private var droppedLate = false
@@ -340,6 +346,7 @@ internal class CodecOutput(
                 if (inputEnded) break
                 val sample = queue.peek()
                 if (sample == null && !input.ended) break
+                if (!video) operation = "audio_input"
                 val slot = decoder.dequeueInputBuffer(0)
                 if (slot < 0) break
                 if (sample == null) {
@@ -347,12 +354,14 @@ internal class CodecOutput(
                     inputEnded = true
                 } else {
                     checkNotNull(decoder.getInputBuffer(slot)).put(sample.bytes)
+                    if (!video) operation = "audio_enqueue"
                     decoder.queueInputBuffer(slot, 0, sample.bytes.size, sample.timeUs, 0)
                     if (video) metrics.startup.input()
                     queue.remove()
                 }
             }
             for (i in 0 until 4) {
+                if (!video) operation = "audio_output"
                 if (!pollOutput(decoder)) break
                 if (info.size == 0 || (!video && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0)) {
                     decoder.releaseOutputBuffer(pending, false)

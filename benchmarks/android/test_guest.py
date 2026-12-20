@@ -20,6 +20,15 @@ def run_report(*lines, end="OK (1 test)", quality_index=None, source_index=None,
 
 
 class GuestSourcePlanTest(unittest.TestCase):
+    def test_explicit_public_room_must_be_echoed_by_the_runner(self):
+        lines = "\n".join(("SLGUEST 站点 huya 推荐序号 2", record("起播", 1, "1/1", "1/1"),
+                           "SLGUEST 画质 无备选", "SLGUEST 线路 无备选", "OK (1 test)"))
+        self.assertTrue(guest.read_report(lines, "huya", room_index=2)["test_ok"])
+        self.assertFalse(guest.read_report(lines, "huya", room_index=1)["test_ok"])
+        self.assertFalse(guest.read_report(lines, "huya")["test_ok"])
+        with self.assertRaises(ValueError):
+            guest.read_report(lines, "huya", room_index=33)
+
     initial = record("起播", 1, "1/3", "1/1")
     order = "SLGUEST 选线 画质 总数 3 顺序 3,2,1"
     failed = ("SLGUEST 恢复 画质 尝试 2 线路 3 MEDIA_CODEC OPEN UNSUPPORTED 自动 1 换线 0 "

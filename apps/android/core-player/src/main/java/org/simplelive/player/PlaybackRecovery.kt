@@ -55,7 +55,10 @@ private val inputDetails = Regex(
 /** 整串匹配，不从异常或响应文本截取子串。 */
 internal fun safeFailureDetail(value: String?): String? = value?.takeIf(inputDetails::matches)
 
-private val audioFailures = setOf("audio_decode", "audio_track", "audio_changed", "audio_write", "audio_play")
+private val audioFailures = setOf(
+    "audio_decode", "audio_input", "audio_enqueue", "audio_output", "audio_oversize",
+    "audio_track", "audio_changed", "audio_write", "audio_play",
+)
 
 private val malformedFlv = setOf(
     "flv_truncated", "flv_invalid_header", "flv_invalid_tag", "flv_previous_size", "flv_size_limit",

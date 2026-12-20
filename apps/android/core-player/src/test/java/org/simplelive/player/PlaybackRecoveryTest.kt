@@ -274,7 +274,8 @@ class PlaybackRecoveryTest {
     }
 
     @Test fun onlyAllowKnownCustomAudioOutputFailures() {
-        for (code in listOf("audio_decode", "audio_track", "audio_changed", "audio_write", "audio_play")) {
+        for (code in listOf("audio_decode", "audio_input", "audio_enqueue", "audio_output", "audio_oversize",
+                "audio_track", "audio_changed", "audio_write", "audio_play")) {
             fun detail(backend: Backend, text: String) = safePlaybackDetail(
                 backend, FailureStage.AUDIO_OUTPUT, FailureReason.FORMAT, text)
             assertEquals(code, detail(Backend.RUST_FLV, code))

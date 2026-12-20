@@ -32,6 +32,7 @@ RECORD = re.compile(
     + r"(?: 恢复原画质 目标 ([1-9][0-9]{0,4}))?"
 )
 FAILURES = (
+    "访客受限", "需要验证", "请求限流", "房间离线", "没有可用线路", "取票网络错误", "取票格式异常",
     BACKEND_MISMATCH,
     "同房切换意外重建弹幕订阅",
     "指定画质不可选", "指定线路不可选",
@@ -56,7 +57,8 @@ PROGRESS = re.compile(
     r"提交 (?P<submitted>[0-9]{1,12}) 首帧 (?:[0-9]{1,10}|null) "
     r"最近故障 (?:null/null|" + FAILURE_STAGE + "/" + FAILURE_REASON + ")"
 )
-AUDIO_DETAILS = ("audio_decode", "audio_track", "audio_changed", "audio_write", "audio_play")
+AUDIO_DETAILS = ("audio_decode", "audio_input", "audio_enqueue", "audio_output", "audio_oversize",
+                 "audio_track", "audio_changed", "audio_write", "audio_play")
 FLV_REASONS = {
     "flv_truncated": "MALFORMED",
     "flv_invalid_header": "MALFORMED",
@@ -197,13 +199,16 @@ def option_index(value):
     return int(value)
 
 
-def read_report(output, site, quality_index=None, source_index=None, backend=None):
+def read_report(output, site, quality_index=None, source_index=None, backend=None, room_index=None):
     """丢弃原始输出、异常、窗口文本和未知行。保留失败前已完成的阶段。"""
     if site not in SITES:
         raise ValueError("未知站点")
     if backend is not None and backend not in BACKENDS:
         raise ValueError("指定后端无效")
     awaiting_backend = backend is not None
+    if room_index is not None and (type(room_index) is not int or not 1 <= room_index <= 32):
+        raise ValueError("推荐序号无效")
+    expected_site = f"SLGUEST 站点 {site}" + (f" 推荐序号 {room_index}" if room_index else "")
     requested = {"画质": quality_index, "线路": source_index}
     if any(i is not None and (type(i) is not int or not 1 <= i <= 32) for i in requested.values()):
         raise ValueError("指定序号无效")
@@ -238,7 +243,7 @@ def read_report(output, site, quality_index=None, source_index=None, backend=Non
             continue
         if not line.startswith("SLGUEST"):
             continue
-        if line == f"SLGUEST 站点 {site}":
+        if line == expected_site:
             invalid = started or finished
             started = True
             continue
@@ -386,6 +391,8 @@ def read_report(output, site, quality_index=None, source_index=None, backend=Non
         result["requested"] = dict(quality=quality_index, source=source_index)
     if backend is not None:
         result["requested_backend"] = backend
+    if room_index is not None:
+        result["room_index"] = room_index
     if failure_state is not None:
         result["failure_state"] = failure_state
     return result
@@ -398,6 +405,7 @@ def main():
     cli.add_argument("--backend", choices=BACKENDS, help="逐阶段核对实际播放后端，默认沿用 Media3 测试")
     cli.add_argument("--mute", action="store_true", help="只静音本轮播放器，保留音频解码和设备音量")
     cli.add_argument("--quality-index", type=option_index, help="指定画质序号（1 至 32），默认选相邻项")
+    cli.add_argument("--room-index", type=option_index, help="单独指定首页正在直播的第几个公开房间（1 至 32），不自动遍历")
     cli.add_argument("--source-index", type=option_index, help="指定换画质后的线路序号（1 至 32），默认选相邻项")
     cli.add_argument("--check-build", nargs="?", type=Path, const=OUT / "build", metavar="目录",
                      help="核对已装应用和测试包，默认使用 target/android/build，可指定单架构构建根目录")
@@ -412,7 +420,7 @@ def main():
                     sys.exit("已安装 TV 包或测试包与本机构建不同，本次未联网。")
     now = dt.datetime.now(dt.timezone.utc)
     extras = ["-e", "guestMuted", "true"] if args.mute else []
-    for key, value in (("qualityIndex", args.quality_index), ("sourceIndex", args.source_index),
+    for key, value in (("roomIndex", args.room_index), ("qualityIndex", args.quality_index), ("sourceIndex", args.source_index),
                        ("guestBackend", args.backend)):
         if value is not None:
             extras.extend(("-e", key, str(value)))
@@ -424,7 +432,7 @@ def main():
         raise
     report = {**info, "utc": now.isoformat(), "mute_requested": args.mute,
               **read_report(result.decode("utf-8", "replace"), args.site, args.quality_index, args.source_index,
-                            args.backend)}
+                            args.backend, args.room_index)}
     path = OUT / "guest" / f"{now:%Y%m%dT%H%M%S%fZ}-{args.site}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

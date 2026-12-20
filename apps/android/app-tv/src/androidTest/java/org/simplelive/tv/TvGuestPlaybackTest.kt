@@ -147,7 +147,20 @@ internal abstract class TvPlaybackScenario {
             check(!storageFailure.get()) { "隔离存储不可用" }
             if (ui { screen.field("phase") == Phase.FAILED }) {
                 recovery(stage, current)
-                error("房间或播放不可用 ${current.progressSummary()}")
+                // 只回报固定状态，不能把页面上的站点文本带入测试报告。
+                val reason = if (current.session != 0L) null else ui {
+                    when ((screen.field("status") as TextView).text.toString()) {
+                        "站点限制了访问，请检查登录状态" -> "访客受限"
+                        "需要在原站完成验证", "当前仅能预览，请在原站完成验证" -> "需要验证"
+                        "访问频率受限，请稍后再试" -> "请求限流"
+                        "主播暂未开播", "找不到该直播间" -> "房间离线"
+                        "当前没有支持的播放线路" -> "没有可用线路"
+                        "连接失败，请检查网络", "连接超时，请稍后重试" -> "取票网络错误"
+                        "无法识别数据格式" -> "取票格式异常"
+                        else -> null
+                    }
+                }
+                error("${reason ?: "房间或播放不可用"} ${current.progressSummary()}")
             }
             if (previous != null) {
                 check(current.session == previous.session) { "切换时更换了房间会话" }
@@ -322,6 +335,7 @@ internal class TvGuestPlaybackTest : TvPlaybackScenario() {
         }
         val quality = target("qualityIndex")
         val source = target("sourceIndex")
+        val ordinal = target("roomIndex")
         val requested = if (!args.containsKey("guestBackend")) null else when (args.getString("guestBackend")) {
             "MEDIA3" -> Backend.MEDIA3
             "RUST_FLV" -> Backend.RUST_FLV
@@ -330,12 +344,13 @@ internal class TvGuestPlaybackTest : TvPlaybackScenario() {
         }
         check(inst.targetContext.packageName == "com.xycz.simple_live_tv.debug") { "请使用独立的调试包" }
         if (site == "bilibili") check(!biliSignedIn()) { "需要独立访客会话" }
-        report("站点 $site")
+        report("站点 $site" + (ordinal?.let { " 推荐序号 $it" } ?: ""))
         if (quality != null || source != null) report("指定 画质 ${quality ?: 0} 线路 ${source ?: 0}")
         if (requested != null) report("请求后端 ${requested.name}")
         val room = runCatching {
             SiteRequest().use { req ->
-                req.recommend(site, 1).rooms.firstOrNull { it.live && it.site == site }
+                req.recommend(site, 1).rooms.asSequence().filter { it.live && it.site == site }
+                    .elementAtOrNull((ordinal ?: 1) - 1)
             }
         }.getOrNull() ?: error("推荐页无可用公开直播，停止该站本轮检查")
         launch(room, backend = requested ?: Backend.MEDIA3, muted = args.getString("guestMuted", "false").toBooleanStrict())
