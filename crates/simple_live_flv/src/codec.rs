@@ -228,7 +228,9 @@ pub(super) fn avc(data: &[u8]) -> Result<AvcConfig, Error> {
     };
     rest = tail;
     let pps = parameter(&mut rest, 8)?;
-    if !rest.is_empty() && (*profile != 100 || rest != [0xfd, 0xf8, 0xf8, 0]) {
+    // 部分直播封装器将 High Profile 扩展中的 chroma_format 留为 0。
+    // 只下发 SPS/PPS，后续 dimensions 仍要求 SPS 明确声明 8 位 4:2:0。
+    if !rest.is_empty() && (*profile != 100 || !matches!(rest, [0xfc | 0xfd, 0xf8, 0xf8, 0])) {
         return Err(Error::UnsupportedConfig);
     }
     let (width, height) = dimensions(sps, pps, *profile)?;

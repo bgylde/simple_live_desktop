@@ -8,7 +8,7 @@
 
 - 文件头支持 FLV 1、可选扩展头和音视频轨道标记。校验首个零长度记录、标签类型、StreamID 和每个 PreviousTagSize。脚本标签通过长度校验后跳过，不展开 AMF。
 - 部分虎牙线路仅声明视频，后续仍有合法的 AAC 音轨。Rust 原样报告文件头，另按实际配置和样本解析 AAC。TV 的 MediaCodec 路径允许 Media3 的 FLV 解封装器读取这类音轨。两条路径都从实际音轨获取格式。仅听直播起播时，若文件头未标音频且前 32 个视频样本均未伴随音频，则报告无可用音频。
-- AVC 支持传统 CodecID 7 和增强格式 `avc1`，共用 avcC 检查。增强格式的 CodedFrames 保留有符号合成时间，CodedFramesX 按零处理。传统 AVC 和 HEVC 的 FrameType 5 只接受单字节命令 0 或 1，跳过时保留当前解码配置和时间轴。
+- AVC 支持传统 CodecID 7 和增强格式 `avc1`，共用 avcC 检查。部分哔哩哔哩直播的 High Profile 扩展把色度格式误写为 0。仅当 SPS 确认是 8 位 4:2:0 且其余扩展字段合法时接受这种写法，解码器仍使用原始 SPS 和 PPS。增强格式的 CodedFrames 保留有符号合成时间，CodedFramesX 按零处理。传统 AVC 和 HEVC 的 FrameType 5 只接受单字节命令 0 或 1，跳过时保留当前解码配置和时间轴。
 - `AvcConfig` 与 `HevcConfig` 按 SPS 的编码尺寸及裁剪信息计算可见宽高，提供 profile、level、NAL 长度字段宽度和带四字节起始码的 SPS、PPS。HEVC 另提供位深以及同样带起始码的 VPS。`AacConfig` 提供实际采样率、声道数及原始 AudioSpecificConfig。相同解码配置不重复发布。替换配置后，相应轨道的 `config_id` 递增。AVC 与 HEVC 共用视频配置编号，切换编码须先收到对应的配置。
 - `Sample` 按输入解码顺序输出。视频转换成 Annex B，音频为去掉 FLV 头的原始 AAC。FLV 的关键帧标志必须和 AVC IDR 或 HEVC IRAP 类型一致。启动、视频配置改变和时间轴跳变后，跳过新关键帧前的差分帧。收到视频序列结束包时发出 `VideoEnd`，后续视频需要重新提供配置。
 - 时间基为每秒 1000 个单位，`dts_ms` 来自扩展后的 FLV 时间戳，`pts_ms` 在视频上叠加有符号 24 位合成时间，允许负值及呈现顺序重排。音视频共用最近的时间戳周期，分轨判断回退。32 位正常回绕保持连续。同轨 DTS 回退或间隔超过 5 秒时，`timeline` 递增。消费方应据此清理旧队列、重设播放时钟和弹幕时基。5 秒是本模块当前的实验阈值。

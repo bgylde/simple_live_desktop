@@ -471,6 +471,38 @@ fn rejects_excessive_lengths_flags_and_missing_configuration() {
 }
 
 #[test]
+fn avcc_monochrome_placeholder_requires_high_profile_and_8_bit_420_sps() {
+    let key = tag(9, 40, &video(4, true, 0));
+    let parse = |config: &[u8]| read(&[HEADER, &tag(9, 0, config), &key]);
+    let expected = parse(VIDEO_CONFIG).unwrap();
+    let (params, _) = VIDEO_CONFIG.split_at(VIDEO_CONFIG.len() - 4);
+    let mut config = [params, &[0xfc, 0xf8, 0xf8, 0]].concat();
+    assert_eq!(parse(&config).unwrap(), expected);
+
+    for ext in [
+        &[0xfc, 0xf8, 0xf8][..],   // 截断
+        &[0xfc, 0xf8, 0xf8, 0, 0], // 尾随数据
+        &[0xfc, 0xf8, 0xf8, 1],    // 有附加参数集
+        &[0xfc, 0xfa, 0xfa, 0],    // 10 位
+        &[0xfe, 0xf8, 0xf8, 0],    // 4:2:2
+        &[0, 0xf8, 0xf8, 0],       // 保留位错误
+    ] {
+        assert_eq!(
+            parse(&[params, ext].concat()),
+            Err(Error::UnsupportedConfig)
+        );
+    }
+    config[17] |= 0x40; // SPS 自身也声明单色
+    assert_eq!(parse(&config), Err(Error::UnsupportedConfig));
+    config[17] = VIDEO_CONFIG[17] & !0x08; // SPS 亮度位深不再是 8 位
+    assert_eq!(parse(&config), Err(Error::UnsupportedConfig));
+    config[17] = VIDEO_CONFIG[17];
+    config[6] = 77; // Main Profile 不允许该扩展
+    config[14] = 77;
+    assert_eq!(parse(&config), Err(Error::UnsupportedConfig));
+}
+
+#[test]
 fn rejects_invalid_avcc_and_asc() {
     for (index, value) in [
         (5, 2),
