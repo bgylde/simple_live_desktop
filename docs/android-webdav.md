@@ -35,7 +35,7 @@ Android TV 在设置中打开“WebDAV 与备份”，手机和平板打开设�
 在专用测试设备安装配套的 TV debug 包与仪器测试 APK，再从仓库根目录运行下列命令。将示例序列号替换为实际设备。
 
 ```powershell
-adb -s emulator-5584 shell am instrument -w -e class org.simplelive.tv.WebDavDeviceTest com.xycz.simple_live_tv.debug.test/androidx.test.runner.AndroidJUnitRunner
+adb -s emulator-5584 shell am instrument -w -e class org.simplelive.tv.WebDavDeviceTest com.simple_live.tv.debug.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
 [WebDavDeviceTest](../apps/android/app-tv/src/androidTest/java/org/simplelive/tv/WebDavDeviceTest.kt) 使用本地合成频道。宿主默认实例只检查输入、遥控焦点与退出清理。其余用例在网络边界返回合成计划，使用临时 SQLite 库和真实的本机列表比较、替换及撤销方法，检查以下情况。

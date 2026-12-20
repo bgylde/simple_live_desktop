@@ -16,7 +16,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 private fun releasePackage(name: String) =
-    name == "com.xycz.simple_live_tv" || name == "com.xycz.simple_live"
+    name == "com.simple_live.tv" || name == "com.simple_live.app"
 
 private fun sizeReport(app: Long, data: Long, cache: Long): String {
     check(app > 0 && data >= 0 && cache >= 0) { "系统未返回完整的应用存储统计" }
@@ -69,9 +69,9 @@ class InstalledSizeDeviceTest {
 @RunWith(AndroidJUnit4::class)
 class InstalledSizePolicyTest {
     @Test fun onlyExactReleasePackages() {
-        assertTrue(releasePackage("com.xycz.simple_live_tv"))
-        assertTrue(releasePackage("com.xycz.simple_live"))
-        for (name in listOf("", "com.xycz.simple_live.debug", "com.xycz.simple_live_tv.test", "android")) {
+        assertTrue(releasePackage("com.simple_live.tv"))
+        assertTrue(releasePackage("com.simple_live.app"))
+        for (name in listOf("", "com.simple_live.app.debug", "com.simple_live.tv.test", "android")) {
             assertFalse(releasePackage(name))
         }
     }

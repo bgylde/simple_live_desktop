@@ -25,7 +25,7 @@ $apk = 'target/android/build/app-tv/outputs/apk'
 adb -s $serial install -r "$apk/debug/app-tv-debug.apk"
 adb -s $serial install -r "$apk/androidTest/debug/app-tv-debug-androidTest.apk"
 adb -s $serial install -r target/android/build/core-player/outputs/apk/androidTest/debug/core-player-debug-androidTest.apk
-adb -s $serial shell am instrument -w -e class org.simplelive.tv.TvDemoFaultTest com.xycz.simple_live_tv.debug.test/androidx.test.runner.AndroidJUnitRunner
+adb -s $serial shell am instrument -w -e class org.simplelive.tv.TvDemoFaultTest com.simple_live.tv.debug.test/androidx.test.runner.AndroidJUnitRunner
 adb -s $serial shell am instrument -w -e class org.simplelive.player.DemoIsolationTest org.simplelive.player.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
@@ -68,7 +68,7 @@ API 34 x86 模拟器的一轮整组回归中，手动恢复输入后再次按确
 
 ```powershell
 $case = 'org.simplelive.tv.TvChannelSnapshotTest'
-$runner = 'com.xycz.simple_live_tv.debug.test/androidx.test.runner.AndroidJUnitRunner'
+$runner = 'com.simple_live.tv.debug.test/androidx.test.runner.AndroidJUnitRunner'
 adb -s $device shell am instrument -w -r -e class $case $runner
 ```
 

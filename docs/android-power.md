@@ -49,7 +49,7 @@ $serial = 'emulator-5584'
 $apk = 'target/android/build/app-tv/outputs/apk'
 adb -s $serial install -r "$apk/debug/app-tv-debug.apk"
 adb -s $serial install -r "$apk/androidTest/debug/app-tv-debug-androidTest.apk"
-adb -s $serial shell am instrument -w -e class "org.simplelive.tv.PlaybackPowerDeviceTest,org.simplelive.tv.TvAdaptiveOverlayTest,org.simplelive.tv.TvFlowTest" com.xycz.simple_live_tv.debug.test/androidx.test.runner.AndroidJUnitRunner
+adb -s $serial shell am instrument -w -e class "org.simplelive.tv.PlaybackPowerDeviceTest,org.simplelive.tv.TvAdaptiveOverlayTest,org.simplelive.tv.TvFlowTest" com.simple_live.tv.debug.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
 模拟信号只能验证状态变化及解绑行为。真实设备的热状态上报、前台耗电和实际帧间隔应分别实测。做固定密度性能对比时关闭自适应，单独记录启用后的温度、帧间隔及可信能耗数据。

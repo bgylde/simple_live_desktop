@@ -4,7 +4,7 @@
 
 ## 本机构建与运行
 
-按 [TV 构建说明](android-tv.md#本地构建)准备工具链，从仓库根目录执行。调试包的标识为 `com.xycz.simple_live.debug`。Release 沿用 `com.xycz.simple_live`，目前是占位版本和未签名包。没有验证旧版签名、版本号或覆盖安装，测试应使用独立设备或模拟器。
+按 [TV 构建说明](android-tv.md#本地构建)准备工具链，从仓库根目录执行。调试包的标识为 `com.simple_live.app.debug`。Release 使用 `com.simple_live.app`，目前是占位版本和未签名包。新版与旧版 `com.xycz.simple_live` 独立安装，私有数据不会随安装自动迁移。
 
 ```powershell
 & ./tools/prepare-windows.ps1
@@ -18,8 +18,8 @@ $serial = "emulator-5586"
 $apk = "target/android/build/app-mobile/outputs/apk"
 adb -s $serial install --no-streaming -r "$apk/debug/app-mobile-debug.apk"
 adb -s $serial install --no-streaming -r "$apk/androidTest/debug/app-mobile-debug-androidTest.apk"
-adb -s $serial shell am instrument -w com.xycz.simple_live.debug.test/androidx.test.runner.AndroidJUnitRunner
-$component = "com.xycz.simple_live.debug/org.simplelive.mobile.MainActivity"
+adb -s $serial shell am instrument -w com.simple_live.app.debug.test/androidx.test.runner.AndroidJUnitRunner
+$component = "com.simple_live.app.debug/org.simplelive.mobile.MainActivity"
 adb -s $serial shell am start -S -W -n $component --es demo flv
 ```
 
@@ -70,7 +70,7 @@ adb -s $serial shell am start -S -W -n $component --es demo flv
 
 ```powershell
 $s = 'emulator-5588'
-$pkg = 'com.xycz.simple_live.debug'
+$pkg = 'com.simple_live.app.debug'
 adb -s $s shell am start -W -a android.settings.APPLICATION_DETAILS_SETTINGS -d "package:$pkg"
 $record = (adb -s $s shell dumpsys activity activities | Select-String 'topResumedActivity.*com.android.settings' | Select-Object -First 1).Line
 if ($record -notmatch ' t(\d+)\}') { throw '未取得调试包的应用信息任务' }

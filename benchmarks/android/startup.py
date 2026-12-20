@@ -16,7 +16,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
-PACKAGE = "com.xycz.simple_live_tv.debug"
+PACKAGE = "com.simple_live.tv.debug"
 ACTIVITY = PACKAGE + "/org.simplelive.tv.MainActivity"
 DEMOS = ("channels", "flv")
 TIMES = ("ttid_ms", "wait_ms", "start_host_ms", "verify_host_ms")

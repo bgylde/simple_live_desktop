@@ -11,7 +11,7 @@ TV 默认使用 MediaCodec 处理 AVC/AAC FLV。调试版和发布版均可在�
 
 ## 构建与安装
 
-以下示例在仓库根 PowerShell 7 运行。使用独立 x86 TV 模拟器，先核实序列号。专项调试包和普通调试包共用 `com.xycz.simple_live_tv.debug`，会相互覆盖安装。不要在有个人数据的设备上运行。详见[环境准备](android-tv.md#本地构建)。
+以下示例在仓库根 PowerShell 7 运行。使用独立 x86 TV 模拟器，先核实序列号。专项调试包和普通调试包共用 `com.simple_live.tv.debug`，会相互覆盖安装。不要在有个人数据的设备上运行。详见[环境准备](android-tv.md#本地构建)。
 
 ```powershell
 & ./tools/prepare-windows.ps1
@@ -28,10 +28,10 @@ adb -s $device install --no-streaming -r "$build/app-tv/outputs/apk/androidTest/
 adb -s $device install --no-streaming -r "$build/core-player/outputs/apk/androidTest/debug/core-player-debug-androidTest.apk"
 adb -s $device shell am instrument -w -e class org.simplelive.player.HevcDeviceTest -e matrixProfile 720p-hevc org.simplelive.player.test/androidx.test.runner.AndroidJUnitRunner
 $cases = "org.simplelive.tv.TvDemoFaultTest#enhancedHevcRemote,org.simplelive.tv.TvDemoFaultTest#legacyHevcRemote"
-adb -s $device shell am instrument -w -e class $cases -e hevcDemo true com.xycz.simple_live_tv.debug.test/androidx.test.runner.AndroidJUnitRunner
+adb -s $device shell am instrument -w -e class $cases -e hevcDemo true com.simple_live.tv.debug.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
-单独启动普通本地目录可执行 `adb -s $device shell am start -S -n com.xycz.simple_live_tv.debug/org.simplelive.tv.MainActivity --es demo channels`，按菜单键进入设置。也可把 `channels` 改成 `hevc` 或 `hevc-legacy` 直接进入单个内置样本。外部参数不提供文件、媒体地址或授权。
+单独启动普通本地目录可执行 `adb -s $device shell am start -S -n com.simple_live.tv.debug/org.simplelive.tv.MainActivity --es demo channels`，按菜单键进入设置。也可把 `channels` 改成 `hevc` 或 `hevc-legacy` 直接进入单个内置样本。外部参数不提供文件、媒体地址或授权。
 
 ## 2026-12-20 实测
 

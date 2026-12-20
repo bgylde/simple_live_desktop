@@ -12,7 +12,7 @@ rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-andro
 & ./apps/android/gradlew.bat -p apps/android -PoptimizedRust=true :app-tv:assembleDebug
 ```
 
-输出在 `target/android/build/app-tv/outputs/apk/debug/app-tv-debug.apk`。调试包使用 `com.xycz.simple_live_tv.debug`，可与旧 TV 共存。默认包含 arm64-v8a、armeabi-v7a、x86、x86_64。只测单一设备时可传 `-Pabis=x86` 等实际 ABI，省略 `-PoptimizedRust=true` 可调试 Rust。可用 `-Ppython=路径` 指定 Python。Linux 或 macOS 以 `sh apps/android/gradlew -p apps/android` 调用相同任务，并跳过 Windows 环境脚本。
+输出在 `target/android/build/app-tv/outputs/apk/debug/app-tv-debug.apk`。正式包使用 `com.simple_live.tv`，调试包使用 `com.simple_live.tv.debug`。两者均与旧 TV 独立安装，旧版私有数据不会随安装自动迁移。默认包含 arm64-v8a、armeabi-v7a、x86、x86_64。只测单一设备时可传 `-Pabis=x86` 等实际 ABI，省略 `-PoptimizedRust=true` 可调试 Rust。可用 `-Ppython=路径` 指定 Python。Linux 或 macOS 以 `sh apps/android/gradlew -p apps/android` 调用相同任务，并跳过 Windows 环境脚本。
 
 `assembleRelease` 使用原 TV 包名，当前仅用于本地检查。未提供正式签名，版本号是开发占位值。[同调试签名覆盖测试](android-tv-upgrade.md)在独立模拟器执行。正式升级仍须核实旧包分发版本、签名和真实设备迁移。保留原包及数据，卸载或清除数据会丢失私有目录。
 
@@ -25,7 +25,7 @@ rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-andro
     :app-tv:connectedDebugAndroidTest :core-bridge:connectedDebugAndroidTest `
     :core-player:connectedDebugAndroidTest :core-danmaku:connectedDebugAndroidTest
 $serial = "emulator-5582"
-$component = "com.xycz.simple_live_tv.debug/org.simplelive.tv.MainActivity"
+$component = "com.simple_live.tv.debug/org.simplelive.tv.MainActivity"
 adb -s $serial install -r target/android/build/app-tv/outputs/apk/debug/app-tv-debug.apk
 adb -s $serial shell am start -W -n $component
 adb -s $serial shell input keyevent 20 20 23
@@ -114,7 +114,7 @@ Windows、Android TV API 34 x86、1920 × 1080、320 dpi。在开发过程中使
 [TvRoomSwitchTest](../apps/android/app-tv/src/androidTest/java/org/simplelive/tv/TvRoomSwitchTest.kt) 使用合成 FLV 与可控制返回时机的票据，检查快速连选、旧窗口、弹幕接收次数与暂停恢复。选档和旧票据同时失败时，分别模拟超时与站点限流，检查是否允许重新解析。另在选档和过期刷新中途模拟休眠，让旧请求迟到，并改变新票据的画质顺序。断言按 ID 恢复选择、关闭迟到票据，再次过期时由用户决定是否重试。可在安装调试包及对应测试包后单独复测。
 
 ```powershell
-adb -s emulator-5582 shell am instrument -w -e class org.simplelive.tv.TvRoomSwitchTest com.xycz.simple_live_tv.debug.test/androidx.test.runner.AndroidJUnitRunner
+adb -s emulator-5582 shell am instrument -w -e class org.simplelive.tv.TvRoomSwitchTest com.simple_live.tv.debug.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
 ### 访客画质与线路抽测
@@ -266,7 +266,7 @@ $cases = (@(
     'LegacyTvDeviceTest', 'TvDemoFaultTest'
     'TvRoomSwitchTest'
 ) | ForEach-Object { "org.simplelive.tv.$_" }) -join ','
-adb -s $serial shell am instrument --abi armeabi-v7a -w -r -e class $cases com.xycz.simple_live_tv.debug.test/androidx.test.runner.AndroidJUnitRunner
+adb -s $serial shell am instrument --abi armeabi-v7a -w -r -e class $cases com.simple_live.tv.debug.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
 2026-12-20 实际完成 15 项桥接和 56 项 TV 检查。TV 包括 3 项 Hive 迁移、4 项导入和撤销后刷新、2 项跨页和唤醒后选台、2 项封面、4 项关注和预览重试操作、7 项连续切台和遥控操作、3 项待机与异步删除后的焦点检查、1 项设置菜单逐级返回、9 项 JSON 导入、9 项 WebDAV 确认及取消、4 项[播放故障](android-tv-faults.md)和 8 项同房切换。两项 HEVC 演示、单独开启的迁移检查和两个有条件的桥接测试均未计入。结束后用 `--abi x86` 重装并核对应用 ABI。安装 ARM32 和恢复 x86 时分别比较已安装的桥接包与 TV 应用包摘要，均与本机文件相同。转译只验证 ARM32 库加载与调用，无法代表真实 ARM 设备的硬解和性能。
@@ -284,7 +284,7 @@ adb -s $s shell getprop ro.product.cpu.abilist
 adb -s $s shell getprop ro.dalvik.vm.native.bridge
 adb -s $s install --no-streaming --abi arm64-v8a -r "$dir/debug/app-tv-debug.apk"
 adb -s $s install --no-streaming -r "$dir/androidTest/debug/app-tv-debug-androidTest.apk"
-adb -s $s shell dumpsys package com.xycz.simple_live_tv.debug | Select-String 'primaryCpuAbi='
+adb -s $s shell dumpsys package com.simple_live.tv.debug | Select-String 'primaryCpuAbi='
 $cases = (@(
     'TvFavoriteChannelsTest', 'TvCoverDeviceTest'
     'DirectoryDeviceTest#delayedRemovalKeepsNewCardAndTabFocus', 'DirectoryDeviceTest#resumeKeepsFilterFocusUntilLastFavoriteIsRemoved'
@@ -300,7 +300,7 @@ $cases = (@(
     'TvFlowTest', 'TvDemoFaultTest'
     'TvRoomSwitchTest', 'RequestSlotTest'
 ) | ForEach-Object { "org.simplelive.tv.$_" }) -join ','
-adb -s $s shell am instrument -w -r -e class $cases com.xycz.simple_live_tv.debug.test/androidx.test.runner.AndroidJUnitRunner
+adb -s $s shell am instrument -w -r -e class $cases com.simple_live.tv.debug.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
 首次以触摸模式启动，系统先用一次方向键切换输入模式。10 项检查未找到预期的目录或控制栏焦点。复测时仪器明确进入方向键模式，核对「推荐」初始焦点后仍用两次下键进入卡片。7 项遥控器、4 项节能与生命周期、4 项播放故障均通过。

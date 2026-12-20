@@ -97,7 +97,7 @@ class TvInputTimingTest {
         assumeTrue("请在独立模拟器进程显式指定 tvInputTiming", mode != null)
         requirePixelCopy()
         check(mode == "home" || mode == "enter")
-        check(BuildConfig.DEBUG && inst.targetContext.packageName == "com.xycz.simple_live_tv.debug")
+        check(BuildConfig.DEBUG && inst.targetContext.packageName == "com.simple_live.tv.debug")
         check(Build.HARDWARE == "ranchu" || Build.HARDWARE == "goldfish")
         val app = inst.targetContext.applicationContext as Application
         val intent = Intent(inst.targetContext, MainActivity::class.java)

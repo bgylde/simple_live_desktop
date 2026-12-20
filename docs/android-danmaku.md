@@ -63,7 +63,7 @@ cargo test --locked --release -p simple_live_chat -p simple_live_ffi --lib
 & ./apps/android/gradlew.bat -p apps/android -Pabis=x86 -PoptimizedRust=true :app-tv:assembleDebug :app-tv:assembleDebugAndroidTest
 adb install -r target/android/build/app-tv/outputs/apk/debug/app-tv-debug.apk
 adb install -r -t target/android/build/app-tv/outputs/apk/androidTest/debug/app-tv-debug-androidTest.apk
-adb shell am instrument -w -e class org.simplelive.tv.DanmakuLabTest -e replayReport true -e replayCompare true com.xycz.simple_live_tv.debug.test/androidx.test.runner.AndroidJUnitRunner
+adb shell am instrument -w -e class org.simplelive.tv.DanmakuLabTest -e replayReport true -e replayCompare true com.simple_live.tv.debug.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
 ### 等长输入的采样口径

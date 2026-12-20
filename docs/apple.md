@@ -1,6 +1,6 @@
 # iPhone 与 iPad 原生应用
 
-[SimpleLive.xcodeproj](../apps/apple/SimpleLive.xcodeproj) 提供一个共享的 `SimpleLive` scheme。默认进入本机关注列表。推荐、分区、搜索、开播检查和进房由用户主动触发。原来的播放器、弹幕和绑定检查在“设置 → 播放器与弹幕示例”内，空白关注页也保留入口。工程使用独立的试验标识 `org.simplelive.prototype` 和版本 `0.1.0 (1)`，没有配置团队、商店身份或签名。当前范围不含 tvOS。
+[SimpleLive.xcodeproj](../apps/apple/SimpleLive.xcodeproj) 提供一个共享的 `SimpleLive` scheme。默认进入本机关注列表。推荐、分区、搜索、开播检查和进房由用户主动触发。原来的播放器、弹幕和绑定检查在“设置 → 播放器与弹幕示例”内，空白关注页也保留入口。iPhone 与 iPad 共用 Bundle ID `com.simplelive.app` 和版本 `0.1.0 (1)`，没有配置团队、商店身份或签名。当前范围不含 tvOS。
 
 ## 进度
 

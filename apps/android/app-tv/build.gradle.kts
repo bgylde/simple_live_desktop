@@ -11,7 +11,8 @@ android {
     compileSdk = 36
     compileOptions { isCoreLibraryDesugaringEnabled = true }
     defaultConfig {
-        applicationId = "com.xycz.simple_live_tv"
+        // 只有隔离的旧版覆盖迁移测试需要使用 Flutter TV 的安装标识。
+        applicationId = if (upgradeCheck) "com.xycz.simple_live_tv" else "com.simple_live.tv"
         minSdk = 23
         targetSdk = 36
         versionCode = if (upgradeCheck) 10606 else 1

@@ -10,7 +10,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "target/android"
-APP = "com.xycz.simple_live_tv.debug"
+APP = "com.simple_live.tv.debug"
 RUNNER = APP + ".test/androidx.test.runner.AndroidJUnitRunner"
 CASE = "org.simplelive.tv.TvGuestPlaybackTest"
 SITES = ("huya", "douyu", "bilibili", "douyin")

@@ -14,7 +14,7 @@ $serial = 'emulator-5582'
 $apk = 'target/android/build/app-tv/outputs/apk'
 adb -s $serial install -r "$apk/debug/app-tv-debug.apk"
 adb -s $serial install -r "$apk/androidTest/debug/app-tv-debug-androidTest.apk"
-$runner = 'com.xycz.simple_live_tv.debug.test/androidx.test.runner.AndroidJUnitRunner'
+$runner = 'com.simple_live.tv.debug.test/androidx.test.runner.AndroidJUnitRunner'
 $case = 'org.simplelive.tv.TvChannelStressTest'
 adb -s $serial shell am instrument -w -e class $case -e tvCycles 2 $runner
 ```

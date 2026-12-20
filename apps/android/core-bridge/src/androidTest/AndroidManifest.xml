@@ -6,7 +6,7 @@
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS"
         tools:ignore="ProtectedPermissions" />
     <queries>
-        <package android:name="com.xycz.simple_live_tv" />
-        <package android:name="com.xycz.simple_live" />
+        <package android:name="com.simple_live.tv" />
+        <package android:name="com.simple_live.app" />
     </queries>
 </manifest>

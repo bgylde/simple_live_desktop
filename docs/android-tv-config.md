@@ -41,7 +41,7 @@ $serial = 'emulator-5584'
 $apk = 'target/android/build/app-tv/outputs/apk'
 adb -s $serial install -r "$apk/debug/app-tv-debug.apk"
 adb -s $serial install -r "$apk/androidTest/debug/app-tv-debug-androidTest.apk"
-adb -s $serial shell am instrument -w -e class org.simplelive.tv.PhoneConfigDeviceTest com.xycz.simple_live_tv.debug.test/androidx.test.runner.AndroidJUnitRunner
+adb -s $serial shell am instrument -w -e class org.simplelive.tv.PhoneConfigDeviceTest com.simple_live.tv.debug.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
 [PhoneOptionsTest](../apps/android/app-tv/src/test/java/org/simplelive/tv/PhoneOptionsTest.kt) 校验档位、无舍入转换、默认值和撤销筛选。[PhoneConfigDeviceTest](../apps/android/app-tv/src/androidTest/java/org/simplelive/tv/PhoneConfigDeviceTest.kt) 使用独立的临时偏好文件和内存合成 JSON，验证预览取消、确认、恢复、重复导入、输入或本地变化、格式损坏以及提交报告失败后的回滚。设备用例直接向读取器提供合成流，实际系统文件选择器、第三方存储提供者行为和真实存储空间耗尽仍需另行验证。

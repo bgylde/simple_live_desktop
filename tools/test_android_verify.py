@@ -28,7 +28,7 @@ class VerifyBadging(unittest.TestCase):
 
     def fixture(self, app, debug):
         tv = app == "app-tv"
-        package = ("com.xycz.simple_live_tv" if tv else "com.xycz.simple_live") + (".debug" if debug else "")
+        package = ("com.simple_live.tv" if tv else "com.simple_live.app") + (".debug" if debug else "")
         lines = [
             f"package: name='{package}' versionCode='12' versionName='0.1.0' compileSdkVersion='36'",
             f"minSdkVersion:'{23 if tv else 24}'", "targetSdkVersion:'36'", "application-label:'Simple Live'",
@@ -44,8 +44,8 @@ class VerifyBadging(unittest.TestCase):
         return "\r\n".join(lines) + "\r\n"
 
     def test_identity_entrance_and_debug_flag_match_each_variant(self):
-        for app, base, activity in (("app-tv", "com.xycz.simple_live_tv", "org.simplelive.tv.MainActivity"),
-                                    ("app-mobile", "com.xycz.simple_live", "org.simplelive.mobile.MainActivity")):
+        for app, base, activity in (("app-tv", "com.simple_live.tv", "org.simplelive.tv.MainActivity"),
+                                    ("app-mobile", "com.simple_live.app", "org.simplelive.mobile.MainActivity")):
             for debug in (False, True):
                 with self.subTest(app=app, debug=debug):
                     text = self.fixture(app, debug)
@@ -63,7 +63,7 @@ class VerifyBadging(unittest.TestCase):
     def test_wrong_identity_version_sdk_brand_or_abi_is_rejected(self):
         for app in ("app-tv", "app-mobile"):
             text = self.fixture(app, True)
-            for old, new in ((".debug'", "'"), ("com.xycz.", "invalid."), ("MainActivity", "OtherActivity"),
+            for old, new in ((".debug'", "'"), ("com.simple_live.", "invalid."), ("MainActivity", "OtherActivity"),
                              ("Code='12'", "Code='0'"), ("Code='12'", "Code='1.5'"), ("Name='0.1.0'", "Name=''"),
                              (f"minSdkVersion:'{23 if app == 'app-tv' else 24}'",
                               f"minSdkVersion:'{24 if app == 'app-tv' else 23}'"),

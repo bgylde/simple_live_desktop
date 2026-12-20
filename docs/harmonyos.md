@@ -1,6 +1,6 @@
 # HarmonyOS 原生接入检查
 
-2026-12-20，Windows x64。**H0、H1 在宿主上部分验证**。已检查 SDK、Rust 目标和锁定依赖，在 Windows 上通过 C 和桌面 Node-API 调用同一 Rust 样例。当前没有可供设备加载的鸿蒙产物。目标设备是 HarmonyOS 5 及以上 ARM64 手机和平板，最低可用系统版本待真机验证。电视端见 [Android TV 开发版](android-tv.md)。
+2026-12-20，Windows x64。**H0、H1 在宿主上部分验证**。已检查 SDK、Rust 目标和锁定依赖，在 Windows 上通过 C 和桌面 Node-API 调用同一 Rust 样例。鸿蒙手机和平板的目标 `bundleName` 为 `com.simple_live.app`。目前尚无 AppScope 配置或可供设备加载的鸿蒙产物。目标设备是 HarmonyOS 5 及以上 ARM64 手机和平板，最低可用系统版本待真机验证。电视端见 [Android TV 开发版](android-tv.md)。
 
 ## 主机与目标
 

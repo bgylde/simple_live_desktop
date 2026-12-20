@@ -10,7 +10,7 @@ import sys
 import zipfile
 
 OUT = Path(__file__).resolve().parents[2] / "target/android/size"
-PACKAGES = {"app-tv": "com.xycz.simple_live_tv", "app-mobile": "com.xycz.simple_live"}
+PACKAGES = {"app-tv": "com.simple_live.tv", "app-mobile": "com.simple_live.app"}
 ABIS = ("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
 SIZE_CASE = "org.simplelive.bridge.InstalledSizeDeviceTest"
 RUNNER = "org.simplelive.bridge.test/androidx.test.runner.AndroidJUnitRunner"

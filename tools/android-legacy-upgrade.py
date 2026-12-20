@@ -16,6 +16,7 @@ NEW = UPGRADE / "debug/app-tv-debug.apk"
 TEST = UPGRADE / "androidTest/debug/app-tv-debug-androidTest.apk"
 DEV = OUT / "build/app-tv/outputs/apk/debug/app-tv-debug.apk"
 PACKAGE = "com.xycz.simple_live_tv"
+DEV_PACKAGE = "com.simple_live.tv.debug"
 FIXTURE = ROOT / "apps/android/app-tv/src/androidTest/assets/legacy-tv.json"
 
 
@@ -65,10 +66,11 @@ def main():
             and avd == (OUT / "avd").resolve(strict=True) / (name + ".avd"), "仅可使用 target 下的专用 AVD")
     require(shell("getprop", "sys.boot_completed") == "1"
             and "android.software.leanback" in shell("pm", "list", "features"), "请等待电视模拟器完成启动")
-    require(not shell("pm", "list", "packages", "-u", PACKAGE), "请使用全新 AVD，不允许覆盖已有安装")
+    for name in (PACKAGE, DEV_PACKAGE):
+        require(not shell("pm", "list", "packages", "-u", name), "请使用全新 AVD，不允许覆盖已有安装")
     old = apk_identity(OLD, PACKAGE, 10605)
     require(apk_identity(NEW, PACKAGE, 10606) == old, "升级包须与旧版基线使用同一测试签名")
-    apk_identity(DEV, PACKAGE + ".debug", 1)
+    apk_identity(DEV, DEV_PACKAGE, 1)
     require(TEST.is_file(), "缺少升级仪器测试包")
     sample = json.loads(FIXTURE.read_text(encoding="utf-8"))
     boxes = {}
@@ -89,13 +91,13 @@ def main():
     verify_source()
     print("旧版 10605 已安装，合成 Hive 三份逐字节一致", flush=True)
     install(DEV)
-    dev_uid = uid(PACKAGE + ".debug")
+    dev_uid = uid(DEV_PACKAGE)
     require(old_uid != dev_uid, "开发版与旧包身份没有隔离")
-    shell("run-as", PACKAGE + ".debug", "test", "!", "-r",
+    shell("run-as", DEV_PACKAGE, "test", "!", "-r",
           f"/data/data/{PACKAGE}/app_flutter/tvfollowuser.hive")
     print("开发版与旧包并存且私有目录隔离", flush=True)
     install(NEW, upgrade=True)
-    require(uid(PACKAGE) == old_uid and uid(PACKAGE + ".debug") == dev_uid, "覆盖后应用身份错误")
+    require(uid(PACKAGE) == old_uid and uid(DEV_PACKAGE) == dev_uid, "覆盖后应用身份错误")
     verify_source()
     print("10605 → 10606 同调试签名升级后 UID 及三份源文件不变", flush=True)
     install(TEST)

@@ -2,7 +2,7 @@
 
 ## 使用范围
 
-正式版用户请保留原应用和数据。普通开发包 `com.xycz.simple_live_tv.debug` 有独立的安装身份，不能读取旧应用的私有目录。若已经通过同签名升级保留旧目录，可在设置中选择“从旧版 TV 迁移”。[列表规则](android-legacy-bridge.md)说明预览、合并与撤销。[旧手机偏好](android-tv-config.md)从用户选择的文件单独导入。
+正式版用户请保留原应用和数据。新版正式包 `com.simple_live.tv` 和调试包 `com.simple_live.tv.debug` 均与旧应用独立安装，不能读取旧应用的私有目录。只有隔离模拟器的 `legacyUpgradeCheck` 专用构建保留旧包名，供验证同签名覆盖后设置中的“从旧版 TV 迁移”功能。[列表规则](android-legacy-bridge.md)说明预览、合并与撤销。[旧手机偏好](android-tv-config.md)从用户选择的文件单独导入。
 
 ## 同调试签名验证
 

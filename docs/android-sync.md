@@ -10,7 +10,7 @@
 | Flutter 手机版局域网同步 | 先在电视开启接收，在手机上选择电视并发送。手机依次发送关注与分组，也能发送历史或屏蔽词。 | 需处于同一可信网络。新电视拒绝账号同步请求。 |
 | Rust 桌面版 | 在桌面“同步”页面选择局域网设备发送，或导出单列表 JSON。 | 电视文件选择器只接受用户选中的文档。有些电视缺少系统文件选择器，可改用局域网。 |
 | 手机 WebDAV 或桌面多列表备份 | 将 `backup.zip` 保存为本地文件，在电视上选择“从 ZIP 备份导入”，再选择要预览的列表。 | 每次只处理选中的一张表。归档内列表带 `data` 外层对象，不能直接作为单列表 JSON 数组导入。也可在 TV 上直接[预览 WebDAV 文件](android-webdav.md)。 |
-| 旧 Flutter TV 本机 | 同包名、同签名覆盖升级后，使用[本机迁移](android-legacy-bridge.md)预览并确认合并。切勿先卸载或清除旧数据。 | [旧 TV 同步页](https://github.com/xiaoyaocz/dart_simple_live/blob/613574f161cc248c97f25c529400c21a8da500fc/simple_live_tv_app/lib/modules/sync/sync_page.dart)以接收为主，未发现向外发送列表或导出 JSON 的入口。独立调试包无法访问其 Hive 沙盒。 |
+| 旧 Flutter TV 本机 | 新版独立安装，无法直接读取旧版私有目录。请保留旧应用与数据。[同包名覆盖迁移](android-legacy-bridge.md)只在专用测试构建中验证。 | [旧 TV 同步页](https://github.com/xiaoyaocz/dart_simple_live/blob/613574f161cc248c97f25c529400c21a8da500fc/simple_live_tv_app/lib/modules/sync/sync_page.dart)以接收为主，未发现向外发送列表或导出 JSON 的入口。新版正式包与调试包均无法访问其 Hive 沙盒。 |
 
 上述 Flutter 对照基于 [613574f](https://github.com/xiaoyaocz/dart_simple_live/tree/613574f161cc248c97f25c529400c21a8da500fc)。旧 TV 的 Hive 盒名包括 `TVFollowUser`、`TVHostiry` 和 `TVDanmuShield`。[升级测试](android-tv-upgrade.md)使用隔离的调试签名和合成数据。手机的 `simple_live_config.json` 属于[单独的偏好导入](android-tv-config.md)，仅接受 TV 支持的弹幕选项。原始 Flutter ZIP 还可能含账号信息，请勿上传到公共位置。
 

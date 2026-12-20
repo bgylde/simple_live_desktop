@@ -343,7 +343,7 @@ internal class TvGuestPlaybackTest : TvPlaybackScenario() {
             "MEDIA_CODEC" -> Backend.MEDIA_CODEC
             else -> error("指定播放后端无效")
         }
-        check(inst.targetContext.packageName == "com.xycz.simple_live_tv.debug") { "请使用独立的调试包" }
+        check(inst.targetContext.packageName == "com.simple_live.tv.debug") { "请使用独立的调试包" }
         if (site == "bilibili") check(!biliSignedIn()) { "需要独立访客会话" }
         val selection = if (category != null) " 分类序号 $category 房间序号 ${ordinal ?: 1}"
             else ordinal?.let { " 推荐序号 $it" }.orEmpty()

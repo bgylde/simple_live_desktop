@@ -106,7 +106,7 @@ def check_badging(text, app, debug, abis):
         return {m[1] for row in rows.get(key, ()) if (m := re.match(r"name='([^']+)'", row))}
 
     tv = app == "app-tv"
-    package = ("com.xycz.simple_live_tv" if tv else "com.xycz.simple_live") + (".debug" if debug else "")
+    package = ("com.simple_live.tv" if tv else "com.simple_live.app") + (".debug" if debug else "")
     identity = fields("package")
     require(identity.get("name") == package, f"应用标识与构建目标不符，应为 {package}")
     require(("application-debuggable" in rows) == debug, "可调试标记与构建类型不符")

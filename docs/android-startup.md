@@ -30,7 +30,7 @@ python -B benchmarks/android/startup.py --serial emulator-5584
 
 ## 固定输入与确认
 
-脚本只操作 `com.xycz.simple_live_tv.debug/org.simplelive.tv.MainActivity`。先检查设备上调试包的 `DEBUGGABLE` 标志、单 APK、DEX 中的本地入口和诊断标记，再核对 `assets/demo.flv` 与 [固定素材摘要](../benchmarks/android/media.sha256)。结果保留实际安装包和 FLV 的 SHA-256、系统 API 与 ABI。此步骤发生在采样前，会预读 APK，文件系统和系统服务没有清缓存。
+脚本只操作 `com.simple_live.tv.debug/org.simplelive.tv.MainActivity`。先检查设备上调试包的 `DEBUGGABLE` 标志、单 APK、DEX 中的本地入口和诊断标记，再核对 `assets/demo.flv` 与 [固定素材摘要](../benchmarks/android/media.sha256)。结果保留实际安装包和 FLV 的 SHA-256、系统 API 与 ABI。此步骤发生在采样前，会预读 APK，文件系统和系统服务没有清缓存。
 
 | 参数 | APK 内输入 | 启动后的确认条件 |
 |---|---|---|
@@ -154,7 +154,7 @@ python -B benchmarks/android/tv_input.py --serial emulator-5584 --rounds 20 --ch
 ```powershell
 $device = "emulator-5584"
 foreach ($round in 1..5) {
-    adb -s $device shell am force-stop com.xycz.simple_live_tv.debug
-    adb -s $device shell am instrument -w -e class 'org.simplelive.tv.RequestSlotTest#coldLibraryAndParallelRequestsFinish' com.xycz.simple_live_tv.debug.test/androidx.test.runner.AndroidJUnitRunner
+    adb -s $device shell am force-stop com.simple_live.tv.debug
+    adb -s $device shell am instrument -w -e class 'org.simplelive.tv.RequestSlotTest#coldLibraryAndParallelRequestsFinish' com.simple_live.tv.debug.test/androidx.test.runner.AndroidJUnitRunner
 }
 ```

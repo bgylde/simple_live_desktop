@@ -10,7 +10,7 @@ android {
     compileOptions { isCoreLibraryDesugaringEnabled = true }
 
     defaultConfig {
-        applicationId = "com.xycz.simple_live"
+        applicationId = "com.simple_live.app"
         minSdk = 24
         targetSdk = 36
         versionCode = 1
