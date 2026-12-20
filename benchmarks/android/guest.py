@@ -20,11 +20,16 @@ BACKEND = "(" + "|".join(BACKENDS) + ")"
 BACKEND_MISMATCH = "实际播放后端与请求不符"
 SOURCE_FALLBACK = "所选线路未生效或已回退"
 QUALITY_FALLBACK = "指定画质阶段发生自动换线"
+QUALITY_RESTORED = "所选画质未出画，已恢复原画质"
+SOURCE_ORDER = re.compile(
+    r"SLGUEST 选线 (起播|画质|线路) 总数 ([1-9][0-9]{0,4}) 顺序 ([1-9][0-9]{0,4}(?:,[1-9][0-9]{0,4}){0,3})"
+)
 RECORD = re.compile(
     r"SLGUEST (起播|画质|线路) 会话 ([0-9]+) 尝试 ([0-9]+) 画质 ([0-9]+)/([0-9]+) 线路 ([0-9]+)/([0-9]+) "
     r"(flv|hls|mpegts|ts|fmp4|其他) (AVC|HEVC|AV1|其他) ([0-9]+)×([0-9]+) "
     r"([a-zA-Z0-9_.-]{1,128}|未知) 首帧回调 ([0-9]+)ms 提交 ([0-9]+)"
     + r"(?: 后端 " + BACKEND + r" 渲染 ([0-9]{1,10}|未知))?"
+    + r"(?: 恢复原画质 目标 ([1-9][0-9]{0,4}))?"
 )
 FAILURES = (
     BACKEND_MISMATCH,
@@ -34,7 +39,7 @@ FAILURES = (
     "未观察到新尝试持续提交画面", "切换时更换了房间会话", "目标按钮未获得焦点", "选项未展示",
     "当前选项未聚焦", "方向键未切至相邻选项", "操作时原线路已变化，不能作为切换对照",
     "选择窗口未关闭", "选择结果未返回", "未取得所选画质的新票据", "切换线路时票据已刷新",
-    "房间或票据已变化", SOURCE_FALLBACK, QUALITY_FALLBACK, "推荐页无可用公开直播，停止该站本轮检查",
+    "房间或票据已变化", SOURCE_FALLBACK, QUALITY_FALLBACK, QUALITY_RESTORED, "推荐页无可用公开直播，停止该站本轮检查",
     "需要独立访客会话", "请使用独立的调试包",
 )
 FAILURE_STAGE = r"(OPEN|READ|DEMUX|DECODER|VIDEO_OUTPUT|AUDIO_OUTPUT|OUTPUT_START|OUTPUT|WATCHDOG|END_OF_INPUT|DEMO)"
@@ -114,21 +119,38 @@ def adjacent(current, count):
     return current + 1 if current < count else current - 1
 
 
-def recovered(last, attempt, source, count, selected):
+def recovered(last, attempt, source, count, selected, order=None):
     """批准重试不等于已经出画。终止故障只可作为失败诊断。"""
     if not last:
-        return True
+        return not order or source == selected
     if (not selected or count < 1 or last["attempt"] >= attempt or last["source"] > count or not last["retries"]
             or last["reason"] in TERMINAL_REASONS or last["stage"] == "DEMO"):
         return False
-    # PlaybackPlan 每次换线只向下一条轮转，手选时从零重新计数。
     switches = last["fallbacks"]
+    if order:
+        # 新测试包回显按设备和近期失败排过序的原菜单序号。重试不消耗下一条候选。
+        if switches >= len(order) or source != order[switches]:
+            return False
+        if source == last["source"]:
+            return last["retries"] > switches
+        return switches > 0 and last["source"] == order[switches - 1]
+    # 旧包没有候选顺序，只会按菜单序号向后轮转。
     if (switches and count == 1) or source != (selected - 1 + switches) % count + 1:
         return False
     # 发生过换线后，最后一次动作可能是原线路重试，也可能是轮转到下一条。
     if source == last["source"]:
         return last["retries"] > switches
     return switches > 0 and source == last["source"] % count + 1
+
+
+def restored_quality(last, attempt, order):
+    """恢复使用旧票据。失败序号只属于试播档位，不能用原画质的线路数校验。"""
+    if not last or "first_failure" not in last or last["attempt"] + 1 != attempt:
+        return False
+    switches = last["fallbacks"]
+    trial = order or [1]
+    return (last["reason"] not in TERMINAL_REASONS and last["retries"] > switches
+            and switches < len(trial) and last["source"] == trial[switches])
 
 
 def recovery_item(match, prior_attempt, selected):
@@ -183,6 +205,7 @@ def read_report(output, site, quality_index=None, source_index=None, backend=Non
     explicit = any(requested.values())
     awaiting_targets = explicit
     records = []
+    orders = {}
     recovery = {}
     subscriptions = {}
     failure = fallback = failure_state = None
@@ -239,9 +262,22 @@ def read_report(output, site, quality_index=None, source_index=None, backend=Non
                 invalid = True
                 continue
         selected = (target or adjacent(previous["source"], previous["sources"])) if stage == "线路" else 1
+        if m := SOURCE_ORDER.fullmatch(line):
+            total, order = int(m[2]), list(map(int, m[3].split(",")))
+            if (m[1] != stage or stage in orders or stage in recovery or stage in subscriptions
+                    or len(order) != min(total, 4) or len(set(order)) != len(order) or max(order) > total
+                    or (stage == "线路" and (order[0] != selected or total != previous["sources"]))):
+                invalid = True
+                continue
+            orders[stage] = (total, order)
+            continue
+        total, order = orders.get(stage, (None, None))
+        if order:
+            selected = order[0]
         if m := RECOVERY.fullmatch(line):
             entry = recovery_item(m, prior_attempt, selected)
             if (m[1] != stage or stage in recovery or stage in subscriptions or not entry
+                    or (order and (entry["source"] not in order or "first_failure" not in entry))
                     or (stage == "线路" and entry["source"] > previous["sources"])):
                 invalid = True
                 continue
@@ -257,13 +293,13 @@ def read_report(output, site, quality_index=None, source_index=None, backend=Non
             chosen, actual, attempt = map(int, match.groups())
             if (stage == "线路" and chosen == selected
                     and chosen != actual and 1 <= actual <= previous["sources"] and attempt > prior_attempt
-                    and recovered(recovery.get(stage), attempt, actual, previous["sources"], chosen)):
+                    and recovered(recovery.get(stage), attempt, actual, previous["sources"], chosen, order)):
                 fallback = dict(requested=chosen, actual=actual, attempt=attempt)
             invalid = True
         else:
             if previous and line == f"SLGUEST {stage} 无备选":
                 count = previous["qualities" if stage == "画质" else "sources"]
-                invalid = target is not None or count >= 2 or stage in subscriptions or stage in recovery
+                invalid = target is not None or count >= 2 or stage in subscriptions or stage in recovery or bool(order)
                 if not invalid:
                     records.append(dict(stage=stage, status="unavailable"))
                 continue
@@ -274,12 +310,19 @@ def read_report(output, site, quality_index=None, source_index=None, backend=Non
             session, attempt, q, nq, src, ns = map(int, row.groups()[1:7])
             valid = (session > 0 and attempt > 0 and (q == nq == 0 or 1 <= q <= nq) and
                      1 <= src <= ns and min(int(row[10]), int(row[11])) > 0 and int(row[14]) >= 3)
-            valid &= recovered(recovery.get(stage), attempt, src, ns, selected)
+            restored = int(row[17]) if row[17] else None
+            if restored:
+                valid &= (stage == "画质" and restored == (target or adjacent(previous["quality"], previous["qualities"]))
+                          and q == previous["quality"] and src == previous["source"] and ns == previous["sources"]
+                          and stage in subscriptions and restored_quality(recovery.get(stage), attempt, order))
+            else:
+                valid &= (total is None or total == ns) and recovered(recovery.get(stage), attempt, src, ns, selected, order)
             rotated = stage in recovery and recovery[stage]["fallbacks"] > 0
             if previous:
                 valid &= session == previous["session"] and attempt > previous["attempt"]
                 if stage == "画质":
-                    valid &= q == (target or adjacent(previous["quality"], previous["qualities"]))
+                    if not restored:
+                        valid &= q == (target or adjacent(previous["quality"], previous["qualities"]))
                     valid &= nq == previous["qualities"]
                 else:
                     # 仅在恢复记录能解释实际线路时接受非目标线路的测量数据。
@@ -292,6 +335,9 @@ def read_report(output, site, quality_index=None, source_index=None, backend=Non
                          quality=q, qualities=nq, source=src, sources=ns, container=row[8], codec=row[9],
                          width=int(row[10]), height=int(row[11]), decoder=row[12],
                          first_callback_ms=int(row[13]), submitted=int(row[14]))
+            if order:
+                entry["source_order"] = order
+                entry["candidate_count"] = total
             if backend is not None:
                 actual = row[15]
                 rendered = None if row[16] == "未知" else int(row[16])
@@ -306,7 +352,13 @@ def read_report(output, site, quality_index=None, source_index=None, backend=Non
                     entry["status"] = "backend_mismatch"
                     failure = BACKEND_MISMATCH
                     invalid = True
-            if rotated and (stage == "线路" or target is not None):
+            if restored:
+                entry["restored_from_quality"] = restored
+                if entry["status"] == "ok":
+                    entry["status"] = "quality_restored"
+                    failure = QUALITY_RESTORED
+                invalid = True
+            elif rotated and (stage == "线路" or target is not None):
                 # 保留回退后的首帧和后端。即使轮转后回到目标，也不能视为直接成功。
                 if stage == "线路" and src != selected:
                     fallback = dict(requested=selected, actual=src, attempt=attempt)
@@ -317,7 +369,7 @@ def read_report(output, site, quality_index=None, source_index=None, backend=Non
             records.append(entry)
 
     # 旧测试没有这两类附加记录。新测试每次实际切换都报告订阅，不能混用或漏掉一段。
-    if explicit or backend is not None or subscriptions or recovery:
+    if explicit or backend is not None or subscriptions or recovery or orders:
         switched = {row["stage"] for row in records[1:] if row["status"] == "ok"}
         invalid |= switched != subscriptions.keys()
     ok = started and finished and not invalid and len(records) == len(STAGES)

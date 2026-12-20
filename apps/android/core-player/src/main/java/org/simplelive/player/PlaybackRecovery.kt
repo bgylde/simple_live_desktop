@@ -83,6 +83,8 @@ data class PlaybackRecovery(
     /** 同一次选择最多自动降低一档，换画质不计入换线。 */
     val qualityFallbacks: Int = 0,
     val qualityRestored: Boolean = false,
+    /** 排序后的原始下标。空列表沿用原来顺序。恢复画质时保留失败档的顺序。 */
+    val sourceOrder: List<Int> = emptyList(),
 )
 
 /** 只在面板开启时追加摘要。保留原报告的首行、计时等已有格式。 */

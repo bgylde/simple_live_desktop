@@ -33,6 +33,7 @@ import org.simplelive.player.Phase
 import org.simplelive.player.PlaybackFailure
 import org.simplelive.player.PlaybackState
 import org.simplelive.player.QualityChange
+import org.simplelive.player.SourceSelection
 import uniffi.simple_live_ffi.RoomEntry
 import uniffi.simple_live_ffi.RoomInfo
 
@@ -333,7 +334,7 @@ internal class WatchScreen(
     }
 
     private fun switchSource(index: Int, sameRoom: Boolean, lowerAfter: PlaybackFailure? = null,
-                             change: QualityChange = QualityChange.NONE) {
+                             change: QualityChange = QualityChange.NONE, manual: Boolean = false) {
         val entry = ticket ?: return
         val handle = entry.ticket ?: return
         val src = entry.sources.getOrNull(index) ?: return
@@ -351,8 +352,14 @@ internal class WatchScreen(
         playback = PlaybackState(phase)
         updatePower()
         overlay.followPlayback(phase)
+        val selection = if (entry.sources.size > 1 && lowerAfter == null) {
+            val quality = entry.qualities.getOrNull(qualityIndex)?.id.orEmpty()
+            SourceSelection("${entry.room.key}:$quality", handle.videoCodecs(),
+                manual || change == QualityChange.RESTORE)
+        } else null
         player.play(handle, index, sameRoom, entry.sources.size, src.hls,
-            sourceHls = entry.sources.map { it.hls }, lowerAfter = lowerAfter, qualityChange = change)
+            sourceHls = entry.sources.map { it.hls }, lowerAfter = lowerAfter, qualityChange = change,
+            selection = selection)
     }
 
     // 同房换档只保留票据，绝不同时持有两条媒体流。旧档恢复沿用原弹幕订阅。
@@ -585,7 +592,9 @@ internal class WatchScreen(
                     resolve(RoomLoad.Select(target.qualities[it].id))
                 }
             }
-            button("线路") { choose("播放线路", target.sources.map { it.label }, sourceIndex) { switchSource(it, true) } }
+            button("线路") {
+                choose("播放线路", target.sources.map { it.label }, sourceIndex) { switchSource(it, true, manual = true) }
+            }
         }
         button(if (prefs.enabled) "关闭弹幕" else "开启弹幕", ::toggleDanmaku)
         button("设置") { settings { controls("设置") } }

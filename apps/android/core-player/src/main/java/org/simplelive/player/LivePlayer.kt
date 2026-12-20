@@ -52,6 +52,7 @@ class LivePlayer internal constructor(
     // 从这里开始的状态由控制线程独占。
     private val plan = PlaybackPlan()
     private val focus = AudioFocus(app, control, ::focusChanged)
+    private val priority = SourcePriority()
     private var workerRevision = 0L
     private var surface: Surface? = null
     private var interrupted = false
@@ -179,17 +180,21 @@ class LivePlayer internal constructor(
         sourceHls: List<Boolean> = emptyList(),
         lowerAfter: PlaybackFailure? = null,
         qualityChange: QualityChange = QualityChange.NONE,
+        selection: SourceSelection? = null,
     ) {
         require(sourceIndex in 0 until sourceCount)
-        val formats = SourceFormats(if (lowerAfter == null) sourceIndex else 0, hls, sourceHls)
+        val flags = sourceHls.toList()
         // 迟到的降档响应不能提高 revision，避免吞掉用户刚切换线路或房间的回调。
         command(replace = lowerAfter == null) {
+            val order = priority.order(selection?.takeIf { lowerAfter == null && flags.size == sourceCount },
+                flags, backend, sourceIndex)
+            val start = if (lowerAfter != null) 0 else order.firstOrNull() ?: sourceIndex
             if (lowerAfter == null) {
-                plan.open(sourceIndex, sourceCount, sameRoom, qualityChange)
+                plan.open(start, sourceCount, sameRoom, qualityChange, order)
             } else if (terminal == null || input !is Input.Room || !plan.lowerQuality(lowerAfter, sourceCount)) {
                 return@command
             }
-            input = Input.Room(ticket, formats)
+            input = Input.Room(ticket, SourceFormats(start, hls, flags))
             networkRetry = null
             // 选线后若仍暂停或等待 Surface，不可将旧尝试的帧和后端报告到新线路。
             metrics = null
@@ -462,6 +467,7 @@ class LivePlayer internal constructor(
 
         override fun playing() = videoEvent {
             control.removeCallbacks(timeout)
+            if (input is Input.Room) priority.presented(plan.index)
             plan.presented()
             publish(Phase.PLAYING)
         }
@@ -547,6 +553,7 @@ class LivePlayer internal constructor(
         val issue = failure.forStream(hevc = stats.hevc != null)
         val reason = issue.fault
         val previousIndex = plan.index
+        if (input is Input.Room) priority.failed(previousIndex, issue)
         releaseOutput()
         focus.abandon()
         val video = input is Input.Room && !route.audioOnly && !stats.audioOnlySource

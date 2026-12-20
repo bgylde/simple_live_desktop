@@ -19,6 +19,82 @@ def run_report(*lines, end="OK (1 test)", quality_index=None, source_index=None,
                              quality_index, source_index, backend)
 
 
+class GuestSourcePlanTest(unittest.TestCase):
+    initial = record("起播", 1, "1/3", "1/1")
+    order = "SLGUEST 选线 画质 总数 3 顺序 3,2,1"
+    failed = ("SLGUEST 恢复 画质 尝试 2 线路 3 MEDIA_CODEC OPEN UNSUPPORTED 自动 1 换线 0 "
+              "细分 redirect_origin 首次 尝试 2 线路 3 MEDIA_CODEC OPEN UNSUPPORTED redirect_origin")
+    subscription = "SLGUEST 订阅 画质 保持"
+    restored = record("画质", 3, "1/3", "1/1") + " 恢复原画质 目标 2"
+
+    def test_start_and_quality_follow_ranked_sources_without_changing_menu_numbers(self):
+        report = run_report(
+            "SLGUEST 选线 起播 总数 7 顺序 4,2,7,5",
+            "SLGUEST 恢复 起播 尝试 1 线路 4 MEDIA3 OPEN NETWORK 自动 1 换线 1 "
+            "细分 network 首次 尝试 1 线路 4 MEDIA3 OPEN NETWORK network",
+            record("起播", 2, "1/3", "2/7"),
+            self.order, self.subscription, record("画质", 3, "2/3", "3/3"),
+            "SLGUEST 选线 线路 总数 3 顺序 2,1,3",
+            "SLGUEST 订阅 线路 保持", record("线路", 4, "2/3", "2/3"),
+        )
+        self.assertTrue(report["all_switches_verified"])
+        self.assertEqual(report["stages"][0]["source_order"], [4, 2, 7, 5])
+        self.assertEqual(report["stages"][0]["candidate_count"], 7)
+        self.assertEqual(report["stages"][1]["source"], 3)
+
+    def test_same_source_retry_and_manual_selection_still_require_matching_evidence(self):
+        start = [self.initial, self.order, self.failed, self.subscription, record("画质", 3, "2/3", "3/3")]
+        tail = ["SLGUEST 订阅 线路 保持", record("线路", 4, "2/3", "2/3")]
+        self.assertTrue(run_report(*start, *tail)["test_ok"])
+        self.assertFalse(run_report(*start, "SLGUEST 选线 线路 总数 3 顺序 1,2,3", *tail)["test_ok"])
+        for order in ("2,3,1", "3,1", "3,1,1", "3,4,1", "3,2,1 private"):
+            result = run_report(self.initial, self.order.replace("3,2,1", order), *start[2:], *tail)
+            self.assertFalse(result["test_ok"])
+            self.assertNotIn("private", json.dumps(result))
+        self.assertFalse(run_report(self.initial, self.order, *start[1:], *tail)["test_ok"])
+        self.assertFalse(run_report(self.initial, self.order, self.subscription, record("画质", 2, "2/3", "1/3"),
+                                    "SLGUEST 订阅 线路 保持", record("线路", 3, "2/3", "2/3"))["test_ok"])
+        self.assertFalse(run_report(self.initial, self.order, record("画质", 2, "2/3", "3/3"),
+                                    record("线路", 3, "2/3", "2/3"))["test_ok"])
+
+    def test_restored_quality_keeps_actual_frames_but_is_never_a_successful_switch(self):
+        for backend in ("MEDIA_CODEC", "RUST_FLV"):
+            suffix = " 后端 MEDIA_CODEC 渲染 90"
+            result = run_report(
+                "SLGUEST 指定 画质 2 线路 0", f"SLGUEST 请求后端 {backend}",
+                self.initial + f" 后端 {backend} 渲染 90", self.order,
+                self.failed.replace("MEDIA_CODEC", backend), self.subscription,
+                record("画质", 3, "1/3", "1/1") + suffix + " 恢复原画质 目标 2",
+                quality_index=2, backend=backend,
+            )
+            self.assertFalse(result["test_ok"])
+            self.assertFalse(result["all_switches_verified"])
+            item = result["stages"][1]
+            self.assertEqual(item["status"], "quality_restored" if backend == "MEDIA_CODEC" else "backend_mismatch")
+            self.assertEqual((item["restored_from_quality"], item["quality"], item["source"]), (2, 1, 1))
+            self.assertEqual((item["first_rendered_ms"], item["backend"]), (90, "MEDIA_CODEC"))
+            self.assertEqual(result["recovery"]["画质"]["source"], 3)
+        # 试播档只有一条线路时，和旧包一样无候选顺序回显。
+        failed = self.failed.replace("线路 3", "线路 1")
+        result = run_report(self.initial, failed, self.subscription, self.restored, end="FAILURES!!!")
+        self.assertEqual(result["failure"], guest.QUALITY_RESTORED)
+        self.assertEqual(result["stages"][1]["status"], "quality_restored")
+
+    def test_restored_quality_cannot_mask_missing_or_conflicting_evidence(self):
+        for lines in (
+            (self.order, self.subscription, self.restored),
+            (self.order, self.failed, self.restored),
+            (self.order, self.failed, self.subscription, self.restored.replace("目标 2", "目标 3")),
+            (self.order, self.failed, self.subscription, self.restored.replace("1/1", "2/2")),
+            (self.order, self.failed, self.subscription, self.restored.replace("1/3", "2/3")),
+            (self.order, self.failed, self.subscription, self.restored.replace("尝试 3", "尝试 2")),
+            (self.order, self.failed.replace("换线 0", "换线 1"), self.subscription, self.restored),
+        ):
+            result = run_report(self.initial, *lines)
+            self.assertFalse(result["test_ok"])
+            self.assertEqual(len(result["stages"]), 1)
+
+
 class GuestTargetTest(unittest.TestCase):
     first = record("起播", 1, "1/5", "1/2")
     quality = record("画质", 2, "5/5", "1/4")

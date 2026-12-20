@@ -27,6 +27,7 @@ import uniffi.simple_live_ffi.RoomEntry
 import uniffi.simple_live_ffi.RoomInfo
 import uniffi.simple_live_ffi.SiteRequest
 import uniffi.simple_live_ffi.SourceInfo
+import uniffi.simple_live_ffi.SourceVideoCodec
 import uniffi.simple_live_ffi.StreamReader
 
 /** 仅替换站点请求和字节来源。真实解码、遥控焦点、请求取消及弹幕线程都经过观看页。 */
@@ -36,6 +37,8 @@ internal class TvRoomSwitchTest : TvPlaybackScenario() {
     override fun report(message: String) { reports.add(message) }
 
     private class Ticket(private val video: ByteArray) : PlaybackTicket(NoHandle) {
+        var codecs = emptyList<SourceVideoCodec>()
+        override fun videoCodecs() = codecs
         val indices = CopyOnWriteArrayList<Int>()
         val failures = AtomicInteger()
         val unrecognized = AtomicInteger()
@@ -114,7 +117,8 @@ internal class TvRoomSwitchTest : TvPlaybackScenario() {
         fun result(handle: Ticket) = RoomEntry(room,
             qualityIds?.map { QualityInfo(it, "画质 $it") }
                 ?: listOf(QualityInfo("high", "高清"), QualityInfo("low", "流畅")),
-            List(sourceCount) { SourceInfo("线路 ${it + 1}", false) }, handle)
+            List(sourceCount) { SourceInfo("线路 ${it + 1}", false) },
+            handle.apply { codecs = List(sourceCount) { SourceVideoCodec.AVC } })
         launch(room, RequestSlot {
             object : SiteRequest(NoHandle) {
                 override fun openRoom(site: String, id: String) =

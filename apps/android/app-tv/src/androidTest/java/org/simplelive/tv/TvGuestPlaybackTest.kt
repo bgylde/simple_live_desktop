@@ -121,6 +121,12 @@ internal abstract class TvPlaybackScenario {
 
     private fun recovery(stage: String, state: PlaybackState) {
         val stats = state.recovery
+        // 单轮最多启动四次。仅回显原菜单序号，恢复原画质时仍报告试播档位的顺序。
+        val order = stats.sourceOrder
+        if (order.isNotEmpty()) {
+            val prefix = order.take(4).joinToString(",") { (it + 1).toString() }
+            report("选线 $stage 总数 ${order.size} 顺序 $prefix")
+        }
         val last = stats.lastFailure ?: return
         val first = checkNotNull(stats.firstFailure)
         check(first.session == state.session && last.session == state.session &&
@@ -220,23 +226,35 @@ internal abstract class TvPlaybackScenario {
     ): PlaybackState {
         val expected = openOption(quality, targetNumber) ?: return previous
         val name = if (quality) "画质" else "线路"
-        val original = ui { entry() }
+        val (original, originalQuality) = ui { entry() to (screen.field("qualityIndex") as Int) }
         val initialSubscription = subscription()
         val latest = state()
         check(latest.session == previous.session && latest.attempt == previous.attempt &&
             latest.phase == Phase.PLAYING) { "操作时原线路已变化，不能作为切换对照" }
         confirm()
         waitFor("选择结果未返回", 30000) { ui { !screen.busy } }
+        // 新票据可能在轮询到 busy=false 前已失败并恢复原档。以持续出画后的状态判定。
         val selected = ui { entry() }
-        if (quality) {
-            check(original.ticket !== selected.ticket && selected.ticket != null &&
-                selected.qualities.getOrNull(expected)?.id == original.qualities[expected].id &&
-                ui { screen.field("qualityIndex") == expected }) { "未取得所选画质的新票据" }
-        } else {
+        if (!quality) {
             check(original.ticket === selected.ticket) { "切换线路时票据已刷新" }
+        } else if (selected === original) {
+            check(state().attempt > latest.attempt) { "未取得所选画质的新票据" }
         }
         val next = playing(latest, name)
-        check(selected.room.key == original.room.key && ui { entry() === selected }) { "房间或票据已变化" }
+        val (active, activeQuality) = ui { entry() to (screen.field("qualityIndex") as Int) }
+        check(selected.room.key == original.room.key && active.room.key == original.room.key) { "房间或票据已变化" }
+        val restored = next.recovery.qualityRestored
+        if (restored) {
+            check(quality && active === original && activeQuality == originalQuality &&
+                next.sourceIndex == latest.sourceIndex && next.recovery.lastFailure != null) { "房间或票据已变化" }
+        } else {
+            check(active === selected) { "房间或票据已变化" }
+            if (quality) {
+                check(original.ticket !== active.ticket && active.ticket != null &&
+                    active.qualities.getOrNull(expected)?.id == original.qualities[expected].id &&
+                    activeQuality == expected) { "未取得所选画质的新票据" }
+            }
+        }
         val after = subscription()
         val continuity = when {
             initialSubscription == null || after == null -> "未观察"
@@ -246,7 +264,7 @@ internal abstract class TvPlaybackScenario {
         report("订阅 $name $continuity")
         check(continuity != "重建") { "同房切换意外重建弹幕订阅" }
         // 自动换线后可能由另一个后端出画。先报告实际测到的帧，再判定切换是否成功。
-        describe(name, next, requestedBackend)
+        describe(name, next, requestedBackend, if (restored) expected + 1 else null)
         if (!quality) {
             check(next.sourceIndex == expected && next.recovery.sourceFallbacks == 0) { "所选线路未生效或已回退" }
         } else if (targetNumber != null) {
@@ -255,7 +273,8 @@ internal abstract class TvPlaybackScenario {
         return next
     }
 
-    protected fun describe(stage: String, state: PlaybackState, requestedBackend: Backend? = null) {
+    protected fun describe(stage: String, state: PlaybackState, requestedBackend: Backend? = null,
+                           restoredTarget: Int? = null) {
         val m = state.media
         val actual = checkNotNull(m.backend) { "缺少实际播放后端" }
         if (requestedBackend == null) check(actual == Backend.MEDIA3)
@@ -274,10 +293,12 @@ internal abstract class TvPlaybackScenario {
         }
         val suffix = if (requestedBackend == null) "" else
             " 后端 ${actual.name} 渲染 ${state.frames.firstRenderedMs ?: "未知"}"
+        val restored = restoredTarget?.let { " 恢复原画质 目标 $it" }.orEmpty()
         report("$stage 会话 ${state.session} 尝试 ${state.attempt} $options $format $codec ${m.width}×${m.height} " +
-            "$video 首帧回调 ${state.frames.firstCallbackMs}ms 提交 ${state.frames.submittedFrames}$suffix")
+            "$video 首帧回调 ${state.frames.firstCallbackMs}ms 提交 ${state.frames.submittedFrames}$suffix$restored")
         // HLS 直走 Media3 或 FLV 自动回退后仍会出画。先记录实际路径，再终止本轮对照。
         check(requestedBackend == null || actual == requestedBackend) { "实际播放后端与请求不符" }
+        check(!state.recovery.qualityRestored) { "所选画质未出画，已恢复原画质" }
         check(state.recovery.qualityFallbacks == 0) { "已自动降档，不能计为原画质成功" }
     }
 

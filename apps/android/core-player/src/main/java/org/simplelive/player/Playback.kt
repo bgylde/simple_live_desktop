@@ -136,6 +136,8 @@ internal class PlaybackPlan {
     var paused = false
     var background = false
     private var count = 0
+    private var order = emptyList<Int>()
+    private var priority = 0
     private var sourcesTried = 1
     private var retries = 0
     private var rebuilt = false
@@ -149,8 +151,11 @@ internal class PlaybackPlan {
             else -> null
         }
 
-    fun open(index: Int, count: Int, sameRoom: Boolean = false, change: QualityChange = QualityChange.NONE) {
+    fun open(index: Int, count: Int, sameRoom: Boolean = false, change: QualityChange = QualityChange.NONE,
+             sourceOrder: List<Int> = emptyList()) {
         require(index in 0 until count)
+        require(sourceOrder.isEmpty() || (sourceOrder.size == count && sourceOrder.first() == index &&
+            sourceOrder.toSet().size == count && sourceOrder.all { it in 0 until count }))
         require(change == QualityChange.NONE || sameRoom)
         val previous = recovery
         if (!sameRoom || session == 0L) {
@@ -160,6 +165,7 @@ internal class PlaybackPlan {
         }
         this.index = index
         this.count = count
+        order = sourceOrder.toList()
         restart()
         trial = change == QualityChange.TRIAL
         if (change == QualityChange.RESTORE) {
@@ -183,6 +189,7 @@ internal class PlaybackPlan {
 
     fun stop() {
         count = 0
+        order = emptyList()
         paused = false
         trial = false
         canRestoreQuality = false
@@ -194,11 +201,12 @@ internal class PlaybackPlan {
         trial = false
         compatible = false
         softwareOnly = false
-        recovery = PlaybackRecovery()
+        recovery = PlaybackRecovery(sourceOrder = order)
         stable()
     }
 
     private fun resetSources() {
+        priority = order.indexOf(index).coerceAtLeast(0)
         retries = 0
         rebuilt = false
         sourcesTried = 1
@@ -218,6 +226,7 @@ internal class PlaybackPlan {
         canLowerQuality = false
         index = 0
         count = sourceCount
+        order = emptyList()
         resetSources()
         compatible = true
         softwareOnly = false
@@ -234,6 +243,8 @@ internal class PlaybackPlan {
         val rejectedRedirect = issue.fault == Fault.FORMAT && detail?.startsWith("redirect_") == true &&
             (issue.reason == FailureReason.UNSUPPORTED || issue.reason == FailureReason.INVALID_INPUT)
         val retry = recover(issue.fault, custom = backend != Backend.MEDIA3 && !rejectedRedirect)
+        // 被拒绝的是该线路的跳转，不是解码器。新 FLV 线路仍优先使用所选后端。
+        if (retry && rejectedRedirect && index != failure.sourceIndex && order.isNotEmpty()) compatible = false
         recovery = PlaybackRecovery(
             failure,
             recovery.automaticRetries + if (retry) 1 else 0,
@@ -241,6 +252,7 @@ internal class PlaybackPlan {
             firstFailure = recovery.firstFailure ?: failure,
             qualityFallbacks = recovery.qualityFallbacks,
             qualityRestored = recovery.qualityRestored,
+            sourceOrder = recovery.sourceOrder,
         )
         // 自研路径若先因网络重试耗尽了本线路预算，不能推断兼容后端也不支持。
         val incompatible = backend == Backend.MEDIA3 && issue.fault == Fault.FORMAT ||
@@ -278,7 +290,8 @@ internal class PlaybackPlan {
         rebuilt = false
         // 备用线路的封装可能与原线路不同，由兼容后端探测。
         compatible = true
-        index = (index + 1) % count
+        priority = (priority + 1) % count
+        index = order.getOrNull(priority) ?: (index + 1) % count
         return true
     }
 
