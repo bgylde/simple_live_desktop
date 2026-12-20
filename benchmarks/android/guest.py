@@ -58,6 +58,7 @@ PROGRESS = re.compile(
     r"最近故障 (?:null/null|" + FAILURE_STAGE + "/" + FAILURE_REASON + ")"
 )
 AUDIO_DETAILS = ("audio_decode", "audio_input", "audio_enqueue", "audio_output", "audio_oversize",
+                 "audio_dequeue", "audio_buffer", "audio_release",
                  "audio_track", "audio_changed", "audio_write", "audio_play")
 FLV_REASONS = {
     "flv_truncated": "MALFORMED",
@@ -102,8 +103,9 @@ def identity(serial):
         if not re.fullmatch(r"package:/data/app/[A-Za-z0-9_./~+=-]+/base\.apk", path):
             raise ValueError("请先安装完整的 TV 调试包和仪器测试包")
         src = path.removeprefix("package:")
-        if result["api"] == 24:
-            blob = adb(serial, "exec-out", "run-as", APP, "cat", src, timeout=60)
+        if result["api"] in (23, 24):
+            # 旧盒子可能没有 sha256sum，用主机校验调试 APK，兼容慢速网络调试。
+            blob = adb(serial, "exec-out", "run-as", APP, "cat", src, timeout=120)
             if not blob.startswith(b"PK\x03\x04"):
                 raise ValueError("无法校验测试包")
             digest = hashlib.sha256(blob).hexdigest()

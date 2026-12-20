@@ -275,12 +275,15 @@ class PlaybackRecoveryTest {
 
     @Test fun onlyAllowKnownCustomAudioOutputFailures() {
         for (code in listOf("audio_decode", "audio_input", "audio_enqueue", "audio_output", "audio_oversize",
+                "audio_dequeue", "audio_buffer", "audio_release",
                 "audio_track", "audio_changed", "audio_write", "audio_play")) {
             fun detail(backend: Backend, text: String) = safePlaybackDetail(
                 backend, FailureStage.AUDIO_OUTPUT, FailureReason.FORMAT, text)
             assertEquals(code, detail(Backend.RUST_FLV, code))
             assertEquals(code, detail(Backend.MEDIA_CODEC, code))
             assertNull(detail(Backend.MEDIA3, code))
+            assertNull(safePlaybackDetail(Backend.RUST_FLV, FailureStage.VIDEO_OUTPUT, FailureReason.FORMAT, code))
+            assertNull(safePlaybackDetail(Backend.MEDIA_CODEC, FailureStage.AUDIO_OUTPUT, FailureReason.DECODER_INIT, code))
             assertNull(detail(Backend.RUST_FLV, "$code?synthetic"))
             assertNull(safeFailureDetail(code))
         }

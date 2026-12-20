@@ -14,7 +14,7 @@ class BufferProfileTest {
         assertTrue(start.canScheduleVideo(23_220))
         assertTrue(start.canScheduleVideo(25_000))
         assertFalse(start.canScheduleVideo(25_001))
-        start.videoSubmitted()
+        start.videoSubmitted(21_000, 21_000)
         assertFalse(start.canScheduleVideo(15_001))
         assertTrue(start.canScheduleVideo(15_000))
         assertTrue(start.canScheduleVideo(-90_001)) // 迟到丢帧仍交给解码器的原有分支。
@@ -23,7 +23,7 @@ class BufferProfileTest {
     @Test fun lateAudioDoesNotReopenFirstFrameScheduling() {
         val start = AudioStart()
         start.videoReady = true
-        start.videoSubmitted()
+        start.videoSubmitted(10_000, 0)
         assertTrue(start.shouldPlay(500, true))
         assertFalse(start.canScheduleVideo(21_000))
     }
@@ -45,6 +45,53 @@ class BufferProfileTest {
         val changing = AudioStart()
         assertFalse(changing.shouldPlay(0, true))
         assertTrue(changing.shouldPlay(5, false))
+    }
+
+    @Test fun slowVideoCanShowAtMostOneBoundedLateFrameWhileCatchingUp() {
+        val start = AudioStart()
+        assertFalse(start.shouldPlay(20, true))
+        assertTrue(start.shouldDropVideo(-90_001))
+        assertTrue(start.shouldPlay(370, true))
+        start.videoReady = true
+        assertTrue(start.shouldDropVideo(-250_001))
+        assertFalse(start.shouldDropVideo(-250_000))
+        assertFalse(start.shouldDropVideo(-90_001))
+        start.videoSubmitted(0, -250_000)
+        assertFalse(start.confirmsPlayback(0))
+        repeat(50) { assertTrue(start.shouldDropVideo(-90_001)) }
+        assertFalse(start.confirmsPlayback(0))
+        assertFalse(start.shouldDropVideo(-90_000))
+        start.videoSubmitted(200_000, -90_000)
+        assertFalse(start.confirmsPlayback(0)) // 迟到画面回调晚于同步帧提交。
+        assertTrue(start.confirmsPlayback(200_000))
+        assertTrue(start.shouldDropVideo(-90_001))
+    }
+
+    @Test fun timelyVideoStillRequiresASubmissionAndItsRealRenderCallback() {
+        val start = AudioStart()
+        start.videoReady = true
+        assertTrue(start.shouldPlay(10, true))
+        assertTrue(start.shouldDropVideo(-90_001))
+        assertFalse(start.confirmsPlayback(0))
+        start.videoSubmitted(0, -90_000)
+        assertTrue(start.confirmsPlayback(0))
+    }
+
+    @Test fun listeningNeverReopensTheStartupWindowOrReusesPreviewCallbacks() {
+        for (showPreview in listOf(true, false)) {
+            val start = AudioStart()
+            assertFalse(start.shouldPlay(0, true))
+            assertTrue(start.shouldPlay(350, true))
+            if (showPreview) start.videoSubmitted(500, -100_000)
+            start.videoDetached()
+            start.videoReady = true
+            assertFalse(start.shouldPlay(1_000, true))
+            assertFalse(start.canScheduleVideo(15_001))
+            assertTrue(start.shouldDropVideo(-90_001))
+            assertFalse(start.confirmsPlayback(500))
+            start.videoSubmitted(500, 0)
+            assertTrue(start.confirmsPlayback(500))
+        }
     }
 
     @Test fun independentWatermarksAndCapacity() {

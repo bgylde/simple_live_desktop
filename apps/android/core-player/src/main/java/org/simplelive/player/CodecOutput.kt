@@ -25,6 +25,24 @@ internal inline fun pollDecoderOutput(pending: Int, dequeue: () -> Int, onFormat
     return MediaCodec.INFO_TRY_AGAIN_LATER
 }
 
+/** 仅重试系统明确标记为临时故障的音频出队操作。等待下一轮 pump，避免在控制线程忙等。 */
+internal class AudioOutputPoll {
+    private var retries = 0
+
+    inline fun dequeue(poll: () -> Int, transient: (IllegalStateException) -> Boolean): Int {
+        val index = try {
+            poll()
+        } catch (failure: IllegalStateException) {
+            if (retries >= 2 || !transient(failure)) throw failure
+            retries++
+            return MediaCodec.INFO_TRY_AGAIN_LATER
+        }
+        // 格式通知和空轮询都不能证明解码器恢复了输出。
+        if (index >= 0) retries = 0
+        return index
+    }
+}
+
 /** 旧解码器可能先通知 AAC 初值，再通知实际输出格式。只在非空 PCM 到达时建轨或复核。 */
 internal class PcmTrack<T : Any> {
     var current: T? = null
@@ -63,6 +81,7 @@ internal class CodecOutput(
     private val input = FlvInput(source, metrics, events, rustFlv, profile)
     private val gate = BufferGate(profile)
     private val audioStart = AudioStart()
+    private val audioPoll = AudioOutputPoll()
     private val reader = Thread(input::read, "SimpleLive-FLV")
     private var surface: Surface? = null
     private var video = Decoder(true, input.video)
@@ -89,7 +108,7 @@ internal class CodecOutput(
         if (surface == null) {
             releaseDevice { video.release() }
             metrics.startup.videoDetached()
-            audioStart.videoReady = false
+            audioStart.videoDetached()
             policy = null
             selected = null
             video = Decoder(true, input.video)
@@ -186,11 +205,10 @@ internal class CodecOutput(
         metrics.startup.audioPlay()
     }
 
-    private fun rendered(timeNs: Long) {
+    private fun rendered(ptsUs: Long, timeNs: Long) {
         if (closed) return
-        val first = lastFrameMs == 0L
         metrics.renderedAtNs(timeNs)
-        videoProgress(first)
+        if (audioStart.confirmsPlayback(ptsUs)) videoProgress(lastFrameMs == 0L)
     }
 
     private fun videoProgress(first: Boolean = false) {
@@ -274,7 +292,7 @@ internal class CodecOutput(
             private set
         private var inputEnded = false
         private var outputEnded = false
-        private var droppedLate = false
+        private var catchingUp = false
         private var pending = -1
         private var pcm: ByteBuffer? = null
         private val info = MediaCodec.BufferInfo()
@@ -311,8 +329,8 @@ internal class CodecOutput(
                 metrics.video = decoder.name
                 if (hevc) metrics.hevcDecoder = selected?.kind else metrics.videoFormat(format)
                 if (metrics.drops == null) metrics.drops = 0L
-                decoder.setOnFrameRenderedListener({ source, _, timeNs ->
-                    if (source === codec && surface != null) rendered(timeNs)
+                decoder.setOnFrameRenderedListener({ source, ptsUs, timeNs ->
+                    if (source === codec && surface != null) rendered(ptsUs, timeNs)
                 }, control)
             } else {
                 metrics.audio = decoder.name
@@ -325,10 +343,22 @@ internal class CodecOutput(
         }
 
         private fun pollOutput(decoder: MediaCodec): Boolean {
-            pending = pollDecoderOutput(pending, { decoder.dequeueOutputBuffer(info, 0) }) {
+            pending = pollDecoderOutput(pending, {
+                if (video) decoder.dequeueOutputBuffer(info, 0) else {
+                    operation = "audio_dequeue"
+                    audioPoll.dequeue({ decoder.dequeueOutputBuffer(info, 0) }) {
+                        it is MediaCodec.CodecException && it.isTransient
+                    }
+                }
+            }) {
                 if (!video) pcmTrack.formatChanged()
             }
             return pending >= 0
+        }
+
+        private fun releaseWithoutRendering(decoder: MediaCodec) {
+            if (!video) operation = "audio_release"
+            decoder.releaseOutputBuffer(pending, false)
         }
 
         fun pump() {
@@ -338,8 +368,8 @@ internal class CodecOutput(
             // 解码器可能需要多个输入才有输出，未就绪时下轮仍继续送包。
             val budget = when {
                 video && !inputEnded && !audioStart.videoReady && pollOutput(decoder) -> 0
-                // 听直播回切时音频仍在推进。一旦已因迟到丢帧，立即放开限制追赶音频。
-                video && lastFrameMs == 0L && !droppedLate -> 2
+                // 首帧迟到或听直播回切时音频仍在推进，立即放开限制追赶音频。
+                video && lastFrameMs == 0L && !catchingUp -> 2
                 else -> 4
             }
             for (i in 0 until budget) {
@@ -361,10 +391,9 @@ internal class CodecOutput(
                 }
             }
             for (i in 0 until 4) {
-                if (!video) operation = "audio_output"
                 if (!pollOutput(decoder)) break
                 if (info.size == 0 || (!video && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0)) {
-                    decoder.releaseOutputBuffer(pending, false)
+                    releaseWithoutRendering(decoder)
                 } else if (video) {
                     val initial = !audioStart.videoReady
                     if (initial) {
@@ -378,26 +407,29 @@ internal class CodecOutput(
                     if (!audioStart.canScheduleVideo(skewUs)) break
                     // 无音轨时 positionUs 退回单调时钟，该差值不能代表音画同步。
                     metrics.skewMs = if (clock != null && track != null) skewUs / 1_000 else null
-                    if (skewUs < -90_000) {
+                    if (skewUs < -90_000) catchingUp = true
+                    if (audioStart.shouldDropVideo(skewUs)) {
                         decoder.releaseOutputBuffer(pending, false)
                         metrics.processedVideoPtsUs = info.presentationTimeUs
-                        droppedLate = true
                         metrics.drops = (metrics.drops ?: 0L) + 1L
                     } else {
                         val submitNs = System.nanoTime()
                         decoder.releaseOutputBuffer(pending, submitNs + maxOf(0L, skewUs) * 1_000L)
                         metrics.processedVideoPtsUs = info.presentationTimeUs
-                        audioStart.videoSubmitted()
+                        audioStart.videoSubmitted(info.presentationTimeUs, skewUs)
                         metrics.startup.released(metrics.drops)
                         metrics.submitted(submitNs)
                         // 老设备可能合并或漏报渲染回调。首帧必须等回调，之后也参考成功提交。
                         if (lastFrameMs != 0L) videoProgress()
                     }
                 } else {
+                    operation = "audio_output"
                     val output = pcmTrack.forPcm {
                         audioOutput("audio_track") { prepareTrack(decoder.outputFormat) }
                     }
+                    operation = "audio_buffer"
                     val bytes = pcm ?: checkNotNull(decoder.getOutputBuffer(pending)).also { pcm = it }
+                    operation = "audio_output"
                     val written = audioOutput("audio_write") {
                         output.write(bytes, bytes.remaining(), AudioTrack.WRITE_NON_BLOCKING).also { check(it >= 0) }
                     }
@@ -407,7 +439,7 @@ internal class CodecOutput(
                     }
                     if (bytes.hasRemaining()) break
                     pcm = null
-                    decoder.releaseOutputBuffer(pending, false)
+                    releaseWithoutRendering(decoder)
                 }
                 pending = -1
                 if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {

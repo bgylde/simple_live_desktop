@@ -49,6 +49,30 @@ class SourcePriorityTest {
         assertEquals(listOf(1, 0), priority.order(options, mixed, Backend.RUST_FLV, 0))
     }
 
+    @Test fun rejectedRedirectOnlyFollowsBackendSwitchForTheSameTicket() {
+        val lines = listOf(false, false, true)
+        fun ticket() = SourceSelection("room/q", listOf(AVC, AVC, AVC), false)
+        val current = ticket()
+        fun order(backend: Backend, options: SourceSelection = current) =
+            priority.order(options, lines, backend, 0)
+        val denied = PlaybackIssue(FailureStage.OPEN, FailureReason.UNSUPPORTED, detail = "redirect_domain")
+        val original = listOf(0, 1, 2)
+        assertEquals(original, order(Backend.MEDIA_CODEC))
+        priority.failed(0, denied)
+        assertEquals(listOf(1, 2, 0), order(Backend.RUST_FLV))
+        assertEquals(original, order(Backend.RUST_FLV, ticket()))
+        order(Backend.MEDIA_CODEC)
+        priority.failed(0, denied)
+        assertEquals(listOf(1, 2, 0), order(Backend.RUST_FLV))
+        priority.presented(0)
+        assertEquals(original, order(Backend.MEDIA_CODEC))
+        priority.failed(0, denied.copy(stage = FailureStage.DEMUX))
+        assertEquals(original, order(Backend.RUST_FLV))
+        priority.failed(0, denied)
+        time += 90_000
+        assertEquals(original, order(Backend.MEDIA_CODEC))
+    }
+
     @Test fun newRankedSourceGetsPreferredBackendAfterNetworkOrCompatibilityDecoderFailure() {
         for (issue in listOf(PlaybackIssue(FailureStage.READ, FailureReason.NETWORK),
                 PlaybackIssue(FailureStage.VIDEO_OUTPUT, FailureReason.DECODING))) {

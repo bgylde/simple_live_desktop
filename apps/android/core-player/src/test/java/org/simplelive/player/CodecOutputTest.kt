@@ -4,10 +4,33 @@ import android.media.MediaCodec.INFO_OUTPUT_FORMAT_CHANGED
 import android.media.MediaCodec.INFO_TRY_AGAIN_LATER
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class CodecOutputTest {
+    @Test fun onlyTransientAudioDequeueFailuresGetABoundedRetry() {
+        val output = AudioOutputPoll()
+        val transient = IllegalStateException()
+        val fatal = IllegalStateException()
+        var calls = 0
+        fun poll(failure: IllegalStateException) = output.dequeue({
+            calls++
+            throw failure
+        }) { it === transient }
+        assertSame(fatal, assertThrows(IllegalStateException::class.java) { poll(fatal) })
+        assertEquals(INFO_TRY_AGAIN_LATER, poll(transient))
+        assertEquals(2, calls)
+        for (index in listOf(INFO_OUTPUT_FORMAT_CHANGED, INFO_TRY_AGAIN_LATER)) {
+            assertEquals(index, output.dequeue({ index }) { error("成功轮询") })
+        }
+        assertEquals(INFO_TRY_AGAIN_LATER, poll(transient))
+        assertSame(transient, assertThrows(IllegalStateException::class.java) { poll(transient) })
+        assertEquals(4, calls)
+        assertEquals(0, output.dequeue({ 0 }) { error("已获得缓冲") })
+        assertEquals(INFO_TRY_AGAIN_LATER, poll(transient))
+    }
+
     @Test fun onlyActualPcmCreatesTheTrackAfterRepeatedAacFormatEvents() {
         val track = PcmTrack<Pair<Int, Int>>()
         var format = 24_000 to 1

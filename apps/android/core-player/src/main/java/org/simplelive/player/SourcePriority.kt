@@ -20,16 +20,28 @@ internal class SourcePriority(
                             val codec: SourceVideoCodec, val backend: Backend)
     private val recent = LinkedHashMap<Line, Long>()
     private var active = emptyList<Line>()
+    private var current: SourceSelection? = null
+    private val rejected = mutableMapOf<Int, Line>()
     private val avc by lazy { hardware(MediaFormat.MIMETYPE_VIDEO_AVC) }
     private val hevc by lazy { hardware(MediaFormat.MIMETYPE_VIDEO_HEVC) }
 
-    fun clearActive() { active = emptyList() }
+    fun clearActive() {
+        active = emptyList()
+        current = null
+        rejected.clear()
+    }
 
     fun order(selection: SourceSelection?, flags: List<Boolean>, backend: Backend, index: Int): List<Int> {
-        clearActive()
-        if (selection == null || flags.size != selection.codecs.size || flags.size < 2) return emptyList()
+        if (selection == null || flags.size != selection.codecs.size || flags.size < 2) {
+            clearActive()
+            return emptyList()
+        }
+        // 切播放器时复用同一个选择对象。重新取票后相同下标可能已是另一个地址。
+        if (selection !== current) rejected.clear()
+        current = selection
         val time = now()
         recent.entries.removeAll { time - it.value >= 90_000L }
+        rejected.values.removeAll { it !in recent }
         active = flags.mapIndexed { i, hls -> Line(selection.group, i, hls, selection.codecs[i], backend) }
         return active.sortedBy { line ->
             if (selection.manual && line.index == index) return@sortedBy -1
@@ -44,7 +56,7 @@ internal class SourcePriority(
                 SourceVideoCodec.UNKNOWN -> 1
             }
             val transport = if (backend != Backend.MEDIA3 && line.hls) 2 else 0
-            codec + transport + if (line in recent) 8 else 0
+            codec + transport + if (line in recent || line.index in rejected) 8 else 0
         }.map { it.index }
     }
 
@@ -54,12 +66,17 @@ internal class SourcePriority(
             Fault.FORMAT, Fault.HEVC_UNAVAILABLE, Fault.FROZEN, Fault.NETWORK -> Unit
             else -> return
         }
+        val time = now()
+        if (issue.rejectedRedirect) rejected[index] = line else rejected.remove(index)
         recent.remove(line)
-        recent[line] = now()
+        recent[line] = time
         if (recent.size > 48) recent.remove(recent.keys.first())
     }
 
     fun presented(index: Int) {
-        active.getOrNull(index)?.let { recent.remove(it) }
+        active.getOrNull(index)?.let { line ->
+            recent.remove(line)
+            rejected.remove(index)?.let { recent.remove(it) }
+        }
     }
 }

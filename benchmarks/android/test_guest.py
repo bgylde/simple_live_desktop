@@ -682,7 +682,7 @@ class GuestTest(unittest.TestCase):
         self.assertNotIn("private-data", json.dumps(unsafe))
 
     def test_app_and_runner_hashes_match_without_recording_package_paths(self):
-        for api in (24, 34):
+        for api in (23, 24, 34):
             def fake(serial, *cmd, **kwargs):
                 if "getprop" in cmd:
                     return str(api).encode()
@@ -691,6 +691,7 @@ class GuestTest(unittest.TestCase):
                 if "pm" in cmd:
                     return f"package:/data/app/{cmd[-1]}-private-data/base.apk\r\n".encode()
                 content = b"PK\x03\x04" + (b"test" if ".test-" in cmd[-1] else b"app")
+                self.assertEqual("run-as" in cmd, api <= 24)
                 if "run-as" in cmd:
                     return content
                 return hashlib.sha256(content).hexdigest().encode() + b"  /private-data\n"

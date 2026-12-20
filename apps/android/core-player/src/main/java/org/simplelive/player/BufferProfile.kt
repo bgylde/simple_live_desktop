@@ -37,20 +37,44 @@ internal class AudioStart {
     var videoReady = false
     var started = false
         private set
-    private var submitted = false
+    private var initial = true
+    private var audioWaitExpired = false
+    private var previewPtsUs: Long? = null
+    private var inSyncSubmitted = false
 
     // AAC 常比首个视频包早一个采样块（48 kHz 时约 21 ms，44.1 kHz 时约 23 ms）。
     // 启动音轨后仅首帧可以多预排 10 ms，仍按音频时钟给 Surface 指定未来的呈现时间。
-    fun canScheduleVideo(leadUs: Long) = leadUs <= 15_000 || (!submitted && started && leadUs <= 25_000)
+    fun canScheduleVideo(leadUs: Long) = leadUs <= 15_000 || (initial && started && leadUs <= 25_000)
 
-    fun videoSubmitted() {
-        submitted = true
+    // 只有音轨已等满 350 ms、视频解码仍未就绪时，才允许先展示一张稍迟的画面。
+    // 不调整音频时钟，后续输出仍需追上播放头。听直播恢复时不展示积压的画面。
+    fun shouldDropVideo(skewUs: Long) =
+        skewUs < -90_000 && !(initial && audioWaitExpired && skewUs >= -250_000)
+
+    fun videoSubmitted(ptsUs: Long, skewUs: Long) {
+        initial = false
+        if (skewUs < -90_000) previewPtsUs = ptsUs else inSyncSubmitted = true
+    }
+
+    // 迟到首帧的回调可能晚于下一帧提交。仅它上屏不能证明已追上音频。
+    fun confirmsPlayback(ptsUs: Long): Boolean {
+        if (!inSyncSubmitted || previewPtsUs == ptsUs) return false
+        previewPtsUs = null
+        return true
+    }
+
+    fun videoDetached() {
+        videoReady = false
+        initial = false
+        previewPtsUs = null
+        inSyncSubmitted = false
     }
 
     fun shouldPlay(nowMs: Long, hasSurface: Boolean): Boolean {
         if (started) return false
         val since = firstPcmMs ?: nowMs.also { firstPcmMs = it }
         if (hasSurface && !videoReady && nowMs - since < 350) return false
+        audioWaitExpired = hasSurface && !videoReady
         started = true
         return true
     }

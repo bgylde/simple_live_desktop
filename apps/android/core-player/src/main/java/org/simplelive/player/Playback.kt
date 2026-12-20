@@ -248,9 +248,7 @@ internal class PlaybackPlan {
         // recover 可能同步修改 index，失败必须记在原尝试、原线路和实际后端名下。
         val detail = safePlaybackDetail(backend, issue.stage, issue.reason, issue.detail)
         val failure = PlaybackFailure(session, attempt, index, backend, issue.reason, issue.stage, detail)
-        // 三种后端共用同一个网络入口。重定向已被拒绝时，改用兼容后端也不能打开这条线路。
-        val rejectedRedirect = issue.fault == Fault.FORMAT && detail?.startsWith("redirect_") == true &&
-            (issue.reason == FailureReason.UNSUPPORTED || issue.reason == FailureReason.INVALID_INPUT)
+        val rejectedRedirect = issue.rejectedRedirect
         val retry = recover(issue.fault, custom = backend != Backend.MEDIA3 && !rejectedRedirect)
         // 换到已按封装排序的备线时，网络或单路解码故障不应锁定后续线路的后端。
         val tryPreferred = rejectedRedirect || issue.fault == Fault.NETWORK ||

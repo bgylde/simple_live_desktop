@@ -57,6 +57,7 @@ internal fun safeFailureDetail(value: String?): String? = value?.takeIf(inputDet
 
 private val audioFailures = setOf(
     "audio_decode", "audio_input", "audio_enqueue", "audio_output", "audio_oversize",
+    "audio_dequeue", "audio_buffer", "audio_release",
     "audio_track", "audio_changed", "audio_write", "audio_play",
 )
 
@@ -123,6 +124,12 @@ internal data class PlaybackIssue(
     val fault: Fault = reason.fault,
     val detail: String? = null,
 ) {
+    // 三种后端共用读取器。只有输入层的已知拒绝原因才可以跳过同一路的后端重试。
+    val rejectedRedirect: Boolean
+        get() = fault == Fault.FORMAT && (stage == FailureStage.OPEN || stage == FailureStage.READ) &&
+            (reason == FailureReason.UNSUPPORTED || reason == FailureReason.INVALID_INPUT) &&
+            safeFailureDetail(detail)?.startsWith("redirect_") == true
+
     // 无法确定轨道的解码异常、坏包和超时都不能作为换画质的证据。
     val qualityIncompatible: Boolean
         get() = when (stage) {
