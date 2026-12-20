@@ -142,7 +142,7 @@ def run_build_tools(sdk, apk, debug):
     align = build / ("zipalign.exe" if windows else "zipalign")
     subprocess.run([str(align), "-c", "-P", "16", "4", str(apk)], check=True,
                    stdout=subprocess.DEVNULL)
-    if debug:
+    if debug or not apk.name.endswith("-unsigned.apk"):
         signer = build / ("apksigner.bat" if windows else "apksigner")
         env = os.environ.copy()
         if windows and not env.get("JAVA_HOME") and not shutil.which("java") and os.getenv("ProgramFiles"):

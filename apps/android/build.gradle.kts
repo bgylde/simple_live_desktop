@@ -32,6 +32,14 @@ val demoAssets = tasks.register<Exec>("demoAssets") {
     outputs.dir(rootProject.file("../../target/android/demo"))
 }
 
+// 签名凭据只从本地忽略目录读取。没有配置时，保留干净检出的未签名构建。
+val signingDir = rootProject.file("signing")
+val releaseSigning by lazy {
+    val file = signingDir.resolve("release.properties")
+    require(file.isFile) { "本地正式签名缺少 signing/release.properties" }
+    java.util.Properties().apply { file.reader(Charsets.UTF_8).use { load(it) } }
+}
+
 // JNA 5.17 的 Structure 使用 Map.computeIfAbsent，API 23 上应用和独立测试 APK 都需要回移实现。
 val desugarJdk = "com.android.tools:desugar_jdk_libs:2.1.5"
 subprojects {
@@ -45,6 +53,21 @@ subprojects {
             isTransitive = false
         }
         val androidComponents = extensions.getByType<ApplicationAndroidComponentsExtension>()
+        if (signingDir.isDirectory && providers.gradleProperty("legacyUpgradeCheck").orNull != "true") {
+            val module = project.name
+            androidComponents.finalizeDsl { android ->
+                fun required(key: String) = requireNotNull(releaseSigning.getProperty(key)?.takeIf { it.isNotBlank() }) {
+                    "本地正式签名缺少配置项 $key"
+                }
+                val signing = android.signingConfigs.create("release") {
+                    storeFile = signingDir.resolve(required("$module.storeFile"))
+                    keyAlias = required("$module.keyAlias")
+                    storePassword = releaseSigning.getProperty("$module.storePassword") ?: required("storePassword")
+                    keyPassword = releaseSigning.getProperty("$module.keyPassword") ?: storePassword
+                }
+                android.buildTypes.getByName("release").signingConfig = signing
+            }
+        }
         val abis = providers.gradleProperty("abis").getOrElse("arm64-v8a,armeabi-v7a,x86,x86_64")
         // 许可收集使用 cargo metadata --offline，干净环境先获取锁定的目标依赖。
         val prepareNotices = tasks.register<Exec>("prepareNoticeDependencies") {

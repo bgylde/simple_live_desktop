@@ -6,3 +6,11 @@ local.properties
 *.keystore
 .externalNativeBuild/
 .cxx/
+
+# 本地正式签名、凭据与密钥库备份
+/signing/
+*.jks.*
+*.keystore.*
+key.properties
+keystore.properties
+signing.properties
