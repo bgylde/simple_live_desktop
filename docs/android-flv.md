@@ -1,12 +1,14 @@
 # Rust FLV 解封装验证
 
-[Simple Live FLV](../crates/simple_live_flv/src/lib.rs) 是 P2-02、P5-01 的纯 Rust 解封装模块，使用标准库，可在桌面复测。通过 [UniFFI 批量接口](android-flv-bridge.md)接入 [Android 播放器](android-player.md)。TV 调试版可在「播放与弹幕 → 播放器」选择「Rust FLV + MediaCodec」。TV 默认的 MediaCodec 选项使用 Media3 的 FLV 解封装器。
+[Simple Live FLV](../crates/simple_live_flv/src/lib.rs) 是 P2-02、P5-01 的纯 Rust 解封装模块，使用标准库，可在桌面复测。通过 [UniFFI 批量接口](android-flv-bridge.md)接入 [Android 播放器](android-player.md)。TV 调试版和发布版均可在「播放与弹幕 → 播放器」选择「Rust FLV + MediaCodec · AVC/HEVC」。TV 默认的 MediaCodec 选项使用 Media3 的 FLV 解封装器。
 
 ## 输入与事件
 
 每次播放尝试创建一个 `Demuxer`。将任意分段的顺序字节交给 `next(&mut input)`，每次至多返回一个事件。调用方消费事件后继续传入尚未消耗的切片，得到 `Ok(None)` 后再请求新数据。空切片不会结束媒体，确认 EOF 时调用 `finish()`。解析器只确认文件头及标签边界完整，是否因未出帧、缺失轨道或断流而重试由上层判断。
 
 - 文件头支持 FLV 1、可选扩展头和音视频轨道标记。校验首个零长度记录、标签类型、StreamID 和每个 PreviousTagSize。脚本标签通过长度校验后跳过，不展开 AMF。
+- 部分虎牙线路仅声明视频，后续仍有合法的 AAC 音轨。Rust 原样报告文件头，另按实际配置和样本解析 AAC。TV 的 MediaCodec 路径允许 Media3 的 FLV 解封装器读取这类音轨。两条路径都从实际音轨获取格式。仅听直播起播时，若文件头未标音频且前 32 个视频样本均未伴随音频，则报告无可用音频。
+- AVC 支持传统 CodecID 7 和增强格式 `avc1`，共用 avcC 检查。增强格式的 CodedFrames 保留有符号合成时间，CodedFramesX 按零处理。传统 AVC 和 HEVC 的 FrameType 5 只接受单字节命令 0 或 1，跳过时保留当前解码配置和时间轴。
 - `AvcConfig` 与 `HevcConfig` 按 SPS 的编码尺寸及裁剪信息计算可见宽高，提供 profile、level、NAL 长度字段宽度和带四字节起始码的 SPS、PPS。HEVC 另提供位深以及同样带起始码的 VPS。`AacConfig` 提供实际采样率、声道数及原始 AudioSpecificConfig。相同解码配置不重复发布。替换配置后，相应轨道的 `config_id` 递增。AVC 与 HEVC 共用视频配置编号，切换编码须先收到对应的配置。
 - `Sample` 按输入解码顺序输出。视频转换成 Annex B，音频为去掉 FLV 头的原始 AAC。FLV 的关键帧标志必须和 AVC IDR 或 HEVC IRAP 类型一致。启动、视频配置改变和时间轴跳变后，跳过新关键帧前的差分帧。收到视频序列结束包时发出 `VideoEnd`，后续视频需要重新提供配置。
 - 时间基为每秒 1000 个单位，`dts_ms` 来自扩展后的 FLV 时间戳，`pts_ms` 在视频上叠加有符号 24 位合成时间，允许负值及呈现顺序重排。音视频共用最近的时间戳周期，分轨判断回退。32 位正常回绕保持连续。同轨 DTS 回退或间隔超过 5 秒时，`timeline` 递增。消费方应据此清理旧队列、重设播放时钟和弹幕时基。5 秒是本模块当前的实验阈值。
@@ -39,7 +41,7 @@
 | 每个视频样本或 hvcC 的 NAL 数 | 各 4096 |
 | AVC、HEVC 编码尺寸 | 宽高各 4096 像素 |
 
-解析器保留一份可复用的标签缓冲区、两轨最近配置及时间轴状态。转换时另分配当前样本，调用方持有的样本和旧配置需自行限量。先验证声明长度，输入与大 NAL 按最多 64 KiB 一段复制。通过 `cancellation()` 取得可跨线程使用的取消句柄。调用 `cancel()` 后在解析检查点终止，下一次处理时释放缓冲，网络读取的取消仍由传输层负责。损坏数据会使当前实例进入终止状态，错误和事件调试信息不输出媒体正文。
+解析器直接借用输入块中完整的头部及标签数据，仅在跨块时暂存。脚本正文即使跨块也直接跳过，仍校验末尾的 `PreviousTagSize`。两轨最近配置、时间轴状态和可复用的缓冲区保留到下一次读取。转换时另分配当前样本，调用方持有的样本和旧配置需自行限量。先验证声明长度，跨块输入与大 NAL 按最多 64 KiB 一段复制。通过 `cancellation()` 取得可跨线程使用的取消句柄。调用 `cancel()` 后在解析检查点终止，下一次处理时释放缓冲，网络读取的取消仍由传输层负责。损坏数据会使当前实例进入终止状态，错误和事件调试信息不输出媒体正文。
 
 [配置解析](../crates/simple_live_flv/src/codec.rs)支持 1、2、4 字节 NAL 长度，AVC Baseline/Main/High 常见 8 位 4:2:0 子集，HEVC Main 与 Main10 的受控子集，以及单声道或双声道 AAC-LC。多层 HEVC、独立子层 profile、VPS 时钟、HRD、分块并行 tiles、自定义缩放矩阵、PCM、SPS 显式参考图像集及参数集扩展暂不支持。未知 FourCC、增强多轨、其他 CodecID 或不支持的配置以 `UnsupportedCodec` 或 `UnsupportedConfig` 终止解析，由上层决定换线或回退。加密标签和启用 SBR 的音频也未接入。解析器未验证完整的压缩图像、SEI 或音频语法，仍需检查实际解码结果。
 
@@ -55,7 +57,9 @@ cargo test --locked -p simple_live_flv
 cargo test --locked -p simple_live_flv -- --include-ignored
 ```
 
-Windows x64 主机 Release 构建通过 22 项[合成测试](../crates/simple_live_flv/src/tests.rs)，包括每个字节切分点、单字节输入、配置变更、跨轨时间戳回绕、时间轴跳变、损坏长度、关键帧标记、取消和截断。[HEVC 测试](../crates/simple_live_flv/src/tests/hevc.rs)另覆盖两种封装的时间戳等价性、切换 AVC / HEVC、Main10 合成裁剪窗口、错误的层和参数集引用、未知格式及超限元数据。带两个本地样本测试共 24 项通过。
+此前 Windows x64 主机 Release 构建通过 22 项[合成测试](../crates/simple_live_flv/src/tests.rs)，包括每个字节切分点、单字节输入、配置变更、跨轨时间戳回绕、时间轴跳变、损坏长度、关键帧标记、取消和截断。[HEVC 测试](../crates/simple_live_flv/src/tests/hevc.rs)另覆盖两种封装的时间戳等价性、切换 AVC / HEVC、Main10 合成裁剪窗口、错误的层和参数集引用、未知格式及超限元数据。带两个本地样本测试共 24 项通过。
+
+新增的五项回归检查覆盖完整输入不分配暂存区、分段脚本的尾部校验、传统控制命令、增强 AVC 与传统 AVC 的事件等价性，以及漏标音轨的合法和损坏样本。
 
 本机三份输入均按 997 字节分块。不同编码器版本可能生成不同文件，以下校验值对应本次验证。
 

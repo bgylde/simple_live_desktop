@@ -60,7 +60,7 @@ API 34 的 [1080p60 受控回放](../benchmarks/android/README.md#1080p60-正式
 
 | 场景 | 可复核证据 | 尚缺证据 |
 | --- | --- | --- |
-| 访客进入四站 | [Rust FLV 抽测](android-tv.md#rust-flv-访客抽测)中，斗鱼、哔哩哔哩、抖音由 Rust 路径起播，斗鱼切画质成功。虎牙起播、哔哩哔哩切线路、抖音切画质由 Media3 恢复。另有[较早的 Media3 记录](android-tv.md#通用包访客复测) | 虎牙解封装错误、部分重定向不允许、单档或单线路限制。仍需逐档、逐线路、跨时段和真机验证 |
+| 访客进入四站 | 早期模拟器的 [Rust FLV 抽测](android-tv.md#rust-flv-访客抽测)中，斗鱼、哔哩哔哩、抖音由 Rust 路径起播，斗鱼切画质成功。虎牙起播、哔哩哔哩切线路、抖音切画质由 Media3 恢复。另见[较早的 Media3 记录](android-tv.md#通用包访客复测)和[小米盒子实测](android-tv-box.md) | 部分重定向不允许，部分房间只有单档或单线路。仍需逐档、逐线路、跨时段和更多机型验证 |
 | 遥控器、休眠和返回 | [本地切台](android-tv-stress.md)通过 99 条关注跨页、待机和返回焦点检查。三个后端各在同一观看页连续切台 100 次，验证画面标记、输出与票据归还 | ARM 低端盒子和电视、蓝牙遥控、厂商待机差异 |
 | 播放器与资源 | [播放器测试](android-player.md)覆盖三条 FLV 路径、暂停恢复、Surface 重建、听直播、跨页面播放交接、[听直播后的首帧等待](android-player.md#听直播后恢复画面的首帧检查)及 100 次创建和销毁 | 物理硬解、音画偏差、不同清晰度的稳定播放、长稳与热功耗 |
 | 数据 | [同调试签名覆盖](android-tv-upgrade.md)、[双模拟器传输](android-lan-pair.md)及[迁移和同步](android-sync.md)覆盖预览、取消、回滚和条件上传 | 正式签名真机升级、无线发现、真实 WebDAV 与账户授权 |
@@ -73,7 +73,7 @@ API 34 的 [1080p60 受控回放](../benchmarks/android/README.md#1080p60-正式
 | R0、R1 | [桌面身份与更新兼容](repository-migration.md)已完成本地盘点，更新器有仓库和桌面附件筛选契约测试 | 桌面各发行环境与真实升级验证。R2 至 R4 远程改名、切换与发布尚未执行 |
 | P0 | [源码基线](BASELINE.md)、[媒体矩阵](android-media-matrix.md)、固定消息与[基准](../benchmarks/android/README.md)可在本机复现。[功率对照脚本](../benchmarks/power.md)保留缺测状态和失败轮次 | B0、B1 需要同一物理设备、旧客户端和功率采集 |
 | P1 | [共享业务接口](../crates/simple_live_ffi)已生成 Android 和 Swift 绑定。四个 Android ABI 已链接，x86 和 x86_64 已运行，ARM32 经 [API 34 模拟器转译](android-tv.md#arm32-转译抽测)通过 15 项桥接和 56 项 TV 抽测。ARM64 经 [API 33 转译](android-tv.md#arm64-转译抽测)验证电视、手机、桥接和分屏 | Apple SDK 链接和设备契约、真机 ARM 验证 |
-| P2 | Android TV 默认用 MediaCodec 和 AudioTrack 播放 AVC/AAC FLV，HLS 和手机默认用 Media3。[Rust 解封装器](android-flv.md)已接入 TV 调试版。已验证 720p 到 4K 合成起播、两种 [720p HEVC-FLV](android-hevc.md)、故障回退、断网等待与恢复、焦点切换和[本地受控断流](android-tv-faults.md)。首帧与丢帧对照见[体积与性能](#体积与性能) | 四站真实线路参数变更、Main10 设备解码、真机硬解及长稳 |
+| P2 | Android TV 默认用 MediaCodec 和 AudioTrack 播放 AVC/AAC FLV，HLS 和手机默认用 Media3。[Rust 解封装器](android-flv.md)已接入 TV 调试版和发布版。支持[按设备能力选线和手选失败后恢复原画质](android-player.md#tv-自动选线和手选画质恢复)。已验证 720p 到 4K 合成起播、两种 [720p HEVC-FLV](android-hevc.md)、故障回退、断网等待与恢复、焦点切换和[本地受控断流](android-tv-faults.md)。首帧与丢帧对照见[体积与性能](#体积与性能) | 四站真实线路参数变更、Main10 设备解码、更多真机硬解及长稳 |
 | P3、P8 | [Apple 应用](apple.md)已有四站目录、搜索、关注历史、设置、前台 AVC/AAC FLV 直播、定时关闭、全屏与调节手势、[弹幕和聊天](apple-danmaku.md)、普通屏蔽词编辑与撤销、[本地文件导入导出](apple-files.md)、前台系统媒体键和音频中断恢复源码，补充媒体服务重置和 HLS 样例画中画状态处理，另有 HLS 和 FLV 示例。宿主侧核对了 1,726 个压缩包，并验证合成房间和数据库分页 | 尚未用 Xcode 编译、链接或上机，未验证真实站点、系统行为与音视频输出。直播 HLS、HEVC、后台控制、账号和远程同步待接入 |
 | H0、H1 | [鸿蒙宿主契约](harmonyos.md)已验证 C ABI、桌面 Node-API 异步调用、Core 版本 2 和数据对照，已隔离 Linux 桌面依赖 | 还缺目标标准库和 Native SDK。H1 目标链接及 H2 至 H5 的 ArkTS、媒体和设备链路未验证 |
 | P4、P5 | [Android 弹幕](android-danmaku.md)有合成回放、视频组合路径、帧间隔和限流统计。TV 与手机共用[弹幕自适应节能](android-power.md)，依据系统信号暂时降低特效、密度与刷新率。已有 [B2 至 B7 短时交错回放](../benchmarks/android/scenarios.md)及 F0 至 F3 采样。Apple 端完成七档离线回放的宿主预检 | 真机协议、Apple 绘制和同机稳态对照、硬件功率与温度记录 |

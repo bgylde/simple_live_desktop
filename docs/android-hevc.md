@@ -1,6 +1,6 @@
 # Android TV 的 HEVC-FLV 复测
 
-TV 默认使用 MediaCodec 处理 AVC/AAC FLV。调试版可在「设置 → 播放与弹幕 → 播放器」选择 Rust FLV，处理[增强 hvc1 和旧式 CodecID 12](android-flv.md#hevc-两种输入)。HLS 仍交给 Media3。解码由 Android MediaCodec 执行。应用没有打包 FFmpeg 或 libx265。
+TV 默认使用 MediaCodec 处理 AVC/AAC FLV。调试版和发布版均可在「设置 → 播放与弹幕 → 播放器」选择 Rust FLV，处理[增强 hvc1 和旧式 CodecID 12](android-flv.md#hevc-两种输入)。HLS 仍交给 Media3。解码由 Android MediaCodec 执行。应用没有打包 FFmpeg 或 libx265。
 
 ## 授权范围
 

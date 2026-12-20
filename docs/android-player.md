@@ -8,9 +8,10 @@
 | --- | --- | --- |
 | Media3 1.6.1，手机默认及 TV 的 HLS 播放 | ExoPlayer 解封装、选择解码器并同步音视频，视频输出到 SurfaceView。允许初始化失败时尝试另一个可用解码器。 | 对 FLV 的支持受 Media3 解封装器限制，HEVC-FLV 未验证。 |
 | MediaCodec，TV 默认 FLV 路径 | [FlvInput](../apps/android/core-player/src/main/java/org/simplelive/player/FlvInput.kt) 使用同版本 Media3 的 FlvExtractor 提取压缩样本。[CodecOutput](../apps/android/core-player/src/main/java/org/simplelive/player/CodecOutput.kt) 分别将 AVC、AAC 送入系统 MediaCodec，视频直出 Surface，PCM 经 AudioTrack 播放。 | 仅针对 AVC/AAC FLV，暂未引入移动版 FFmpeg。音频输出为单声道或双声道的 16 位 PCM。识别到不支持的格式时尝试兼容后端。流内编码配置变化尚未验证。 |
-| RustFLV，TV 调试版 | [RustFlvInput](../apps/android/core-player/src/main/java/org/simplelive/player/RustFlvInput.kt) 把顺序数据按最多 64 KiB 送入 [Rust 解封装器](android-flv.md)，消费成批 AVC、HEVC Annex B 和原始 AAC。解码、音频、时钟和输出均复用 CodecOutput。 | 流内参数或时间轴改变要释放原有解码器和队列。AVC 配置异常、截断和格式错误可由 Media3 尝试恢复。HEVC 的解码及换线条件见下文。HLS 直接路由到 Media3。 |
+| RustFLV，TV 可选 | [RustFlvInput](../apps/android/core-player/src/main/java/org/simplelive/player/RustFlvInput.kt) 把顺序数据按最多 64 KiB 送入 [Rust 解封装器](android-flv.md)，消费成批 AVC、HEVC Annex B 和原始 AAC。解码、音频、时钟和输出均复用 CodecOutput。 | 流内参数或时间轴改变要释放原有解码器和队列。AVC 配置异常、截断和格式错误可由 Media3 尝试恢复。HEVC 的解码及换线条件见下文。HLS 直接路由到 Media3。 |
 
 - 真实直播由 [Rust 播放票据](../crates/simple_live_ffi/src/playback.rs) 生成独立读取句柄，`player-net` 负责地址过期、请求头作用域、重定向和 HLS 分片。三条路径只读匿名压缩字节。一次读取上限为 64 KiB，通过 UniFFI 返回字节数组，尚有分配及复制开销。解码后的图像不经过业务绑定。
+- Rust FLV 直接使用票据返回的字节块。MediaCodec 路径组包时，已填满且不再复用的数组可直接交给队列，减少常见 AAC 和单 NAL 视频样本的复制。两条路径播放 AVC 时均按 [Media3 候选顺序](../apps/android/core-player/src/main/java/org/simplelive/player/VideoDecoders.kt)优先选用支持当前格式的硬解器，没有匹配项时由系统按 MIME 类型选择。
 - 本地 FLV 直接读取资产。本地 HLS 用 Media3 的 HLS 模块读取播放列表及分片。真实 HLS 走 Rust 网络层并向 Media3 提供连续 TS 或 fMP4 字节。本地 HLS 通过只覆盖前一条路径。
 - 实验后端按音频设备已播放的 PCM 帧数推算时间，处理帧计数回绕。无音频时使用单调时钟。[首帧调度](#实验后端的首帧调度)根据音轨是否启动决定视频可提前排队的时间。解码前的音视频队列各限 512 个样本，字节上限分别为 512 KiB 与 8 MiB。任一上限触发读流线程背压。取消时打断排队并取消阻塞读取。
 - [LivePlayer](../apps/android/core-player/src/main/java/org/simplelive/player/LivePlayer.kt) 将操作串行送到控制线程，按会话与尝试编号过滤迟到事件。Surface 绑定使用回调对象身份校验。旧 View 的销毁不能移除新 View。默认观看模式下，Surface 丢失、暂停和进入普通后台均释放输出，恢复时回到直播，用户主动暂停的房间保持暂停。
@@ -22,7 +23,14 @@
 - 手动暂停、普通后台或观看模式下缺少 Surface 时解除监听，保留尚未执行的重试。恢复播放条件后重新检查网络。即使断网时原读取尚未报错，恢复旧票据也会先等待默认网络，此时不新增失败或重试计数。明确无网却无法注册通知时停止等待并提示手动重试。系统无法查询网络状态时沿用有限退避。本地 Demo 不依赖网络状态。
 
 - 同房切画质或手动换线时使用原会话编号，清除上一轮的失败记录和媒体指标。若处于暂停状态，直到恢复才打开读取器。自动换线后保留原线路的[失败记录](android-playback-metrics.md)，当前线路及解码信息单独报告。不记录播放地址。
-- 每次播放接收当前票据各线路的 HLS 提示快照。自动换线由兼容后端探测封装。之后手动切换后端时依据新线路选择路径，避免对 HLS 再试一次 FLV 解封装。RustFLV 自动回退时，只要起始或当前线路未明确为 HLS，仍执行 HEVC 限制。
+
+### TV 自动选线和手选画质恢复
+
+哔哩哔哩、斗鱼、虎牙和抖音的播放票据提供每条线路的 HLS 标记与视频编码提示。站点未明确声明编码时保留未知。TV 进房或手选画质时，若有多条线路，[播放器](../apps/android/core-player/src/main/java/org/simplelive/player/SourcePriority.kt)结合硬解能力、所选后端和近期故障排序。手选线路或恢复原画质时，指定线路优先。切换播放器时重新排序。菜单序号始终对应站点返回的原始顺序。
+
+- 同一播放器在内存中保留最多 48 条故障记录，按房间、画质、线路序号、封装、编码和所选后端区分。发生网络、格式、HEVC 不可用或冻结故障的线路在 90 秒内降低优先级，出画后清除该记录。
+- 按排序换线时，若上条线路发生重定向拒绝、网络类故障或 Media3 的普通解码失败（`DECODING`），新 FLV 线路可重新使用所选后端。其他自动换线沿用兼容后端。HLS 始终交给 Media3。RustFLV 自动回退时，只要起始或当前线路未明确为 HLS，仍执行 HEVC 限制。
+- [观看页](../apps/android/app-tv/src/main/java/org/simplelive/tv/WatchScreen.kt)手选新画质时，暂存同房最后出画的票据、档位和线路，不并发读取两路媒体。试播最多启动三次。若首帧前因网络、格式、HEVC 能力或画面停滞而无法继续，可用原票据和原播放路径再尝试一次，合计最多四次。恢复优先于自动降档，不改手选偏好。新档出画后释放旧票据。拒绝访问、限流、未开播、过期和取消均不触发这次恢复。
 
 ### RustFLV 的 HEVC 解码
 
@@ -54,6 +62,8 @@ MediaCodec 和 RustFLV 共用[起播规则](../apps/android/core-player/src/main
 音轨启动后，首次成功提交之前允许视频最多提前 25 毫秒排队，覆盖 AAC 首包领先画面约 21 至 23 毫秒的常见情况。向 Surface 提交时仍按音频时钟指定预期呈现时间。首帧已经提交或音轨尚未启动时，上限为 15 毫秒。超过上限的帧留在解码器输出端，下一轮再检查。落后超过 90 毫秒的帧直接丢弃。已出画后切到听直播再恢复，仍采用 15 毫秒上限。暂停后重新起播则按新尝试计时。两种 HEVC-FLV 样本的实测分布和限制见[首帧排队对照](android-hevc.md#首帧排队对照)。
 
 ### 音频输出失败
+
+MediaCodec 和 Rust FLV 在收到首个有效 PCM 缓冲区后，按此时的输出格式创建 AudioTrack。忽略空缓冲区和配置包，避免连续格式通知导致音轨过早创建。诊断只记录预设的故障分类，如 `audio_track`、`audio_write` 和 `audio_play`。
 
 若诊断报“音频输出”，先核对音频解码器和音轨状态。AAC 解码器初始化、AudioTrack 写入、启动或读取播放头失败，都可能触发这条路径。即使在调度视频帧时启动音轨失败，也按音频故障处理。
 
@@ -198,7 +208,7 @@ HLS-fMP4 与 HEVC 的本地起播结果见[离线矩阵](android-media-matrix.md
 
 三种播放后端都使用同一个票据读取入口。此前在哔哩哔哩切线路、抖音切画质时，输入层拒绝了重定向。播放器把这类错误和媒体不兼容一起处理，改用 Media3 再开了一次原线路，第二次仍被拒绝。详见[当时的四站抽测](android-tv.md#rust-flv-访客抽测)。
 
-对 `OPEN` 和 `READ` 阶段，只有原因是 `INVALID_INPUT` 或 `UNSUPPORTED` 且详情完整命中允许的 `redirect_*` 分类时，控制器才跳过原线路的兼容重试。有备线时使用 Media3 探测下一条的封装，只有一条时停止。原失败仍计入四次总预算，换线计入一次自动重试。原有请求头作用域、域名和重定向限制保持不变。拒绝访问和请求过频仍直接停止。
+对 `OPEN` 和 `READ` 阶段，只有原因是 `INVALID_INPUT` 或 `UNSUPPORTED` 且详情完整命中允许的 `redirect_*` 分类时，控制器才跳过原线路的兼容重试。TV 有排序时按[选线规则](#tv-自动选线和手选画质恢复)尝试下一条，其余情况由 Media3 探测备线。没有备线时停止尝试当前档位。原失败仍计入四次总预算，换线计入一次自动重试。原有请求头作用域、域名和重定向限制保持不变。拒绝访问和请求过频仍直接停止。
 
 解封装、解码错误继续沿用各自的恢复策略。例如使用 Rust 读取的 AVC 测试流在文件头损坏或 EOF 截断时，允许在同一条线路上使用 Media3 尝试恢复。诊断面板分开显示两次尝试，首次保留[固定解封装代码](android-flv.md#固定错误码)。
 
