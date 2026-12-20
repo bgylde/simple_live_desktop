@@ -176,11 +176,13 @@ fn main() -> anyhow::Result<()> {
         })
         .unwrap_or(0);
     let writer = settings::Writer::default();
-    let form = settings::Form::new(store.player_defaults()?, writer.clone());
     let prefs = Prefs::load(&store, site)?;
     // 临时资料目录、离线模式与命令行直达均不触发凭据读取。
-    let startup_login =
-        login::startup_allowed(&args) && store.setting(login::RESUME)?.as_deref() == Some("1");
+    let normal_profile = login::startup_allowed(&args);
+    let form = settings::Form::new(store.player_defaults()?, writer.clone(), normal_profile);
+    let startup_login = normal_profile && store.setting(login::RESUME)?.as_deref() == Some("1");
+    let startup_douyu =
+        normal_profile && store.setting(settings::DOUYU_RESUME)?.as_deref() == Some("1");
     let host = PlayerHost::default();
     let playback = host.clone();
     let db = Arc::new(Mutex::new(store));
@@ -217,6 +219,9 @@ fn main() -> anyhow::Result<()> {
                     );
                     if startup_login {
                         home.restore_account(cx);
+                    }
+                    if startup_douyu {
+                        home.restore_douyu_cookie(cx);
                     }
                     home.schedule_update_check(cx);
                     home

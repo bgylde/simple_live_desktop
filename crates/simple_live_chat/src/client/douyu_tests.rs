@@ -9,6 +9,26 @@ use tungstenite::protocol::{
     },
 };
 
+#[cfg(any(
+    windows,
+    target_os = "macos",
+    all(target_os = "linux", not(target_env = "ohos"))
+))]
+#[test]
+fn native_tls_is_only_used_for_the_douyu_chat_endpoint() {
+    use tokio_tungstenite::Connector;
+    assert!(matches!(
+        chat_tls("danmuproxy.douyu.com"),
+        Ok(Connector::NativeTls(_))
+    ));
+    for host in [
+        "danmuproxy.douyu.com.invalid",
+        "broadcastlv.chat.bilibili.com",
+    ] {
+        assert!(matches!(chat_tls(host), Ok(Connector::Rustls(_))));
+    }
+}
+
 async fn pair() -> (Socket, WebSocketStream<TcpStream>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let stream = TcpStream::connect(listener.local_addr().unwrap())
