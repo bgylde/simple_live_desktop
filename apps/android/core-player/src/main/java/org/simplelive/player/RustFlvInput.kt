@@ -12,6 +12,26 @@ import uniffi.simple_live_ffi.FlvEvent
 import uniffi.simple_live_ffi.LiveException
 import uniffi.simple_live_ffi.uniffiEnsureInitialized
 
+internal const val FLV_CHUNK_SIZE = 64 * 1024
+
+/** 单线程顺序消费。每块只保证在下次读取前有效，空流用 null 表示。 */
+internal fun interface FlvChunkSource {
+    fun nextChunk(): ByteArray?
+}
+
+@OptIn(UnstableApi::class)
+internal fun DataReader.flvChunks(): FlvChunkSource {
+    if (this is FlvChunkSource) return this
+    // AssetDataSource 等输入仅支持写入调用方给出的缓冲区。
+    val bytes = ByteArray(FLV_CHUNK_SIZE)
+    return FlvChunkSource {
+        val n = read(bytes, 0, bytes.size)
+        if (n == C.RESULT_END_OF_INPUT) return@FlvChunkSource null
+        require(n in 1..bytes.size)
+        if (n == bytes.size) bytes else bytes.copyOf(n)
+    }
+}
+
 /** 仅在读流线程上交换压缩数据。控制线程只发取消信号，不释放读线程持有的句柄。 */
 @OptIn(UnstableApi::class)
 internal class RustFlvInput(private val input: FlvInput, private val metrics: Metrics) {
@@ -35,15 +55,15 @@ internal class RustFlvInput(private val input: FlvInput, private val metrics: Me
                 if (cancelled) return false
                 active = parser
             }
-            val bytes = ByteArray(64 * 1024)
+            val chunks = data.flvChunks()
             while (!cancelled) {
-                val n = data.read(bytes, 0, bytes.size)
-                if (n == C.RESULT_END_OF_INPUT) {
+                val chunk = chunks.nextChunk()
+                if (chunk == null) {
                     parser.finish()
                     return !cancelled
                 }
-                require(n in 1..bytes.size)
-                var batch = parser.push(if (n == bytes.size) bytes else bytes.copyOf(n))
+                if (cancelled) return false
+                var batch = parser.push(chunk)
                 while (true) {
                     for (event in batch.events) if (cancelled || !accept(event)) return false
                     if (!batch.more) break

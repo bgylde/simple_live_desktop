@@ -16,8 +16,49 @@ import androidx.media3.extractor.PositionHolder
 import androidx.media3.extractor.SeekMap
 import androidx.media3.extractor.TrackOutput
 import androidx.media3.extractor.flv.FlvExtractor
-import java.io.ByteArrayOutputStream
 import java.io.IOException
+
+/**
+ * FLV 的 AAC 通常只有一段，AVC 常由 4 字节 Annex B 起始码和一个 NAL 组成。
+ * 这两种情况下直接把填好的数组交给队列。多 NAL 才需要扩容，已入队的数组永不复用。
+ */
+internal class FlvSampleBuffer {
+    private val prefix = ByteArray(4)
+    private var data = prefix
+    private var size = 0
+    private var skipped = false
+
+    fun append(bytes: ByteArray, offset: Int, length: Int, disabled: Boolean = false) {
+        val limit = 4 * 1024 * 1024
+        require(length in 0..limit - size && offset in 0..bytes.size - length)
+        // 仅听音频时仍要校验长度。即使中途恢复画面，也不能提交缺少头部的半个包。
+        if (disabled || skipped) {
+            skipped = true
+            size += length
+            return
+        }
+        val needed = size + length
+        if (needed > data.size) {
+            val capacity = if (data === prefix) needed else maxOf(needed, minOf(limit, data.size * 2))
+            data = ByteArray(capacity).also { data.copyInto(it, endIndex = size) }
+        }
+        bytes.copyInto(data, size, offset, offset + length)
+        size = needed
+    }
+
+    fun take(expected: Int): ByteArray? {
+        require(expected == size)
+        val sample = when {
+            skipped -> null
+            data !== prefix && data.size == size -> data
+            else -> data.copyOf(size)
+        }
+        data = prefix
+        size = 0
+        skipped = false
+        return sample
+    }
+}
 
 /** 两种 FLV 解封装共用同一个输入、队列、取消路径与重试预算。 */
 @OptIn(UnstableApi::class)
@@ -104,7 +145,7 @@ internal class FlvInput(
     override fun track(id: Int, type: Int): TrackOutput = Track(type == C.TRACK_TYPE_VIDEO)
 
     private inner class Track(private val isVideo: Boolean) : TrackOutput {
-        private val buffer = ByteArrayOutputStream()
+        private val buffer = FlvSampleBuffer()
         private lateinit var format: Format
 
         override fun format(format: Format) {
@@ -118,18 +159,18 @@ internal class FlvInput(
         }
 
         override fun sampleData(data: ParsableByteArray, length: Int, sampleDataPart: Int) {
-            require(length in 0..minOf(data.bytesLeft(), 4 * 1024 * 1024 - buffer.size()))
-            buffer.write(data.data, data.position, length)
+            require(length <= data.bytesLeft())
+            buffer.append(data.data, data.position, length, isVideo && video.disabled)
             data.skipBytes(length)
         }
 
         override fun sampleMetadata(timeUs: Long, flags: Int, size: Int, offset: Int, cryptoData: TrackOutput.CryptoData?) {
-            require(offset == 0 && cryptoData == null && buffer.size() == size)
+            require(offset == 0 && cryptoData == null)
+            val bytes = buffer.take(size)
             val keyframe = isVideo && flags and C.BUFFER_FLAG_KEY_FRAME != 0
             if (isVideo) metrics.videoPacket(timeUs, keyframe)
             val queue = if (isVideo) video else audio
-            if (!queue.disabled) queue.put(Sample(timeUs, format, buffer.toByteArray()), keyframe)
-            buffer.reset()
+            if (bytes != null && !queue.disabled) queue.put(Sample(timeUs, format, bytes), keyframe)
         }
     }
 }

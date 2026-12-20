@@ -227,7 +227,7 @@ internal class AttemptInput(
         return source
     }
 
-    private inner class TicketSource : BaseDataSource(true) {
+    private inner class TicketSource : BaseDataSource(true), FlvChunkSource {
         private var stream: StreamReader? = null
         private var opened = false
         private var bytes = ByteArray(0)
@@ -274,12 +274,24 @@ internal class AttemptInput(
 
         override fun getUri() = if (opened) this@AttemptInput.uri else null
 
+        private fun fetch() = readFromRust(FailureStage.READ) { checkNotNull(stream).read(FLV_CHUNK_SIZE) }
+
+        // 票据的每次成功读取都返回独立数组。Rust FLV 消费整个块，不经过分段读取缓存。
+        override fun nextChunk(): ByteArray? {
+            check(cursor == bytes.size)
+            val chunk = fetch()
+            if (chunk.isEmpty()) return null
+            require(chunk.size <= FLV_CHUNK_SIZE)
+            bytesTransferred(chunk.size)
+            return chunk
+        }
+
         override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
             if (length == 0) return 0
             if (cursor == bytes.size) {
-                bytes = readFromRust(FailureStage.READ) { checkNotNull(stream).read(64 * 1024) }
-                if (bytes.isEmpty()) return C.RESULT_END_OF_INPUT
+                bytes = fetch()
                 cursor = 0
+                if (bytes.isEmpty()) return C.RESULT_END_OF_INPUT
             }
             val n = minOf(length, bytes.size - cursor)
             bytes.copyInto(buffer, offset, cursor, cursor + n)

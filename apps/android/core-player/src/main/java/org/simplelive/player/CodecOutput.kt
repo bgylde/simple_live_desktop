@@ -271,7 +271,12 @@ internal class CodecOutput(
                 media.setByteBuffer("csd-$index", ByteBuffer.wrap(bytes))
             }
             if (video) metrics.startup.creating()
-            val decoder = if (ready != null) hevcPlatform.create(ready) else MediaCodec.createDecoderByType(mime)
+            val decoder = when {
+                ready != null -> hevcPlatform.create(ready)
+                video -> preferredAvcDecoder(format)?.let { MediaCodec.createByCodecName(it) }
+                    ?: MediaCodec.createDecoderByType(mime)
+                else -> MediaCodec.createDecoderByType(mime)
+            }
             codec = decoder
             if (video) metrics.startup.created()
             decoder.configure(media, if (video) surface else null, null, 0)
