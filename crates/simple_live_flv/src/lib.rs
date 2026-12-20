@@ -66,6 +66,7 @@ impl Cancellation {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Tracks {
+    /// 文件头声明的音轨。部分直播未标记，后续仍可能出现合法的 AAC 配置和样本。
     pub audio: bool,
     pub video: bool,
 }
@@ -357,7 +358,8 @@ impl Demuxer {
                 let tracks = self.tracks.ok_or(Error::InvalidHeader)?;
                 let kind = buf[0];
                 let limit = match kind {
-                    8 if tracks.audio => MAX_AUDIO_BYTES,
+                    // 虎牙部分线路的头只声明视频。音频仍须通过 AAC 配置和标签边界检查。
+                    8 => MAX_AUDIO_BYTES,
                     9 if tracks.video => MAX_VIDEO_BYTES,
                     18 => MAX_SCRIPT_BYTES,
                     _ => return Err(Error::InvalidTag),

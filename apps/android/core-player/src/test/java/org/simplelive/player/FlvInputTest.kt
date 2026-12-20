@@ -9,6 +9,20 @@ import org.junit.Test
 
 @OptIn(UnstableApi::class)
 class FlvInputTest {
+    @Test fun audioDiscoveryOnlyAdjustsTheVideoOnlyFlagOnceEvenAcrossShortReads() {
+        for (flag in listOf(1, 4, 5, 9)) for (step in 1..10) {
+            val original = byteArrayOf(70, 76, 86, 1, flag.toByte(), 0, 0, 0, 9, 1, 1, 1)
+            val stream = original.inputStream()
+            val reader = FlvHeaderReader(DataReader { dst, off, len -> stream.read(dst, off, len) })
+            val dst = ByteArray(original.size + 3)
+            var offset = 3
+            while (offset < dst.size) offset += reader.read(dst, offset, minOf(step, dst.size - offset))
+            assertEquals(flag, reader.originalFlags)
+            if (flag == 1) original[4] = 5
+            assertArrayEquals(original, dst.copyOfRange(3, dst.size))
+        }
+    }
+
     @Test fun samplesRemainIndependentAfterReaderAndPrefixReuse() {
         val buffer = FlvSampleBuffer()
         val payload = byteArrayOf(9, 1, 2, 3, 4, 5, 6, 7)

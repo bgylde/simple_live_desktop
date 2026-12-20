@@ -392,6 +392,38 @@ class PlayerDeviceTest {
         return 11 + (u(1) shl 16) + (u(2) shl 8) + u(3) + 4
     }
 
+    @Test fun mediaCodecFindsUndeclaredAac() = checkUndeclaredAac(Backend.MEDIA_CODEC)
+    @Test fun rustFlvFindsUndeclaredAac() = checkUndeclaredAac(Backend.RUST_FLV)
+
+    private fun checkUndeclaredAac(backend: Backend) {
+        val bytes = activity.assets.open("demo.flv").use { it.readBytes() }
+        assertEquals(5, bytes[4].toInt())
+        bytes[4] = 1
+        PlayerMatrixTest.AssetTicket(activity.assets, listOf("demo.flv"), "flv").use { ticket ->
+            ticket.openAsset = { ByteArrayInputStream(bytes) }
+            ui {
+                player.backend(backend)
+                player.play(ticket)
+            }
+            val video = await(Phase.PLAYING) { it.media.hasAudio == true && it.frames.submittedFrames >= 3 }
+            assertEquals(backend, video.media.backend)
+            assertNotNull(video.media.audioDecoder)
+            assertNull(video.recovery.lastFailure)
+            ui { player.audioOnly(true) }
+            val audio = await(Phase.PLAYING) { it.audioOnly }
+            assertEquals(video.attempt, audio.attempt)
+            ui { player.pause() }
+            await(Phase.PAUSED)
+            ui { player.resume() }
+            val resumed = await(Phase.PLAYING) { it.audioOnly && it.attempt > video.attempt }
+            assertEquals(backend, resumed.media.backend)
+            assertEquals(true, resumed.media.hasAudio)
+            assertNull(resumed.recovery.lastFailure)
+            ui { player.stop() }
+            await(Phase.IDLE)
+        }
+    }
+
     @Test fun rustFlvMatrixStopsListeningOnSilentStream() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("matrixProfile") != null)
         PlayerMatrixTest.AssetTicket(activity.assets, listOf("no-audio.flv"), "flv").use { ticket ->

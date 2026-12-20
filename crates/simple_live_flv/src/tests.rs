@@ -232,6 +232,26 @@ fn config_replacement_requires_idr_but_duplicate_does_not() {
 }
 
 #[test]
+fn video_header_may_omit_aac_but_cannot_replace_config_or_trailer() {
+    let mut data = fixture();
+    data[4] = 1;
+    let events = read(&data.chunks(1).collect::<Vec<_>>()).unwrap();
+    assert_eq!(
+        events[0],
+        Event::Header(Tracks {
+            video: true,
+            audio: false
+        })
+    );
+    assert_eq!(events[1..], read(&[&fixture()]).unwrap()[1..]);
+    let header = &data[..HEADER.len()];
+    assert_eq!(read(&[header, &tag(8, 0, AAC)]), Err(Error::MissingConfig));
+    let mut bad = tag(8, 0, AUDIO_CONFIG);
+    *bad.last_mut().unwrap() ^= 1;
+    assert_eq!(read(&[header, &bad]), Err(Error::WrongPreviousSize));
+}
+
+#[test]
 fn raw_aac_and_audio_only_header_use_asc_instead_of_flv_hint() {
     let mut header = HEADER.to_vec();
     header[4] = 4;

@@ -60,6 +60,27 @@ internal class FlvSampleBuffer {
     }
 }
 
+/** Media3 仅为文件头声明的轨道创建读取器。直播有时漏标 AAC，保留真实声明供无音轨判断。 */
+@OptIn(UnstableApi::class)
+internal class FlvHeaderReader(private val source: DataReader) : DataReader {
+    private var remaining = 5
+    var originalFlags = 0
+        private set
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        val count = source.read(buffer, offset, length)
+        if (remaining > 0 && count > 0) {
+            if (remaining <= count) {
+                val index = offset + remaining - 1
+                originalFlags = buffer[index].toInt()
+                if (originalFlags == 1) buffer[index] = 5
+            }
+            remaining -= count
+        }
+        return count
+    }
+}
+
 /** 两种 FLV 解封装共用同一个输入、队列、取消路径与重试预算。 */
 @OptIn(UnstableApi::class)
 internal class FlvInput(
@@ -74,16 +95,26 @@ internal class FlvInput(
     @Volatile var ended = false
         private set
     private val rust = if (rustFlv) RustFlvInput(this, metrics) else null
+    private var audioProbe = 0
 
     fun cancel() { rust?.cancel() }
 
-    fun acceptHeader(hasAudio: Boolean, hasVideo: Boolean): Boolean {
+    fun acceptHeader(hasAudio: Boolean, hasVideo: Boolean) {
         require(hasVideo)
-        if (hasAudio) return true
-        metrics.noAudio()
-        if (!video.disabled) return true
-        events.failed(PlaybackIssue(FailureStage.DEMUX, FailureReason.NO_AUDIO))
-        return false
+        if (hasAudio) return
+        // 有画面时沿用无声视频的提示，解码器配置成功后由实际音轨覆盖。
+        // 从听直播起播时先等一小段视频，不能单凭头部标记拒绝真实音轨。
+        if (video.disabled) audioProbe = 32 else metrics.noAudio()
+    }
+
+    fun observeSample(isVideo: Boolean) {
+        if (audioProbe == 0) return
+        if (!isVideo) {
+            audioProbe = 0
+        } else if (--audioProbe == 0) {
+            metrics.noAudio()
+            if (video.disabled) throw StreamFailure(PlaybackIssue(FailureStage.DEMUX, FailureReason.NO_AUDIO))
+        }
     }
 
     fun read() {
@@ -100,12 +131,13 @@ internal class FlvInput(
                 ended = rust.read(data)
                 return
             }
-            val input = DefaultExtractorInput(data, 0L, length)
+            val reader = FlvHeaderReader(data)
+            val input = DefaultExtractorInput(reader, 0L, length)
             val header = ByteArray(9)
             input.peekFully(header, 0, header.size)
             require(header.decodeToString(0, 3) == "FLV")
-            val flags = header[4].toInt()
-            if (!acceptHeader(flags and 4 != 0, flags and 1 != 0)) return
+            val flags = reader.originalFlags
+            acceptHeader(flags and 4 != 0, flags and 1 != 0)
             input.resetPeekPosition()
             extractor = FlvExtractor()
             extractor.init(this)
@@ -167,6 +199,7 @@ internal class FlvInput(
         override fun sampleMetadata(timeUs: Long, flags: Int, size: Int, offset: Int, cryptoData: TrackOutput.CryptoData?) {
             require(offset == 0 && cryptoData == null)
             val bytes = buffer.take(size)
+            observeSample(isVideo)
             val keyframe = isVideo && flags and C.BUFFER_FLAG_KEY_FRAME != 0
             if (isVideo) metrics.videoPacket(timeUs, keyframe)
             val queue = if (isVideo) video else audio

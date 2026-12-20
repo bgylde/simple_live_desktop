@@ -88,7 +88,7 @@ internal class RustFlvInput(private val input: FlvInput, private val metrics: Me
 
     private fun accept(event: FlvEvent): Boolean {
         when (event) {
-            is FlvEvent.Header -> return input.acceptHeader(event.audio, event.video)
+            is FlvEvent.Header -> input.acceptHeader(event.audio, event.video)
             is FlvEvent.AvcConfig -> {
                 // 解码器只配置一次。新参数或时间轴不能交给旧解码器和 AudioTrack。
                 require(video == null)
@@ -120,6 +120,7 @@ internal class RustFlvInput(private val input: FlvInput, private val metrics: Me
                 if (event.video) metrics.videoPacket(event.ptsUs, event.keyframe)
                 require(event.timeline == 0L)
                 require(event.configId == if (event.video) videoId else audioId)
+                input.observeSample(event.video)
                 val queue = if (event.video) input.video else input.audio
                 if (!queue.disabled) {
                     val format = checkNotNull(if (event.video) video else audio)
