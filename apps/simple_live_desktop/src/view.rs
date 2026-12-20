@@ -106,6 +106,8 @@ impl Home {
                     a,
                     Action::Remove(_)
                         | Action::Account(_)
+                        | Action::Setting(settings::Command::Activate(settings::Row::DouyuCookie))
+                        | Action::Setting(settings::Command::ForgetDouyuCookie)
                         | Action::OffAir(_)
                         | Action::Append(_)
                         | Action::RetryList(_)

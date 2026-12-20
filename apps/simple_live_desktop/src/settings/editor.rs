@@ -19,8 +19,11 @@ impl Row {
     }
 }
 
-fn next_row(hide_account: bool, active: Option<Row>, delta: i32) -> Row {
-    let mut visible = rows(hide_account);
+fn next_row(
+    mut visible: impl Iterator<Item = Row> + Clone,
+    active: Option<Row>,
+    delta: i32,
+) -> Row {
     let pos = visible
         .clone()
         .position(|r| Some(r) == active)
@@ -38,6 +41,9 @@ impl Home {
         }
         if row != Some(Row::Keywords) {
             self.form.keyword_focus.clear();
+        }
+        if row != Some(Row::DouyuCookie) {
+            self.form.douyu_clear_focused = false;
         }
         self.form.active = row;
     }
@@ -162,6 +168,9 @@ impl Home {
                     Row::Keywords | Row::Limit | Row::FontSize => {
                         return self.begin_setting(row, w, cx);
                     }
+                    Row::DouyuCookie => {
+                        return self.update_douyu_cookie(douyu_cookie::Operation::Save, cx);
+                    }
                     Row::About => {
                         self.form.show_log = !self.form.show_log;
                         self.form.scroll.scroll_to_item(self.row_index(row));
@@ -189,13 +198,17 @@ impl Home {
                 self.select_setting(Some(Row::Keywords));
                 self.edit_defaults(player, cx);
             }
+            Command::ForgetDouyuCookie => {
+                self.select_setting(Some(Row::DouyuCookie));
+                self.update_douyu_cookie(douyu_cookie::Operation::Clear, cx);
+            }
             Command::Project if !self.offline => cx.open_url(env!("CARGO_PKG_REPOSITORY")),
             _ => {}
         }
     }
 
     fn row_index(&self, row: Row) -> usize {
-        rows(self.hide_account())
+        self.settings_rows()
             .position(|r| r == row)
             .unwrap_or_default()
     }
@@ -253,7 +266,7 @@ impl Home {
             return true;
         }
         if key == "tab" {
-            let mut visible = rows(self.hide_account());
+            let mut visible = self.settings_rows();
             let edge = if mods.shift {
                 visible.next()
             } else {
@@ -280,6 +293,18 @@ impl Home {
                     self.handle(Action::Account(op), w, cx);
                 }
                 return true;
+            }
+            "left" | "right" if row == Some(Row::DouyuCookie) => {
+                self.form.douyu_clear_focused = key == "right" && self.form.douyu.can_clear();
+                cx.notify();
+                return true;
+            }
+            "enter" | "space"
+                if row == Some(Row::DouyuCookie)
+                    && self.form.douyu_clear_focused
+                    && !event.is_held =>
+            {
+                Some(Action::Setting(Command::ForgetDouyuCookie))
             }
             "home" | "end" | "tab" | "up" | "down" | "pageup" | "pagedown" => {
                 let count = ROWS.len() as i32;
@@ -321,7 +346,7 @@ impl Home {
     }
 
     fn move_setting(&mut self, delta: i32, cx: &mut Context<Self>) {
-        let row = next_row(self.hide_account(), self.form.active, delta);
+        let row = next_row(self.settings_rows(), self.form.active, delta);
         self.select_setting(Some(row));
         self.form.scroll.scroll_to_item(self.row_index(row));
         cx.notify();
@@ -331,42 +356,52 @@ impl Home {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use douyu_cookie::State;
     #[cfg(not(windows))]
     #[test]
     fn keyboard_skips_unsupported_settings_in_both_directions() {
-        assert!(!rows(false).any(|r| matches!(r, Row::Import | Row::Report)));
+        let visible = rows(false, State::Empty);
+        assert!(
+            !visible
+                .clone()
+                .any(|r| matches!(r, Row::Import | Row::Report))
+        );
         for (from, to) in [
             (Row::Combo(Field::Theme), Row::Combo(Field::Navigation)),
             (Row::MouseBack, Row::NewWindow),
             (Row::NewWindow, Row::Combo(Field::Decoder)),
             (Row::Combo(Field::Decoder), Row::Muted),
         ] {
-            assert!(next_row(false, Some(from), 1) == to);
-            assert!(next_row(false, Some(to), -1) == from);
+            assert!(next_row(visible.clone(), Some(from), 1) == to);
+            assert!(next_row(visible.clone(), Some(to), -1) == from);
         }
     }
 
     #[test]
-    fn online_account_is_between_playback_and_chat_and_offline_skips_it_both_ways() {
-        for offline in [false, true] {
-            let after = next_row(offline, Some(Row::Muted), 1);
-            let before = next_row(offline, Some(Row::Danmaku), -1);
-            if offline {
-                assert!(after == Row::Danmaku && before == Row::Muted);
-                assert!(!rows(true).any(|r| r == Row::Account));
-            } else {
-                assert!(after == Row::Account && before == Row::Account);
-                assert!(next_row(false, Some(after), 1) == Row::Danmaku);
-                assert!(next_row(false, Some(before), -1) == Row::Muted);
+    fn keyboard_follows_visible_accounts_in_both_directions() {
+        use Row::{Account, Danmaku, DouyuCookie, Muted};
+        for (hidden, state, expected) in [
+            (
+                false,
+                State::Empty,
+                &[Muted, Account, DouyuCookie, Danmaku][..],
+            ),
+            (false, State::Disabled, &[Muted, Account, Danmaku]),
+            (true, State::Disabled, &[Muted, Danmaku]),
+        ] {
+            let visible = rows(hidden, state);
+            for pair in expected.windows(2) {
+                assert!(next_row(visible.clone(), Some(pair[0]), 1) == pair[1]);
+                assert!(next_row(visible.clone(), Some(pair[1]), -1) == pair[0]);
             }
             let last = if cfg!(windows) {
                 Row::Report
             } else {
                 Row::AutoUpdateCheck
             };
-            assert!(next_row(offline, None, ROWS.len() as i32) == last);
+            assert!(next_row(visible.clone(), None, ROWS.len() as i32) == last);
             assert!(
-                next_row(offline, Some(last), -(ROWS.len() as i32)) == Row::Combo(Field::Theme)
+                next_row(visible, Some(last), -(ROWS.len() as i32)) == Row::Combo(Field::Theme)
             );
         }
     }
@@ -374,14 +409,15 @@ mod tests {
     #[test]
     fn update_controls_follow_about_and_preserve_windows_import_navigation() {
         for hidden in [false, true] {
+            let visible = rows(hidden, State::Disabled);
             for (from, to) in [
                 (Row::About, Row::CheckUpdates),
                 (Row::CheckUpdates, Row::AutoUpdateCheck),
                 #[cfg(windows)]
                 (Row::AutoUpdateCheck, Row::Import),
             ] {
-                assert!(next_row(hidden, Some(from), 1) == to);
-                assert!(next_row(hidden, Some(to), -1) == from);
+                assert!(next_row(visible.clone(), Some(from), 1) == to);
+                assert!(next_row(visible.clone(), Some(to), -1) == from);
             }
         }
     }

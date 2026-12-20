@@ -203,6 +203,20 @@ fn source(url: &Url, id: &str, index: usize, issued_at: Option<u64>) -> SiteResu
     })
 }
 
+// 同档多条线路均不可用时，保留比“不支持”更具体的原因。
+fn record_failure(reason: &mut Option<SiteError>, error: SiteError) {
+    let priority = |e| match e {
+        SiteError::Forbidden => 4,
+        SiteError::Expired => 3,
+        SiteError::Network | SiteError::Timeout => 2,
+        SiteError::Malformed => 1,
+        _ => 0,
+    };
+    if reason.is_none_or(|old| priority(error) > priority(old)) {
+        *reason = Some(error);
+    }
+}
+
 pub(super) fn tracks(response: &Value, requested: &str) -> SiteResult<Tracks> {
     let room = room_entry(response, requested)?;
     let args = &response["room_args"];
@@ -238,18 +252,6 @@ pub(super) fn tracks(response: &Value, requested: &str) -> SiteResult<Tracks> {
         // 没有明确 rate 就不能证明其它位置的候选不是受限档位；不以展示 type 代替。
         denied.insert(number(&row["rate"]).ok_or(SiteError::Forbidden)?);
     }
-    let mut reject = |error| {
-        // 同一批候选均不可用时，拒绝优先于失效，其次为格式错误和不支持的编码。
-        let priority = |e| match e {
-            SiteError::Forbidden => 3,
-            SiteError::Expired => 2,
-            SiteError::Malformed => 1,
-            _ => 0,
-        };
-        if reason.is_none_or(|old| priority(error) > priority(old)) {
-            reason = Some(error);
-        }
-    };
     // 只有显式下发的档位参与排序，不根据 CDN 列表拼接或追加取流请求。
     // UWP 优先 multirates 的顺序，同档位普通线路在 scdn 前。先排序再分配线路号。
     let mut candidates: Vec<_> = [room, args]
@@ -285,7 +287,7 @@ pub(super) fn tracks(response: &Value, requested: &str) -> SiteResult<Tracks> {
             let url = match endpoint(&raw) {
                 Ok(url) => url,
                 Err(error) => {
-                    reject(error);
+                    record_failure(&mut reason, error);
                     continue;
                 }
             };
@@ -294,7 +296,7 @@ pub(super) fn tracks(response: &Value, requested: &str) -> SiteResult<Tracks> {
             if required_hls.is_some_and(|expected| expected != playlist)
                 || !codec_allowed(row, playlist)
             {
-                reject(SiteError::Unsupported);
+                record_failure(&mut reason, SiteError::Unsupported);
                 continue;
             }
             direct.push((playlist, rate, url));
@@ -324,7 +326,7 @@ pub(super) fn tracks(response: &Value, requested: &str) -> SiteResult<Tracks> {
                     .unwrap_or_else(|| format!("清晰度 {rate}"));
                 tracks.push((Quality { id, label }, vec![line]));
             }
-            Err(error) => reject(error),
+            Err(error) => record_failure(&mut reason, error),
         }
     }
     if tracks.is_empty() {
