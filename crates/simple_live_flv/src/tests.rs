@@ -75,6 +75,103 @@ fn every_two_part_split_and_byte_at_a_time_match() {
     assert_eq!(read(&data.chunks(1).collect::<Vec<_>>()).unwrap(), expected);
 }
 
+#[test]
+fn complete_tags_do_not_need_a_second_input_buffer() {
+    let data = fixture();
+    let mut parser = Demuxer::new();
+    let mut input = data.as_slice();
+    let mut events = Vec::new();
+    while let Some(event) = parser.next(&mut input).unwrap() {
+        events.push(event);
+        assert_eq!(parser.pending.capacity(), 0);
+    }
+    assert!(input.is_empty());
+    assert_eq!(events, read(&data.chunks(1).collect::<Vec<_>>()).unwrap());
+}
+
+#[test]
+fn large_split_script_skips_body_and_still_validates_trailer() {
+    let mut script = tag(18, 0, &vec![0; MAX_SCRIPT_BYTES]);
+    let mut parser = Demuxer::new();
+    let mut header = HEADER;
+    parser.next(&mut header).unwrap();
+    for mut part in script[..script.len() - 1].chunks(997) {
+        assert_eq!(parser.next(&mut part), Ok(None));
+        assert!(part.is_empty());
+        assert!(parser.pending.capacity() <= 11);
+    }
+    *script.last_mut().unwrap() ^= 1;
+    let mut last = &script[script.len() - 1..];
+    assert_eq!(parser.next(&mut last), Err(Error::WrongPreviousSize));
+}
+
+#[test]
+fn video_commands_do_not_interrupt_decoding_or_advance_the_clock() {
+    let config = tag(9, 0, VIDEO_CONFIG);
+    let key = tag(9, 40, &video(4, true, 0));
+    let delta = tag(9, 80, &video(4, false, 0));
+    let expected = read(&[HEADER, &config, &key, &delta]).unwrap();
+    let command = tag(9, 20_000, &[0x57, 0]);
+    let end = tag(9, 30_000, &[0x57, 1]);
+    assert_eq!(
+        read(&[HEADER, &command, &config, &key, &end, &delta]).unwrap(),
+        expected
+    );
+    for payload in [&[0x57][..], &[0x57, 2], &[0x57, 1, 0]] {
+        assert_eq!(read(&[HEADER, &tag(9, 0, payload)]), Err(Error::InvalidTag));
+    }
+    let mut damaged = command;
+    *damaged.last_mut().unwrap() ^= 1;
+    assert_eq!(read(&[HEADER, &damaged]), Err(Error::WrongPreviousSize));
+}
+
+#[test]
+fn enhanced_avc_reuses_avcc_and_preserves_signed_cts() {
+    let legacy_config = tag(9, 0, VIDEO_CONFIG);
+    let key = video(4, true, -15);
+    let delta = video(4, false, 0);
+    let expected = read(&[
+        HEADER,
+        &legacy_config,
+        &tag(9, 20, &key),
+        &tag(9, 60, &delta),
+        &tag(9, 60, &[0x17, 2, 0, 0, 0]),
+    ])
+    .unwrap();
+    let config = tag(9, 0, &[b"\x90avc1".as_slice(), &VIDEO_CONFIG[5..]].concat());
+    let key = tag(9, 20, &[b"\x91avc1".as_slice(), &key[2..]].concat());
+    let delta = tag(9, 60, &[b"\xa3avc1".as_slice(), &delta[5..]].concat());
+    let enhanced = [
+        HEADER,
+        &config,
+        &key,
+        &legacy_config,
+        &tag(9, 30_000, b"\xd4avc1\x02\x00\x01x"),
+        &delta,
+        &tag(9, 60, b"\x92avc1"),
+    ]
+    .concat();
+    for offset in 0..=enhanced.len() {
+        assert_eq!(
+            read(&[&enhanced[..offset], &enhanced[offset..]]).unwrap(),
+            expected
+        );
+    }
+    assert_eq!(read(&[HEADER, &key]), Err(Error::MissingConfig));
+    assert_eq!(
+        read(&[HEADER, &config, &tag(9, 0, b"\x91avc1\0\0")]),
+        Err(Error::InvalidTag)
+    );
+    assert_eq!(
+        read(&[HEADER, &config, &tag(9, 0, b"\x92hvc1")]),
+        Err(Error::MissingConfig)
+    );
+    assert_eq!(
+        read(&[HEADER, &config, &tag(9, 0, b"\x96avc1")]),
+        Err(Error::UnsupportedConfig)
+    );
+}
+
 fn samples(events: &[Event]) -> Vec<&Sample> {
     events
         .iter()

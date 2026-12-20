@@ -221,6 +221,10 @@ enum State {
     Header,
     HeaderTail(usize, Tracks),
     Tag,
+    Script {
+        size: usize,
+        remaining: usize,
+    },
     Payload {
         kind: u8,
         size: usize,
@@ -236,6 +240,7 @@ impl State {
             Self::Header => Ok(9),
             Self::HeaderTail(len, _) => Ok(len),
             Self::Tag => Ok(11),
+            Self::Script { .. } => Ok(4), // 跳过脚本正文后只读取 PreviousTagSize
             Self::Payload { size, .. } => Ok(size + 4),
             Self::Failed(error) => Err(error),
             Self::Finished => Err(Error::Finished),
@@ -284,7 +289,17 @@ impl Demuxer {
         loop {
             let required = self.state.required()?;
             self.cancel.check()?;
-            if self.pending.len() < required {
+            if let State::Script { remaining, .. } = &mut self.state {
+                let skip = input.len().min(*remaining);
+                *input = &input[skip..];
+                *remaining -= skip;
+            }
+            // 输入块内完整的头部和标签直接借用原切片，只有跨块的内容需要暂存。
+            let event = if self.pending.is_empty() && input.len() >= required {
+                let (buf, rest) = input.split_at(required);
+                *input = rest;
+                self.complete(buf)?
+            } else {
                 if input.is_empty() {
                     return Ok(None);
                 }
@@ -297,10 +312,16 @@ impl Demuxer {
                 let (part, rest) = input.split_at(take);
                 self.pending.extend_from_slice(part);
                 *input = rest;
-                continue;
-            }
-            let event = self.complete()?;
-            self.pending.clear();
+                if self.pending.len() < required {
+                    continue;
+                }
+                self.cancel.check()?;
+                let mut buf = std::mem::take(&mut self.pending);
+                let event = self.complete(&buf)?;
+                buf.clear();
+                self.pending = buf;
+                event
+            };
             self.cancel.check()?;
             if event.is_some() {
                 return Ok(event);
@@ -308,8 +329,7 @@ impl Demuxer {
         }
     }
 
-    fn complete(&mut self) -> Result<Option<Event>, Error> {
-        let buf = &self.pending;
+    fn complete(&mut self, buf: &[u8]) -> Result<Option<Event>, Error> {
         match self.state {
             State::Header => {
                 if &buf[..4] != b"FLV\x01" || buf[4] & !5 != 0 || buf[4] == 0 {
@@ -349,8 +369,21 @@ impl Demuxer {
                 if size == 0 || buf[8..11] != [0; 3] {
                     return Err(Error::InvalidTag);
                 }
-                let raw = u32::from_be_bytes([buf[7], buf[4], buf[5], buf[6]]);
-                self.state = State::Payload { kind, size, raw };
+                self.state = if kind == 18 {
+                    State::Script {
+                        size,
+                        remaining: size,
+                    }
+                } else {
+                    let raw = u32::from_be_bytes([buf[7], buf[4], buf[5], buf[6]]);
+                    State::Payload { kind, size, raw }
+                };
+            }
+            State::Script { size, .. } => {
+                if buf != ((size + 11) as u32).to_be_bytes() {
+                    return Err(Error::WrongPreviousSize);
+                }
+                self.state = State::Tag;
             }
             State::Payload { kind, size, raw } => {
                 if buf[size..] != ((size + 11) as u32).to_be_bytes() {
@@ -361,7 +394,6 @@ impl Demuxer {
                 return match kind {
                     8 => self.streams.audio(data, raw),
                     9 => self.streams.video(data, raw, &self.cancel),
-                    18 => Ok(None),
                     _ => Err(Error::InvalidTag),
                 };
             }

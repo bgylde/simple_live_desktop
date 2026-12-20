@@ -45,25 +45,32 @@ enum Packet<'a> {
 }
 
 fn packet(data: &[u8]) -> Result<Packet<'_>, Error> {
+    // 传统 FLV 的 FrameType 5 只有一个命令字节（开始或结束定位），没有视频包头。
+    // 上层已经校验标签边界和 PreviousTagSize。命令不改变解码参数或时间轴。
+    if matches!(data, [0x57 | 0x5c, 0 | 1]) {
+        return Ok(Packet::Metadata);
+    }
     let [format, a, b, c, d, body @ ..] = data else {
         return Err(Error::InvalidTag);
     };
     let enhanced = format & 0x80 != 0;
     let frame_type = (format >> 4) & 7;
     let (codec, kind, cts, payload) = if enhanced {
-        if &data[1..5] != b"hvc1" {
-            return Err(Error::UnsupportedCodec);
-        }
+        let codec = match &data[1..5] {
+            b"avc1" => Codec::Avc,
+            b"hvc1" => Codec::Hevc,
+            _ => return Err(Error::UnsupportedCodec),
+        };
         match format & 15 {
             // SequenceStart、SequenceEnd 与 CodedFramesX 均省去合成时间。
-            kind @ (0 | 2) => (Codec::Hevc, kind, [0; 3], body),
+            kind @ (0 | 2) => (codec, kind, [0; 3], body),
             1 => {
                 let [a, b, c, rest @ ..] = body else {
                     return Err(Error::InvalidTag);
                 };
-                (Codec::Hevc, 1, [*a, *b, *c], rest)
+                (codec, 1, [*a, *b, *c], rest)
             }
-            3 => (Codec::Hevc, 1, [0; 3], body),
+            3 => (codec, 1, [0; 3], body),
             4 if !body.is_empty() => {
                 // 元数据包忽略 FrameType。这里只跳过完整且有界的标签。
                 if body.len() > MAX_SCRIPT_BYTES {
