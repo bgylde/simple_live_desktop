@@ -252,8 +252,10 @@ internal class PlaybackPlan {
         val rejectedRedirect = issue.fault == Fault.FORMAT && detail?.startsWith("redirect_") == true &&
             (issue.reason == FailureReason.UNSUPPORTED || issue.reason == FailureReason.INVALID_INPUT)
         val retry = recover(issue.fault, custom = backend != Backend.MEDIA3 && !rejectedRedirect)
-        // 被拒绝的是该线路的跳转，不是解码器。新 FLV 线路仍优先使用所选后端。
-        if (retry && rejectedRedirect && index != failure.sourceIndex && order.isNotEmpty()) compatible = false
+        // 换到已按封装排序的备线时，网络或单路解码故障不应锁定后续线路的后端。
+        val tryPreferred = rejectedRedirect || issue.fault == Fault.NETWORK ||
+            (backend == Backend.MEDIA3 && issue.reason == FailureReason.DECODING && issue.fault == Fault.FORMAT)
+        if (retry && index != failure.sourceIndex && order.isNotEmpty() && tryPreferred) compatible = false
         recovery = PlaybackRecovery(
             failure,
             recovery.automaticRetries + if (retry) 1 else 0,

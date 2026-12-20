@@ -49,6 +49,24 @@ class SourcePriorityTest {
         assertEquals(listOf(1, 0), priority.order(options, mixed, Backend.RUST_FLV, 0))
     }
 
+    @Test fun newRankedSourceGetsPreferredBackendAfterNetworkOrCompatibilityDecoderFailure() {
+        for (issue in listOf(PlaybackIssue(FailureStage.READ, FailureReason.NETWORK),
+                PlaybackIssue(FailureStage.VIDEO_OUTPUT, FailureReason.DECODING))) {
+            val plan = PlaybackPlan()
+            plan.open(0, 2, sourceOrder = listOf(0, 1))
+            plan.begin()
+            assertTrue(plan.recover(PlaybackIssue(FailureStage.AUDIO_OUTPUT, FailureReason.FORMAT), Backend.MEDIA_CODEC))
+            assertTrue(plan.compatible)
+            do {
+                plan.begin()
+                assertTrue(plan.recover(issue, Backend.MEDIA3))
+            } while (plan.index == 0)
+            assertEquals(1, plan.index)
+            assertFalse(plan.compatible)
+            assertEquals(1, plan.recovery.sourceFallbacks)
+        }
+    }
+
     @Test fun rankedPlanPreservesSourceIndicesAndPreferredBackendOnRejectedRedirect() {
         val order = choose()
         val plan = PlaybackPlan()
