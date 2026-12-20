@@ -49,10 +49,15 @@ impl fmt::Display for AccountError {
             Self::Malformed => "无法识别登录响应",
             #[cfg(target_os = "macos")]
             Self::Storage => "无法访问登录凭据，请检查钥匙串及访问权限",
-            #[cfg(target_os = "linux")]
+            #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
             Self::Storage => "无法访问登录凭据，请检查 Secret Service 并解锁默认密钥环",
-            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+            #[cfg(windows)]
             Self::Storage => "无法访问 Windows 凭据管理器",
+            #[cfg(any(
+                target_env = "ohos",
+                not(any(windows, target_os = "macos", target_os = "linux"))
+            ))]
+            Self::Storage => "无法访问系统凭据存储",
             Self::Network => "账号服务网络错误",
             Self::Timeout => "账号服务响应超时",
         })
@@ -253,7 +258,8 @@ impl Session {
         self.save_to(&SystemVault, cancel)
     }
 
-    fn save_to(&self, vault: &impl Vault, cancel: &AtomicBool) -> Result<()> {
+    /// 仅供受信任的平台安全存储适配器调用。保存动作必须由用户显式发起。
+    pub fn save_to(&self, vault: &impl Vault, cancel: &AtomicBool) -> Result<()> {
         check(cancel)?;
         let ticket = self.credential()?;
         let mut secret = Zeroizing::new(Vec::with_capacity(8 + ticket.len()));
@@ -265,7 +271,12 @@ impl Session {
 
     /// 用户主动恢复账号时重新核验。无保存记录返回 None，过期和网络失败分开报告。
     pub fn restore(cancel: &AtomicBool) -> Result<Option<Self>> {
-        Self::restore_from(&SystemVault, &Network, cancel)
+        Self::restore_with(&SystemVault, cancel)
+    }
+
+    /// 平台只提供解密后的存储项。恢复仍需通过官方接口核验原账号。
+    pub fn restore_with(vault: &impl Vault, cancel: &AtomicBool) -> Result<Option<Self>> {
+        Self::restore_from(vault, &Network, cancel)
     }
 
     fn restore_from(
@@ -292,7 +303,7 @@ impl Session {
         Self::forget_in(&SystemVault, cancel)
     }
 
-    fn forget_in(vault: &impl Vault, cancel: &AtomicBool) -> Result<()> {
+    pub fn forget_in(vault: &impl Vault, cancel: &AtomicBool) -> Result<()> {
         check(cancel)?;
         vault.delete()
     }
@@ -486,15 +497,18 @@ async fn request(call: Call<'_>) -> Result<Reply> {
     })
 }
 
-trait Vault {
-    fn read(&self) -> Result<Option<Zeroizing<Vec<u8>>>>;
+/// 移动端与桌面端共用同一存储格式。仅适配系统保护的应用私有凭据项。
+pub type VaultSecret = Zeroizing<Vec<u8>>;
+
+pub trait Vault {
+    fn read(&self) -> Result<Option<VaultSecret>>;
     fn write(&self, ticket: &[u8]) -> Result<()>;
     fn delete(&self) -> Result<()>;
 }
 
-#[cfg(any(not(target_os = "linux"), test))]
+#[cfg(any(not(target_os = "linux"), target_env = "ohos", test))]
 struct SystemVault;
-#[cfg(all(target_os = "linux", not(test)))]
+#[cfg(all(target_os = "linux", not(target_env = "ohos"), not(test)))]
 use linux_vault::LinuxVault as SystemVault;
 
 #[cfg(windows)]
@@ -574,7 +588,7 @@ mod macos_vault {
 }
 
 // 仅访问已解锁的默认密钥环。缺少会话总线时仍可扫码和使用临时会话。
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 mod linux_vault {
     use super::*;
     use oo7::dbus::{Collection, Item, Service};
@@ -653,7 +667,11 @@ mod linux_vault {
 
 #[cfg(all(
     not(windows),
-    any(test, not(any(target_os = "macos", target_os = "linux")))
+    any(
+        test,
+        target_env = "ohos",
+        not(any(target_os = "macos", target_os = "linux"))
+    )
 ))]
 impl Vault for SystemVault {
     fn read(&self) -> Result<Option<Zeroizing<Vec<u8>>>> {
@@ -744,7 +762,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     #[ignore = "仅用 sh tools/check-linux-keyring.sh 在隔离的 Secret Service 中运行"]
     fn isolated_linux_keyring_account() {
         use linux_vault::LinuxVault;

@@ -132,13 +132,29 @@ impl Home {
                         } else {
                             "检查更新"
                         };
-                        content.child(
-                            self.button("check-updates", label, row.action(), cx)
-                                .aria_description(help)
-                                .bg(p.hover)
-                                .when(checking || self.offline, |el| el.opacity(0.55))
-                                .child(label),
-                        )
+                        content
+                            .when(
+                                !self.offline && self.updates.manual_page().is_some(),
+                                |el| {
+                                    el.child(
+                                        self.button(
+                                            "release-page",
+                                            "发布页",
+                                            Action::Setting(Command::Releases),
+                                            cx,
+                                        )
+                                        .bg(p.hover)
+                                        .child("发布页"),
+                                    )
+                                },
+                            )
+                            .child(
+                                self.button("check-updates", label, row.action(), cx)
+                                    .aria_description(help)
+                                    .bg(p.hover)
+                                    .when(checking || self.offline, |el| el.opacity(0.55))
+                                    .child(label),
+                            )
                     }
                     Row::Import => content.child(
                         self.button("import", "选择快照", row.action(), cx)

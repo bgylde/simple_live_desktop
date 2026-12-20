@@ -1,0 +1,44 @@
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.plugin.compose") version "2.2.10"
+}
+
+android {
+    namespace = "org.simplelive.mobile"
+    compileSdk = 36
+
+    defaultConfig {
+        applicationId = "com.xycz.simple_live"
+        minSdk = 24
+        targetSdk = 36
+        versionCode = 1
+        versionName = "0.1.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        ndk.abiFilters.addAll(providers.gradleProperty("abis")
+            .getOrElse("arm64-v8a,armeabi-v7a,x86,x86_64").split(","))
+    }
+
+    buildFeatures {
+        buildConfig = true
+        compose = true
+    }
+    buildTypes {
+        debug { applicationIdSuffix = ".debug" }
+    }
+}
+
+dependencies {
+    implementation(project(":core-bridge"))
+    implementation(project(":core-player"))
+    implementation(project(":core-danmaku"))
+    implementation("androidx.activity:activity-compose:1.10.1")
+    implementation("androidx.compose.ui:ui:1.8.3")
+    implementation("androidx.compose.foundation:foundation:1.8.3")
+    implementation("androidx.compose.material3:material3:1.3.2")
+    implementation("androidx.compose.material:material-icons-core:1.7.8")
+    implementation("io.coil-kt:coil-compose:2.7.0")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    testImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+}

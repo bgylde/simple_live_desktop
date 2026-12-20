@@ -290,6 +290,7 @@ pub(super) enum Command {
     Commit,
     Remove(String),
     Project,
+    Releases,
 }
 
 pub(super) struct Form {

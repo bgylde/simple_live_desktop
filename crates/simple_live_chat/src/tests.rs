@@ -27,6 +27,13 @@ fn notification(body: serde_json::Value) -> Vec<u8> {
     bytes
 }
 
+#[cfg(target_env = "ohos")]
+#[test]
+fn douyu_requires_verified_host_transport_on_ohos() {
+    assert!(matches!(Chat::douyu("0"), Err(Error::InvalidRoom)));
+    assert!(matches!(Chat::douyu("7"), Err(Error::Unavailable)));
+}
+
 #[test]
 fn anonymous_bili_frames_match_the_announced_format() {
     use super::protocol::Wire;
@@ -67,6 +74,47 @@ fn invalid_room_never_starts_a_request() {
     ] {
         assert!(matches!(Chat::connect(room), Err(Error::InvalidRoom)));
     }
+}
+
+#[test]
+fn blocking_receiver_can_be_cancelled_without_waiting_for_a_message() {
+    let (chat, events, mut cancel) = Chat::channel();
+    let (subscription, receiver) = chat.into_blocking();
+    events.publish(Message::Popularity(7));
+    assert_eq!(receiver.recv(), Ok(Message::Popularity(7)));
+    assert_eq!(subscription.state(), State::Connecting);
+    assert_eq!(subscription.dropped(), 0);
+    drop(subscription);
+    assert_eq!(
+        cancel.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+    );
+    drop(events);
+    assert!(receiver.recv().is_err());
+}
+
+#[test]
+fn mobile_wake_coalesces_without_consuming_message_capacity() {
+    let (chat, events, _cancel) = Chat::channel();
+    events.publish(Message::Popularity(1));
+    let (subscription, messages, wake) = chat.into_updates();
+    assert_eq!(messages.try_recv(), Ok(Message::Popularity(1)));
+    events.set_state(State::Reconnecting);
+    assert_eq!(wake.try_recv(), Ok(()));
+    assert_eq!(subscription.state(), State::Reconnecting);
+    events.set_state(State::Reconnecting);
+    assert!(wake.try_recv().is_err());
+    events.set_state(State::Connected);
+    for _ in 0..QUEUE + 2 {
+        events.publish(Message::Popularity(2));
+    }
+    assert_eq!(wake.try_recv(), Ok(()));
+    assert!(wake.try_recv().is_err());
+    assert_eq!(subscription.state(), State::Connected);
+    assert_eq!(subscription.dropped(), 2);
+    assert_eq!(messages.try_iter().count(), QUEUE);
+    drop(events);
+    assert!(wake.recv().is_err());
 }
 
 #[test]

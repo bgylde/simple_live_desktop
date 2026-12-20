@@ -17,7 +17,7 @@ serde_json.workspace = true
 tokio = { workspace = true, features = ["sync", "macros"] }
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 
-[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+[target.'cfg(any(windows, all(target_os = "linux", not(target_env = "ohos"))))'.dependencies]
 native-tls = "0.2"
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["native-tls"] }
 rustls.workspace = true

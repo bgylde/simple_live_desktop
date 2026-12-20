@@ -6,6 +6,8 @@
 
 **用 Rust 重写的桌面直播客户端，支持 Windows、macOS 和 Linux**
 
+[Android TV 开发版](docs/android-tv.md) · [Android 手机与平板开发版](docs/android-mobile.md) · [移动端实施与验收](docs/mobile-progress.md)
+
 [![Windows x64](https://img.shields.io/badge/Windows-x64-0078D4)](#下载与安装)
 [![macOS Apple Silicon](https://img.shields.io/badge/macOS-Apple%20Silicon-333333?logo=apple)](#下载与安装)
 [![Linux x86_64](https://img.shields.io/badge/Linux-x86__64-32658a?logo=linux&logoColor=white)](#下载与安装)
@@ -92,7 +94,7 @@ Linux 支持 Wayland 和 X11。安装包以 Ubuntu 24.04 为构建基线，需�
 
 Windows 安装版可直接覆盖升级，安装程序会更新旧快捷方式。macOS 上的 Flutter 版与 Rust 版同名，若要同时保留，请将两版放在不同文件夹中。
 
-Simple Live 启动后会在后台检查更新。发现新版本时，点击「更新」即可在浏览器打开 GitHub 发布页，自行下载安装包。你也可以在「设置 → 关于」中手动检查更新或关闭启动检查。GitHub 直连失败时，客户端会通过 jsDelivr 查询版本标签。标签可能早于安装包发布，实际版本以发布页为准。离线模式不会联网检查。
+Simple Live 启动后会在后台检查桌面版更新。确认 GitHub 仓库身份和当前平台的安装包后，点击「更新」即可在浏览器打开对应发布页。你也可以在「设置 → 关于」中手动检查或关闭启动检查。如果只查到 jsDelivr 版本标签，请在发布页核对安装包。离线模式不会联网检查。
 
 三个平台的安装包均包含所需的 FFmpeg 动态库。Windows 需要支持 D3D11 的图形设备。播放器在 Windows 上优先使用 D3D11VA，在 macOS 上使用 VideoToolbox，在 Linux 上依次尝试 NVDEC 和 VA-API。遇到兼容性问题可以在设置里切换到软件解码。
 

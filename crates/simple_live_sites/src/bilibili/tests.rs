@@ -89,6 +89,12 @@ fn guest_quality_and_expired_line_do_not_override_server_choice() {
     let q = playback::qualities(playing).unwrap();
     assert_eq!(q.len(), 2);
     assert_eq!((&*q[0].id, &*q[0].label), ("250", "超清"));
+    let ids: Vec<_> = q.into_iter().map(|quality| quality.id).collect();
+    assert_eq!(
+        crate::lower_playback_quality(SITE, "250", &ids),
+        Some("150")
+    );
+    assert_eq!(crate::lower_playback_quality(SITE, "400", &ids), None);
     assert_eq!(
         playback::sources(playing, 400).unwrap_err(),
         SiteError::Forbidden
@@ -239,6 +245,123 @@ fn public_flv_header() {
         read += n;
     }
     assert!(header.starts_with(b"FLV\x01") && header[4] & 1 == 1);
+}
+
+// 用页面展示的序号，不能用 CDN 原始下标。候选已经按当前档位排序和去重。
+fn visit_guest_lines(
+    playback: &crate::Playback,
+    mut inspect: impl FnMut(usize, usize, &player_net::LiveStream) -> SiteResult<()>,
+) -> SiteResult<()> {
+    if playback.room.site != SITE || !playback.room.live || playback.sources.is_empty() {
+        return Err(SiteError::Unsupported);
+    }
+    for (index, route) in playback.sources.iter().take(4).enumerate() {
+        let quality = playback
+            .qualities
+            .iter()
+            .position(|q| q.id == route.stream.quality_id())
+            .ok_or(SiteError::Malformed)?;
+        inspect(index + 1, quality + 1, &route.stream)?;
+    }
+    Ok(())
+}
+
+fn check_guest_access(kind: &str, code: Option<i32>) -> SiteResult<()> {
+    match (kind, code) {
+        ("forbidden", _) | (_, Some(401 | 403 | 407 | 412 | 451)) => Err(SiteError::Forbidden),
+        ("rate_limited", _) | (_, Some(429)) => Err(SiteError::RateLimited),
+        ("verification_required", _) => Err(SiteError::VerificationRequired),
+        ("cancelled", _) => Err(SiteError::Cancelled),
+        _ => Ok(()),
+    }
+}
+
+#[test]
+fn guest_line_probe_is_bounded_and_stops_on_access_errors() {
+    let f = fixture();
+    let room = catalog::detail(&f["room"], 42).unwrap();
+    let mut playback = initial(room, &f["playing"]).unwrap();
+    playback.sources.resize(6, playback.sources[0].clone());
+    let mut order = Vec::new();
+    visit_guest_lines(&playback, |line, quality, _| {
+        order.push((line, quality));
+        check_guest_access("invalid_input", Some(302))
+    })
+    .unwrap();
+    assert_eq!(order, [(1, 1), (2, 1), (3, 1), (4, 1)]);
+    for (kind, code, expected) in [
+        ("forbidden", None, SiteError::Forbidden),
+        ("forbidden", Some(401), SiteError::Forbidden),
+        ("forbidden", Some(403), SiteError::Forbidden),
+        ("invalid_input", Some(412), SiteError::Forbidden),
+        ("network", Some(429), SiteError::RateLimited),
+        (
+            "verification_required",
+            None,
+            SiteError::VerificationRequired,
+        ),
+    ] {
+        let mut calls = 0;
+        let result = visit_guest_lines(&playback, |line, _, _| {
+            calls += 1;
+            if line == 2 {
+                check_guest_access(kind, code)
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(result, Err(expected));
+        assert_eq!(calls, 2);
+    }
+}
+
+#[test]
+#[ignore = "仅在 SIMPLE_LIVE_BILI_GUEST_PROBE=1 时手动抽测推荐首个公开直播间的前四条线路"]
+fn public_guest_line_probe() -> Result<(), &'static str> {
+    use player_net::{Container, NetError, Stream};
+    use std::sync::Arc;
+
+    if !std::env::var("SIMPLE_LIVE_BILI_GUEST_PROBE").is_ok_and(|v| v == "1") {
+        return Err("未启用访客线路抽测");
+    }
+    let cancel = Arc::new(AtomicBool::new(false));
+    let load = || -> SiteResult<crate::Playback> {
+        let first = Bilibili
+            .recommend(1, &cancel)?
+            .rooms
+            .into_iter()
+            .find(|r| r.live && r.site == SITE)
+            .ok_or(SiteError::Offline)?;
+        // 与访客进房使用同一套校验和选档，省略允许失败的主播资料补全请求。
+        let (id, info) = room_info(&first.id, &cancel)?;
+        let room = catalog::detail(&info, id)?;
+        let response = play(None, &room, "10000", &cancel)?;
+        initial(room, &response)
+    };
+    let playback = load().map_err(|_| "未取得公开播放线路，停止抽测")?;
+    visit_guest_lines(&playback, |line, quality, source| {
+        // None 表示打开时失败，Some 表示已打开、读取时失败。仅输出网络层公开分类。
+        let failed = |container: Option<Container>, error: NetError| {
+            eprintln!(
+                "quality={quality} line={line} container={container:?} kind={} code={:?} redirect_reason={:?}",
+                error.kind(), error.code(), error.redirect_reason()
+            );
+            check_guest_access(error.kind(), error.code())
+        };
+        let mut stream = match Stream::open(source, cancel.clone()) {
+            Ok(stream) => stream,
+            Err(error) => return failed(None, error),
+        };
+        let container = stream.container();
+        match stream.read(&mut [0; 13]) {
+            Ok(0) => Err(SiteError::Network),
+            Ok(_) => {
+                eprintln!("quality={quality} line={line} container={container:?}");
+                Ok(())
+            }
+            Err(error) => failed(Some(container), error),
+        }
+    }).map_err(|_| "访问受限或输入中止，停止抽测")
 }
 
 #[test]

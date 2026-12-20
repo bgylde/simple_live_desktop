@@ -138,7 +138,7 @@ fn snapshot_db(path: &Path) -> Result<Connection> {
     Ok(source)
 }
 
-fn site_id(name: &str) -> Option<&'static str> {
+pub(crate) fn site_id(name: &str) -> Option<&'static str> {
     // 与 AllLive.Core 各站点 Name 及 FavoriteVM 的 SiteId 对应。
     match name {
         "哔哩哔哩直播" | "bilibili" => Some("bilibili"),

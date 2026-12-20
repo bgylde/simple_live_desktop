@@ -1,0 +1,561 @@
+use crate::{LiveError, android_douyu::AndroidDouyu};
+use simple_live_chat::{Chat, Error, Message, Placement, State, Subscription};
+use simple_live_danmaku::{Engine, MAX_BATCH, MAX_TEXT_BYTES};
+use simple_live_sites::Interaction;
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex, OnceLock, mpsc},
+    time::{Duration, Instant},
+};
+
+#[derive(Clone, uniffi::Record)]
+pub struct ChatItem {
+    pub text: String,
+    /// Android ARGB，有符号 32 位。
+    pub color: i32,
+    pub placement: String,
+}
+
+#[derive(uniffi::Record)]
+pub struct ChatBatch {
+    pub items: Vec<ChatItem>,
+    /// 连接建立后的累计队列溢出数。
+    pub dropped: i64,
+}
+
+#[derive(uniffi::Record)]
+pub struct ChatUpdate {
+    pub batch: ChatBatch,
+    /// 由协议层判定掉线或恢复。没有弹幕时也会通知状态变化。
+    pub reconnecting: bool,
+    /// 监听器代号。0 表示没有注册列表。
+    pub revision: i64,
+    pub rows: Vec<ChatDetail>,
+}
+
+#[derive(uniffi::Enum)]
+pub enum ChatDetail {
+    /// 普通聊天与画布共用 batch.items 的正文，按索引引用。
+    Message { index: i32, user: String },
+    /// SC 永不进入画布。时间为 Unix 秒，金额为元，颜色为 Android ARGB。
+    SuperChat {
+        message_id: Option<String>,
+        user: String,
+        text: String,
+        price: i32,
+        start_time: i64,
+        end_time: i64,
+        color: i32,
+        bottom_color: i32,
+    },
+}
+
+#[derive(uniffi::Record)]
+pub struct ChatListConfig {
+    pub revision: i64,
+    pub messages: bool,
+    pub super_chats: bool,
+    pub blocked: Vec<String>,
+    pub patterns: Vec<String>,
+}
+
+struct ListFilter {
+    config: ChatListConfig,
+    engine: OnceLock<Option<Engine>>,
+}
+
+impl ListFilter {
+    fn allows(&self, text: &str) -> bool {
+        // 只在接收线程惰性编译。无效表达式不回退为无过滤。
+        self.engine
+            .get_or_init(|| {
+                let mut engine = Engine::default();
+                engine.block_many(&self.config.blocked);
+                engine.set_patterns(&self.config.patterns).then_some(engine)
+            })
+            .as_ref()
+            .is_some_and(|engine| !engine.blocks(text))
+    }
+}
+
+struct Inbox {
+    messages: mpsc::Receiver<Message>,
+    wake: mpsc::Receiver<()>,
+    reconnecting: bool,
+    seen: VecDeque<u64>,
+}
+
+#[derive(uniffi::Object)]
+pub struct ChatReader {
+    douyu: Option<Arc<AndroidDouyu>>,
+    subscription: Mutex<Option<Subscription>>,
+    inbox: Mutex<Inbox>,
+    list: Mutex<Option<Arc<ListFilter>>>,
+}
+
+impl From<Error> for LiveError {
+    fn from(error: Error) -> Self {
+        match error {
+            Error::Cancelled => Self::Cancelled,
+            Error::InvalidRoom => Self::InvalidInput,
+            Error::Unavailable => Self::Unsupported,
+            Error::Denied => Self::Forbidden,
+            Error::Timeout => Self::Timeout,
+            Error::Network => Self::Network,
+            Error::Protocol => Self::Malformed,
+        }
+    }
+}
+
+impl ChatReader {
+    pub(crate) fn connect(
+        site: &str,
+        id: &str,
+        interaction: Option<&Interaction>,
+    ) -> Result<Arc<Self>, LiveError> {
+        // 绑定由宿主生成，导出接口保持一致。只在 Android 真正切换斗鱼的传输。
+        if cfg!(target_os = "android") && site == "douyu" {
+            let (chat, host) = Chat::douyu_host(id)?;
+            return Ok(Self::new(chat, Some(Arc::new(AndroidDouyu(host)))));
+        }
+        let chat = match (site, interaction) {
+            ("bilibili", _) => Chat::connect(id),
+            ("douyu", _) => Chat::douyu(id),
+            ("huya", Some(Interaction::Huya(channel))) => Chat::huya_channel(id, *channel),
+            ("huya", _) => Chat::huya(id),
+            ("douyin", Some(Interaction::Douyin(endpoint))) => Chat::douyin_guest(endpoint),
+            ("douyin", Some(Interaction::DouyinFetch(guest))) => Chat::douyin_fetch(guest),
+            _ => return Err(LiveError::Unsupported),
+        }?;
+        Ok(Self::new(chat, None))
+    }
+
+    fn new(chat: Chat, douyu: Option<Arc<AndroidDouyu>>) -> Arc<Self> {
+        let (subscription, messages, wake) = chat.into_updates();
+        Arc::new(Self {
+            douyu,
+            subscription: Mutex::new(Some(subscription)),
+            inbox: Mutex::new(Inbox {
+                messages,
+                wake,
+                reconnecting: false,
+                seen: VecDeque::new(),
+            }),
+            list: Mutex::new(None),
+        })
+    }
+
+    fn status(&self) -> Result<(bool, i64), LiveError> {
+        let guard = self.subscription.lock().map_err(|_| LiveError::Cancelled)?;
+        let subscription = guard.as_ref().ok_or(LiveError::Cancelled)?;
+        match subscription.state() {
+            State::Failed(error) => Err(error.into()),
+            state => Ok((
+                state == State::Reconnecting,
+                i64::try_from(subscription.dropped()).unwrap_or(i64::MAX),
+            )),
+        }
+    }
+
+    fn read(&self, notify_status: bool) -> Result<ChatUpdate, LiveError> {
+        let mut inbox = self.inbox.try_lock().map_err(|_| LiveError::InvalidInput)?;
+        self.status()?;
+        loop {
+            let list = if notify_status {
+                self.list.lock().map_err(|_| LiveError::Cancelled)?.clone()
+            } else {
+                None
+            };
+            let revision = list.as_ref().map_or(0, |list| list.config.revision);
+            let Inbox { messages, seen, .. } = &mut *inbox;
+            let Collected { items, rows } = collect(messages, list.as_deref(), seen);
+            drop(list);
+            let (reconnecting, dropped) = self.status()?;
+            let changed = inbox.reconnecting != reconnecting;
+            inbox.reconnecting = reconnecting;
+            if !items.is_empty() || !rows.is_empty() || (notify_status && changed) {
+                return Ok(ChatUpdate {
+                    batch: ChatBatch { items, dropped },
+                    reconnecting,
+                    revision,
+                    rows,
+                });
+            }
+            if inbox.wake.recv().is_err() {
+                // 生产端可能刚刚失败或取消。优先返回真实终态。
+                self.status()?;
+                return Err(LiveError::Network);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use simple_live_chat::DouyuAction;
+
+    fn packet(body: &str) -> Vec<u8> {
+        let size = (9 + body.len() as u32).to_le_bytes();
+        [
+            size.as_slice(),
+            &size,
+            &[0xb2, 2, 0, 0],
+            body.as_bytes(),
+            &[0],
+        ]
+        .concat()
+    }
+
+    #[test]
+    fn silent_reconnect_and_recovery_wake_the_reader_without_a_danmaku() {
+        // 仅模拟宿主与协议层的交互，不发网络请求。
+        let (chat, host) = Chat::douyu_host("7").unwrap();
+        let reader = ChatReader::new(chat, None);
+        assert!(matches!(host.next_action(), Some(DouyuAction::Open(1))));
+        host.failed(1, 503, false);
+        let retry = reader.next_update().unwrap();
+        assert!(retry.reconnecting && retry.batch.items.is_empty());
+        assert!(matches!(host.next_action(), Some(DouyuAction::Close(1))));
+        assert!(matches!(host.next_action(), Some(DouyuAction::Open(2))));
+        host.opened(2);
+        for _ in 0..3 {
+            assert!(matches!(host.next_action(), Some(DouyuAction::Send(2, _))));
+        }
+        host.binary(2, packet("type@=loginres/"));
+        let recovered = reader.next_update().unwrap();
+        assert!(!recovered.reconnecting && recovered.batch.items.is_empty());
+        host.binary(2, packet("type@=chatmsg/nn@=a/txt@=test/rid@=7/dms@=1/"));
+        let batch = reader.next_batch().unwrap();
+        assert_eq!(batch.items.len(), 1);
+        assert_eq!(batch.items[0].text, "test");
+        host.closed(2, 1008);
+        assert!(matches!(reader.next_update(), Err(LiveError::Forbidden)));
+    }
+
+    #[test]
+    fn cancel_during_backoff_and_denial_both_stop_the_host() {
+        for status in [503, 429] {
+            let (chat, host) = Chat::douyu_host("7").unwrap();
+            let reader = ChatReader::new(chat, None);
+            assert!(matches!(host.next_action(), Some(DouyuAction::Open(1))));
+            host.failed(1, status, false);
+            assert!(matches!(host.next_action(), Some(DouyuAction::Close(1))));
+            if status == 503 {
+                assert!(reader.next_update().unwrap().reconnecting);
+                reader.cancel();
+                reader.cancel();
+                assert!(matches!(reader.next_update(), Err(LiveError::Cancelled)));
+            } else {
+                assert!(matches!(reader.next_update(), Err(LiveError::Forbidden)));
+            }
+            assert!(host.next_action().is_none());
+        }
+    }
+
+    fn message(text: String) -> Message {
+        Message::Danmaku {
+            user: String::new(),
+            text,
+            placement: Placement::Bottom,
+            color: 0xaabbcc,
+        }
+    }
+
+    fn paid(id: Option<u64>, text: &str) -> Message {
+        Message::SuperChat {
+            id,
+            avatar: None,
+            user: "访客".into(),
+            text: text.into(),
+            price: 30,
+            start_time: 1_700_000_000,
+            end_time: 1_700_000_060,
+            color: 0x123456,
+            bottom_color: 0x654321,
+        }
+    }
+
+    fn filter(messages: bool, super_chats: bool) -> ListFilter {
+        ListFilter {
+            config: ChatListConfig {
+                revision: 1,
+                messages,
+                super_chats,
+                blocked: vec!["屏蔽".into()],
+                patterns: vec!["^666+$".into()],
+            },
+            engine: OnceLock::new(),
+        }
+    }
+
+    #[test]
+    fn independent_chat_filters_preserve_order_and_do_not_feed_super_chats_to_overlay() {
+        let (tx, rx) = mpsc::channel();
+        let id = Some(u64::MAX);
+        let rows = [
+            message("屏蔽词".into()),
+            paid(id, "666"),
+            paid(id, "付费留言"),
+            message("普通消息".into()),
+            paid(id, "重复"),
+            paid(None, "无标识"),
+            paid(None, "无标识"),
+        ];
+        for (list, expected) in [
+            (None, 0),
+            (Some(filter(true, false)), 1),
+            (Some(filter(false, true)), 3),
+            (Some(filter(true, true)), 4),
+        ] {
+            for row in &rows {
+                tx.send(row.clone()).unwrap();
+            }
+            let batch = collect(&rx, list.as_ref(), &mut VecDeque::new());
+            assert_eq!(batch.items.len(), 2);
+            assert_eq!(batch.rows.len(), expected);
+            if expected == 4 {
+                assert!(matches!(&batch.rows[0], ChatDetail::SuperChat {
+                    message_id: Some(value), text, price: 30, start_time: 1_700_000_000,
+                    end_time: 1_700_000_060, color, bottom_color, ..
+                } if value == &u64::MAX.to_string() && text == "付费留言"
+                  && *color == argb(0x123456) && *bottom_color == argb(0x654321)));
+                assert!(matches!(
+                    &batch.rows[1],
+                    ChatDetail::Message { index: 1, .. }
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn list_config_changes_without_resubscription_and_cannot_roll_back() {
+        let (chat, host) = Chat::douyu_host("7").unwrap();
+        let reader = ChatReader::new(chat, None);
+        assert!(matches!(host.next_action(), Some(DouyuAction::Open(1))));
+        host.opened(1);
+        for _ in 0..3 {
+            assert!(matches!(host.next_action(), Some(DouyuAction::Send(1, _))));
+        }
+        host.binary(1, packet("type@=loginres/"));
+        let send = || host.binary(1, packet("type@=chatmsg/nn@=abc/txt@=test/rid@=7/dms@=1/"));
+        send();
+        assert!(reader.next_update().unwrap().rows.is_empty());
+        reader.configure_list(filter(true, false).config);
+        send();
+        let update = reader.next_update().unwrap();
+        assert_eq!(update.revision, 1);
+        assert!(
+            matches!(&update.rows[..], [ChatDetail::Message { index: 0, user }] if user == "abc")
+        );
+        reader.configure_list(ChatListConfig {
+            revision: 2,
+            ..filter(false, false).config
+        });
+        reader.configure_list(filter(true, false).config);
+        send();
+        let update = reader.next_update().unwrap();
+        assert_eq!(update.revision, 2);
+        assert!(update.rows.is_empty());
+        reader.cancel();
+        assert!(host.next_action().is_none());
+    }
+
+    #[test]
+    fn super_chat_only_batches_are_bounded_and_recent_ids_are_scoped_to_one_reader() {
+        let (tx, rx) = mpsc::channel();
+        for id in 1..=300 {
+            tx.send(paid(Some(id), "测试")).unwrap();
+        }
+        drop(tx);
+        let mut seen = VecDeque::new();
+        let list = filter(false, true);
+        let mut count = 0;
+        loop {
+            let batch = collect(&rx, Some(&list), &mut seen);
+            assert!(batch.items.is_empty());
+            assert!(batch.rows.len() <= MAX_BATCH);
+            if batch.rows.is_empty() {
+                break;
+            }
+            count += batch.rows.len();
+        }
+        assert_eq!(count, 300);
+        assert_eq!(seen.len(), 256);
+        assert_eq!(seen.back(), Some(&300));
+    }
+
+    #[test]
+    fn batch_bounds_and_text_limits_preserve_unicode() {
+        let (send, recv) = mpsc::channel();
+        send.send(Message::Popularity(7)).unwrap();
+        send.send(message(String::new())).unwrap();
+        let text = "测试 👋 e\u{301}";
+        send.send(message(text.into())).unwrap();
+        for _ in 0..MAX_BATCH {
+            let long = "a".repeat(MAX_TEXT_BYTES - 1) + "🌅";
+            send.send(message(long)).unwrap();
+        }
+        drop(send);
+        let mut seen = VecDeque::new();
+        let first = collect(&recv, None, &mut seen).items;
+        assert_eq!(first.len(), MAX_BATCH);
+        assert_eq!(first[0].text, text);
+        assert_eq!(first[0].placement, "bottom");
+        assert_eq!(first[0].color as u32, 0xffaabbcc);
+        assert_eq!(first[1].text.len(), MAX_TEXT_BYTES - 1);
+        assert_eq!(collect(&recv, None, &mut seen).items.len(), 1);
+        assert!(collect(&recv, None, &mut seen).items.is_empty());
+    }
+}
+
+#[derive(Default)]
+struct Collected {
+    items: Vec<ChatItem>,
+    rows: Vec<ChatDetail>,
+}
+
+fn argb(color: u32) -> i32 {
+    (0xff00_0000 | color) as i32
+}
+
+impl Collected {
+    fn push(
+        &mut self,
+        message: Message,
+        list: Option<&ListFilter>,
+        seen: &mut VecDeque<u64>,
+    ) -> bool {
+        match message {
+            Message::Popularity(_) => return false,
+            Message::Danmaku {
+                user,
+                mut text,
+                color,
+                placement,
+            } => {
+                text.truncate(text.floor_char_boundary(MAX_TEXT_BYTES));
+                if text.trim().is_empty() {
+                    return false;
+                }
+                if list.is_some_and(|l| l.config.messages && l.allows(&text)) {
+                    self.rows.push(ChatDetail::Message {
+                        index: self.items.len() as i32,
+                        user,
+                    });
+                }
+                self.items.push(ChatItem {
+                    text,
+                    color: argb(color),
+                    placement: match placement {
+                        Placement::Scroll => "scroll",
+                        Placement::Top => "top",
+                        Placement::Bottom => "bottom",
+                    }
+                    .into(),
+                });
+            }
+            Message::SuperChat {
+                id,
+                user,
+                mut text,
+                price,
+                start_time,
+                end_time,
+                color,
+                bottom_color,
+                ..
+            } => {
+                text.truncate(text.floor_char_boundary(MAX_TEXT_BYTES));
+                if text.trim().is_empty()
+                    || !list.is_some_and(|l| l.config.super_chats && l.allows(&text))
+                {
+                    return false;
+                }
+                let Ok(price) = price.try_into() else {
+                    return false;
+                };
+                if let Some(id) = id {
+                    if seen.contains(&id) {
+                        return false;
+                    }
+                    if seen.len() >= 256 {
+                        seen.pop_front();
+                    }
+                    seen.push_back(id);
+                }
+                self.rows.push(ChatDetail::SuperChat {
+                    message_id: id.map(|id| id.to_string()),
+                    user,
+                    text,
+                    price,
+                    start_time: start_time as i64,
+                    end_time: end_time as i64,
+                    color: argb(color),
+                    bottom_color: argb(bottom_color),
+                });
+            }
+        }
+        true
+    }
+}
+
+/// 首条到达后短窗口收集。空队列立即返回，由外层同时等待消息和状态。
+fn collect(
+    messages: &mpsc::Receiver<Message>,
+    list: Option<&ListFilter>,
+    seen: &mut VecDeque<u64>,
+) -> Collected {
+    let mut output = Collected::default();
+    if !messages
+        .try_iter()
+        .any(|message| output.push(message, list, seen))
+    {
+        return output;
+    }
+    let mut count = 1;
+    let deadline = Instant::now() + Duration::from_millis(16);
+    while count < MAX_BATCH && Instant::now() < deadline {
+        let Ok(message) = messages.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        else {
+            break;
+        };
+        count += usize::from(output.push(message, list, seen));
+    }
+    output
+}
+
+#[uniffi::export]
+impl ChatReader {
+    pub fn android_douyu(&self) -> Option<Arc<AndroidDouyu>> {
+        self.douyu.clone()
+    }
+
+    pub fn next_batch(&self) -> Result<ChatBatch, LiveError> {
+        Ok(self.read(false)?.batch)
+    }
+
+    /// 与 next_batch 二选一。只在重连状态变化时允许空批次，无消息时不轮询。
+    pub fn next_update(&self) -> Result<ChatUpdate, LiveError> {
+        self.read(true)
+    }
+
+    /// 与阻塞接收锁独立。只替换规则快照，旧的监听器注册不能覆盖新配置。
+    pub fn configure_list(&self, config: ChatListConfig) {
+        if let Ok(mut current) = self.list.lock()
+            && config.revision > current.as_ref().map_or(0, |filter| filter.config.revision)
+        {
+            *current = Some(Arc::new(ListFilter {
+                config,
+                engine: OnceLock::new(),
+            }));
+        }
+    }
+
+    /// 独立于接收锁，工作线程退出后 recv 被生产端关闭唤醒。
+    pub fn cancel(&self) {
+        if let Ok(mut subscription) = self.subscription.lock() {
+            subscription.take();
+        }
+    }
+}

@@ -1,0 +1,877 @@
+package org.simplelive.tv
+
+import org.simplelive.android.notice
+import org.simplelive.android.AdaptiveOverlay
+import org.simplelive.android.RoomLoad
+import org.simplelive.android.RoomRequests
+import org.simplelive.android.followPlayback
+import org.simplelive.android.publicMessage
+
+import org.simplelive.bridge.RequestSlot
+import org.simplelive.bridge.Library
+
+import android.app.AlertDialog
+import android.graphics.Color
+import android.os.SystemClock
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.SurfaceView
+import android.view.View
+import android.view.ViewConfiguration
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
+import android.widget.TextView
+import androidx.core.view.isVisible
+import java.lang.ref.WeakReference
+import org.simplelive.danmaku.DanmakuView
+import org.simplelive.danmaku.OverlayLoad
+import org.simplelive.danmaku.overlayEmoji
+import org.simplelive.player.Backend
+import org.simplelive.player.FailureReason
+import org.simplelive.player.LivePlayer
+import org.simplelive.player.Phase
+import org.simplelive.player.PlaybackFailure
+import org.simplelive.player.PlaybackState
+import uniffi.simple_live_ffi.RoomEntry
+import uniffi.simple_live_ffi.RoomInfo
+
+internal class WatchScreen(
+    private val host: MainActivity,
+    private val library: Library,
+    private val prefs: Preferences,
+    private var room: RoomInfo?,
+    private val demo: String?,
+    private val directory: List<RoomInfo>,
+    private val favoritesPage: Int,
+    request: RequestSlot = RequestSlot(),
+    channelSource: ChannelSource = SavedChannels(library),
+    muted: Boolean = false,
+    private val exit: () -> Unit
+) : FrameLayout(host) {
+    private var surface = SurfaceView(host)
+    private val overlay = DanmakuView(host)
+    private val power = AdaptiveOverlay(host, ::applyOverlayLoad)
+    private val controlSummary = host.label("", 14, secondary)
+    private val status = host.label("", 17, bold = true)
+    private val chatStatus = host.label("", 13, secondary)
+    private val report = host.label("", 13)
+    private val bar = host.column()
+    private val player = LivePlayer(host, muted, ::stateChanged)
+    val closingOutput: Boolean get() = player.closingOutput
+    private val requests = RoomRequests(request)
+    internal val dialogs = TvDialogs(host)
+    private val ok = ConfirmPress()
+    private var ticket: RoomEntry? = null
+    private var phase = Phase.IDLE
+    // 进房被拒或只能预览时，播放器没有输入，唤醒后的空闲回调无法还原重试入口。
+    private val failedBeforePlayback get() = demo == null && ticket?.ticket == null && phase == Phase.FAILED
+    private enum class FollowAction(val label: String) {
+        CHECKING("关注查询中"), FOLLOW("关注"), REMOVE("取消关注"), SAVING("保存中"), RETRY("重查关注")
+    }
+    private var followAction = FollowAction.CHECKING
+    private var followButton: TextView? = null
+    private var pauseButton: TextView? = null
+    private val pauseLabel get() = if (phase == Phase.PAUSED) "继续" else "暂停"
+    private var historyKey: String? = null
+    private var channels = emptyList<RoomInfo>()
+    private val scan = FavoriteChannels(channelSource) { channels = it }
+    private var freshDirectory = true
+    private var channelPicker: WeakReference<AlertDialog>? = null
+    private var channelSnapshot: ChannelSelection? = null
+    private var queued: RoomInfo? = null
+    private var channelKey: Int? = null
+    private var generation = 0
+    private var qualityIndex = 0
+    private var chosenQuality: String? = null
+    private var sourceIndex = 0
+    private var automaticSource = false
+    private var playback = PlaybackState()
+    private var suspended = false
+    internal val busy get() = requests.pending != null
+    private var closed = false
+    private var lastBack = -5000L
+    private var blocked = emptyList<String>()
+    private var diagnostics = false
+    private var demoState: PlaybackState? = null
+    private var lastReport = ""
+    private var timerAt = 0L
+    private val timer = Runnable { exit() }
+    private val hide = Runnable { hideControls() }
+    private val hold = Runnable {
+        if (ok.consume() && hasWindowFocus() && !closed && !suspended && !bar.isVisible) toggleDanmaku()
+    }
+    private val tune = Runnable {
+        clearQueue()?.let { next ->
+            room = next
+            resolve()
+            scan.resume()
+        }
+    }
+
+    init {
+        setBackgroundColor(Color.BLACK)
+        isFocusable = true
+        addView(surface, LayoutParams(FILL, FILL, Gravity.CENTER))
+        addView(overlay, FILL, FILL)
+        chatStatus.apply {
+            background = host.box(0xdd0a1423.toInt(), 8)
+            setPadding(host.dp(12), host.dp(6), host.dp(12), host.dp(6))
+            visibility = GONE
+        }
+        addView(chatStatus, LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.END).apply {
+            setMargins(host.dp(22), host.dp(18), host.dp(22), 0)
+        })
+        overlay.onChatStatusChanged = { issue ->
+            chatStatus.text = issue.orEmpty()
+            chatStatus.visibility = if (issue.isNullOrBlank() || suspended || closed) GONE else VISIBLE
+        }
+        status.apply {
+            background = host.box(0xd2091626.toInt(), 12)
+            setPadding(host.dp(22), host.dp(12), host.dp(22), host.dp(12))
+        }
+        addView(status, LayoutParams(WRAP, WRAP, Gravity.CENTER))
+        report.apply {
+            background = host.box(0xcf081323.toInt())
+            isSingleLine = false
+            setPadding(host.dp(12), host.dp(8), host.dp(12), host.dp(8))
+            visibility = GONE
+        }
+        addView(report, LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.START).apply {
+            setMargins(host.dp(24), host.dp(18), host.dp(24), 0)
+        })
+        bar.apply {
+            visibility = GONE
+            setPadding(host.dp(30), host.dp(18), host.dp(30), host.dp(20))
+            setBackgroundColor(0xee0a1423.toInt())
+        }
+        addView(bar, LayoutParams(FILL, WRAP, Gravity.BOTTOM))
+        player.attach(surface)
+    }
+
+    fun start() {
+        requestFocus()
+        style()
+        configurePlayer()
+        resolve()
+        if (demo == null) refreshChannels()
+    }
+
+    private fun refreshChannels() {
+        // 唤醒后，目录和旧票据里的开播标志都可能过期。重新查询关注，不批量查询原推荐列表。
+        val known = HashSet<String>()
+        if (freshDirectory) directory.filter { it.live }.mapTo(known) { it.key }
+        if (freshDirectory || phase == Phase.PLAYING) {
+            ticket?.room?.takeIf { it.live }?.let { known.add(it.key) }
+        }
+        // 未获准播放的房间只能由用户主动重试，不能借刷新关注再次访问。
+        val skip = if (!freshDirectory && (ticket?.ticket == null || playback.phase == Phase.FAILED)) room?.key else null
+        scan.refresh(favoritesPage, known, paused = queued != null, skip = skip)
+    }
+
+    private fun suspendChannels() {
+        scan.cancel()
+        channelPicker?.get()?.dismiss()
+        channelPicker = null
+        if (demo != null) return
+        freshDirectory = false
+        channels = emptyList()
+    }
+
+    private fun style() {
+        overlay.configure(prefs.style(blocked))
+        updatePower()
+        library.run({ it.keywords() }) {
+            if (!closed) {
+                blocked = it
+                overlay.configure(prefs.style(it))
+            }
+        }
+    }
+
+    private fun updatePower() {
+        // 首帧后才订阅。诊断样本始终用固定档位，暂停、切台和休眠不保留系统监听。
+        power.playback(
+            live = !closed && queued == null && demo == null && ticket?.ticket != null,
+            playing = phase == Phase.PLAYING,
+            background = suspended,
+            enabled = prefs.enabled,
+            adaptive = prefs.adaptiveOverlay,
+        )
+    }
+
+    override fun onVisibilityAggregated(isVisible: Boolean) {
+        super.onVisibilityAggregated(isVisible)
+        power.visibility(isVisible)
+    }
+
+    override fun onDetachedFromWindow() {
+        cancelConfirm()
+        power.visibility(false)
+        super.onDetachedFromWindow()
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (!hasWindowFocus) {
+            cancelConfirm()
+            // 系统浮窗可能收到原本属于观看页的松键。若随即退到后台，background 会接管待播项。
+            if (channelKey != null) releaseChannel()
+        }
+    }
+
+    private fun stopOverlay() {
+        power.stop()
+        overlay.stop()
+    }
+
+    private fun message(text: String) {
+        status.text = text
+        status.visibility = if (text.isBlank()) GONE else VISIBLE
+    }
+
+    private fun opening() = RoomLoad.Open(room?.takeIf { demo == null }?.let { prefs.quality.read(it.site) })
+
+    private fun resolve(load: RoomLoad = opening()) {
+        if (closed || suspended) return
+        val target = room.takeIf { demo == null }
+        val old = ticket
+        val change = load is RoomLoad.Select
+        chosenQuality = null
+        generation++
+        hideControls()
+        requests.cancel()
+        message(when {
+            load.lowering -> "当前画质不兼容，正在尝试较低画质"
+            change -> "正在切换画质"
+            else -> "正在进入直播间"
+        })
+        if (!change) {
+            phase = Phase.IDLE
+            playback = PlaybackState()
+            demoState = null
+            keepScreenOn = false
+            player.stop()
+            stopOverlay()
+            ticket?.ticket?.close()
+            ticket = null
+            sourceIndex = 0
+            qualityIndex = 0
+        }
+        if (target == null) {
+            overlay.showDemo(prefs.rate)
+            if (demo == "danmaku") {
+                overlay.setPlaying(true)
+                message("")
+                showReport(true)
+            } else {
+                val hls = demo == "hls" || demo == "channels" && room?.id?.toIntOrNull()?.rem(2) == 0
+                player.demo(when {
+                    hls -> "demo.m3u8"
+                    hevcSample -> "demo-$demo.flv"
+                    else -> "demo.flv"
+                })
+                showReport(true)
+            }
+            return
+        }
+        requests.run(load, target, old, { error ->
+            // 手选画质也可能取代在途的降档。失败后不能把旧终态一直显示成恢复中。
+            if (change && playback.phase == Phase.FAILED && playback.canLowerQuality) {
+                phase = Phase.FAILED
+                overlay.followPlayback(phase)
+                updatePower()
+                message(error.publicMessage())
+                controls()
+            } else if (change) {
+                // 原线路可能已暂停、失效或进入恢复。选档失败后按最新状态继续处理。
+                if (phase == Phase.FAILED) {
+                    presentPlayback(if (requests.canRefresh) playback.message else error.publicMessage())
+                } else {
+                    message(playback.message)
+                    host.notice(error.publicMessage())
+                }
+            } else {
+                phase = Phase.FAILED
+                message(error.publicMessage())
+                controls()
+            }
+        }) { result ->
+            room = result.room
+            ticket = result
+            readFollow(result)
+            val handle = result.ticket
+            if (handle == null) {
+                phase = Phase.FAILED
+                message("当前仅能预览，请在原站完成验证")
+                controls()
+            } else {
+                qualityIndex = result.qualities.indexOfFirst { it.id == load.quality }.coerceAtLeast(0)
+                if (change && !load.lowering && prefs.quality.enabled) chosenQuality = load.quality
+                switchSource(0, load !is RoomLoad.Open, (load as? RoomLoad.Select)?.lowerAfter)
+                overlay.showChat(handle, previous = if (change) old?.ticket else null)
+            }
+            if (change) old?.ticket?.close()
+        }
+    }
+
+    private fun switchSource(index: Int, sameRoom: Boolean, lowerAfter: PlaybackFailure? = null) {
+        val entry = ticket ?: return
+        val handle = entry.ticket ?: return
+        val src = entry.sources.getOrNull(index) ?: return
+        if (busy && sameRoom) {
+            // 正在选画质时再次手选原票据的线路，以最后一次遥控操作为准。
+            generation++
+            requests.cancel()
+        }
+        sourceIndex = index
+        automaticSource = false
+        hideControls()
+        phase = Phase.PREPARING
+        playback = PlaybackState(phase)
+        updatePower()
+        overlay.followPlayback(phase)
+        player.play(handle, index, sameRoom, entry.sources.size, src.hls,
+            sourceHls = entry.sources.map { it.hls }, lowerAfter = lowerAfter)
+    }
+
+    private fun stateChanged(event: PlaybackState) {
+        if (closed || suspended || event.phase == Phase.IDLE || queued != null) return
+        if (failedBeforePlayback || (busy && ticket == null) || requests.superseded(event)) return
+        val pending = (requests.pending as? RoomLoad.Select)?.lowerAfter
+        if (pending != null && (event.session != pending.session || event.attempt != pending.attempt ||
+                event.recovery.lastFailure != pending)) {
+            // 用户切换了播放后端，旧故障对应的选档结果不能替换新尝试。
+            requests.cancel()
+        }
+        val lower = requests.lower(ticket, qualityIndex, event)
+        val changedQuality = event.recovery.qualityFallbacks != playback.recovery.qualityFallbacks
+        playback = event
+        if (BuildConfig.DEBUG && demo != null) demoState = event
+        val fallback = event.recovery.sourceFallbacks > 0 &&
+            (event.recovery.qualityFallbacks == 0 || event.sourceIndex != 0)
+        val sourceChanged = sourceIndex != event.sourceIndex || automaticSource != fallback
+        sourceIndex = event.sourceIndex
+        automaticSource = fallback
+        if ((sourceChanged || changedQuality) && bar.isVisible) updateControlSummary()
+        // 先决定是否降档，再通知弹幕层，避免短暂的 FAILED 关闭同房订阅。
+        phase = if (event.phase == Phase.FAILED && (lower != null || requests.pending?.lowering == true))
+            Phase.RECOVERING else event.phase
+        pauseButton?.let { if (it.text != pauseLabel) it.text = pauseLabel }
+        if (phase == Phase.PLAYING) {
+            val target = ticket?.room
+            if (target != null) chosenQuality?.let {
+                chosenQuality = null
+                prefs.quality.remember(target.site, it)
+            }
+            if (target != null && target.key != historyKey) {
+                historyKey = target.key
+                library.run({ it.watched(target) })
+            }
+            resize(event.videoAspect)
+        }
+        keepScreenOn = phase in listOf(Phase.PLAYING, Phase.PREPARING, Phase.BUFFERING)
+        overlay.followPlayback(phase)
+        updatePower()
+        if (diagnostics) updateReport(event.diagnostics)
+        if (lower != null) resolve(lower)
+        else if (!busy) presentPlayback(event.message)
+    }
+
+    private fun presentPlayback(text: String) {
+        val unavailable = playback.recovery.lastFailure?.reason == FailureReason.HEVC_UNAVAILABLE
+        message(if (hevcSample && phase == Phase.FAILED && unavailable && !prefs.allowHevcSampleSoftware)
+            "HEVC 样本播放失败，可在设置中允许本地样本使用软件解码" else text)
+        if (phase == Phase.FAILED) {
+            if (playback.expired && requests.canRefresh) {
+                resolve(RoomLoad.Refresh(ticket?.qualities?.getOrNull(qualityIndex)?.id))
+            } else controls()
+        }
+    }
+
+    private fun resize(aspect: Float) {
+        if (!aspect.isFinite() || aspect <= 0 || width <= 0 || height <= 0) return
+        val w = minOf(width, (height * aspect).toInt())
+        val h = minOf(height, (width / aspect).toInt())
+        if (surface.layoutParams.width != w || surface.layoutParams.height != h)
+            surface.layoutParams = LayoutParams(w, h, Gravity.CENTER)
+    }
+
+    private fun showReport(enabled: Boolean) {
+        diagnostics = enabled
+        report.visibility = if (enabled) VISIBLE else GONE
+        player.diagnostics(enabled, ::updateReport)
+    }
+
+    private fun updateReport(text: String) {
+        if (closed || suspended || !diagnostics) return
+        lastReport = text + "\n" + overlay.stats()
+        report.text = lastReport
+    }
+
+    internal fun applyOverlayLoad(load: OverlayLoad) {
+        overlay.setLoad(load)
+        if (bar.isVisible) updateControlSummary()
+    }
+
+    private fun updateControlSummary() {
+        val load = when (overlay.load) {
+            OverlayLoad.NORMAL -> null
+            OverlayLoad.REDUCED -> "已减少弹幕特效与密度"
+            OverlayLoad.SAVING -> "弹幕节能 ${overlay.effectiveFps} FPS，可手动调低画质"
+        }
+        val source = ticket?.sources?.getOrNull(sourceIndex)?.label?.let {
+            if (automaticSource) "$it（自动换线）" else it
+        }
+        val quality = ticket?.qualities?.getOrNull(qualityIndex)?.label?.let {
+            if (playback.recovery.qualityFallbacks > 0) "$it（自动降档）" else it
+        }
+        val line = listOfNotNull(load, room?.name, quality, source)
+            .joinToString("   ·   ")
+        controlSummary.text = overlayEmoji(line, controlSummary.paint::hasGlyph)
+            .ifEmpty { "确认键操作　长按切换弹幕　返回键收起" }
+    }
+
+    private fun showFollow(action: FollowAction) {
+        followAction = action
+        // 保留按钮与焦点。按下确认后若状态发生变化，松键不能触发新操作。
+        followButton?.apply {
+            isPressed = false
+            text = action.label
+            isClickable = action != FollowAction.CHECKING && action != FollowAction.SAVING
+        }
+    }
+
+    private fun readFollow(entry: RoomEntry) {
+        showFollow(FollowAction.CHECKING)
+        library.run({ it.followed(entry.room.site, entry.room.id) }, failed = {
+            if (!closed && ticket === entry) showFollow(FollowAction.RETRY)
+        }) { followed ->
+            if (!closed && ticket === entry) showFollow(if (followed) FollowAction.REMOVE else FollowAction.FOLLOW)
+        }
+    }
+
+    private fun changeFollow(entry: RoomEntry) {
+        if (closed || suspended || queued != null || ticket !== entry) return
+        val enable = when (followAction) {
+            FollowAction.FOLLOW -> true
+            FollowAction.REMOVE -> false
+            FollowAction.RETRY -> return readFollow(entry)
+            else -> return
+        }
+        showFollow(FollowAction.SAVING)
+        library.run({ it.follow(entry.room, enable) }, failed = { error ->
+            if (!closed && ticket === entry) {
+                showFollow(FollowAction.RETRY)
+                if (!suspended && queued == null) host.notice(error.publicMessage())
+            }
+        }) {
+            if (closed) return@run
+            if (ticket === entry) {
+                showFollow(if (enable) FollowAction.REMOVE else FollowAction.FOLLOW)
+                if (!suspended && queued == null) host.notice(if (enable) "已关注" else "已取消关注")
+            }
+            if (!suspended) refreshChannels()
+        }
+    }
+
+    private fun controls(preferred: String? = null) {
+        if (closed || suspended) return
+        cancelConfirm()
+        bar.visibility = VISIBLE
+        bar.removeAllViews()
+        followButton = null
+        pauseButton = null
+        val current = room
+        val target = ticket
+        val title = current?.title?.ifBlank { current.name } ?: when (demo) {
+            "hls" -> "HLS · 本地测试"
+            "hevc" -> "HEVC · 增强 FLV"
+            "hevc-legacy" -> "HEVC · 旧式 FLV"
+            "danmaku" -> "弹幕回放"
+            else -> "FLV · 本地测试"
+        }
+        bar.addView(host.label("", 20, bold = true).apply { text = overlayEmoji(title, paint::hasGlyph) })
+        bar.gap(6)
+        updateControlSummary()
+        bar.addView(controlSummary)
+        bar.gap(14)
+        val actions = host.row()
+        var focus: View? = null
+        var previous: View? = null
+        fun addButton(button: TextView) {
+            button.id = View.generateViewId()
+            previous?.let {
+                actions.gap(8)
+                it.nextFocusDownId = button.id
+                button.nextFocusUpId = it.id
+            }
+            previous = button
+            if (preferred == button.text) focus = button
+            actions.addView(button)
+        }
+        fun button(text: String, click: () -> Unit) = host.action(text, true) {
+            hideControls()
+            click()
+            dialogs.restoreOnCancel { controls(text) }
+        }.also(::addButton)
+        if (phase == Phase.FAILED) button("重试") { resolve(RoomLoad.Open()) }
+        else if (demo != "danmaku") pauseButton = button(pauseLabel, ::pauseOrResume)
+        if (current != null && target != null) {
+            followButton = host.action(followAction.label, true) { changeFollow(target) }.also(::addButton)
+            showFollow(followAction)
+        }
+        if (target?.ticket != null) {
+            val epoch = generation
+            fun choose(title: String, labels: List<String>, selected: Int, apply: (Int) -> Unit) {
+                dialogs.pick(title, labels, selected) { index ->
+                    if (closed || suspended || queued != null) return@pick
+                    if (target !== ticket || epoch != generation) {
+                        host.notice("播放状态已变化，请重新选择")
+                    } else {
+                        apply(index)
+                    }
+                }
+            }
+            button("画质") {
+                choose("清晰度", target.qualities.map { it.label }, qualityIndex) {
+                    resolve(RoomLoad.Select(target.qualities[it].id))
+                }
+            }
+            button("线路") { choose("播放线路", target.sources.map { it.label }, sourceIndex) { switchSource(it, true) } }
+        }
+        button(if (prefs.enabled) "关闭弹幕" else "开启弹幕", ::toggleDanmaku)
+        button("设置") { settings { controls("设置") } }
+        if (BuildConfig.DEBUG && localVideo() && demoState != null) button("故障测试", ::faults)
+        button(if (diagnostics) "收起诊断" else "诊断") { showReport(!diagnostics) }
+        if (diagnostics) button("导出") { host.exportMetrics(lastReport) }
+        button("定时") { sleepTimer() }
+        button("退出", exit)
+        bar.addView(HorizontalScrollView(host).apply {
+            isFocusable = false
+            isHorizontalScrollBarEnabled = false
+            addView(actions)
+        }, FILL, WRAP)
+        (focus ?: actions.getChildAt(0)).requestFocus()
+        extendControls()
+    }
+
+    private val hevcSample get() = BuildConfig.HEVC_SAMPLES && (demo == "hevc" || demo == "hevc-legacy")
+
+    private fun localVideo() = ticket == null && (demo == "flv" || demo == "hls" || demo == "channels" || hevcSample)
+
+    private fun configurePlayer(restart: Boolean = false) {
+        if (restart && requests.pending?.lowering == true) {
+            // 先取消旧故障的选档，再投递配置。等待控制线程回调会让迟到票据抢先交接。
+            generation++
+            requests.cancel()
+        }
+        if (hevcSample) {
+            player.backend(Backend.RUST_FLV, prefs.bufferProfile, prefs.allowHevcSampleSoftware, restart)
+        } else {
+            player.backend(prefs.backend, prefs.bufferProfile, prefs.allowHevcSoftware, restart)
+        }
+    }
+
+    private fun faults() {
+        if (!BuildConfig.DEBUG || !localVideo() || queued != null || busy) return
+        val captured = demoState ?: return
+        val epoch = generation
+        val options = mutableListOf<Pair<String, () -> Unit>>()
+        if (captured.demoInputHeld) {
+            options += "恢复输入" to { player.restoreDemo(captured.session, captured.attempt) }
+        } else if (phase == Phase.PLAYING || phase == Phase.BUFFERING) {
+            options += "断流一次并重连" to { player.interruptDemo(captured.session, captured.attempt, false) }
+            options += "断流，等待手动恢复" to { player.interruptDemo(captured.session, captured.attempt, true) }
+        }
+        options += "重建 Surface" to {
+            val old = surface
+            val params = LayoutParams(old.layoutParams.width, old.layoutParams.height, Gravity.CENTER)
+            player.detach(old)
+            removeView(old)
+            surface = SurfaceView(host)
+            addView(surface, 0, params)
+            player.attach(surface)
+        }
+        dialogs.pick("本地播放故障测试", options.map { it.first }) { index ->
+            if (closed || suspended || queued != null || busy || !localVideo()) return@pick
+            val latest = demoState
+            if (epoch != generation || latest?.session != captured.session ||
+                latest.attempt != captured.attempt || latest.demoInputHeld != captured.demoInputHeld) {
+                host.notice("播放状态已变化，请重新选择")
+                return@pick
+            }
+            options[index].second()
+        }
+    }
+
+    private fun extendControls() {
+        removeCallbacks(hide)
+        if (phase != Phase.FAILED) postDelayed(hide, 7000)
+    }
+
+    private fun hideControls() {
+        removeCallbacks(hide)
+        followButton = null
+        pauseButton = null
+        bar.visibility = GONE
+        requestFocus()
+    }
+
+    private fun sleepTimer() {
+        val options = listOf(0, 15, 30, 45, 60, 90, 120)
+        val left = timerAt - SystemClock.elapsedRealtime()
+        dialogs.pick(if (left <= 0) "定时关闭" else "剩余 ${left / 60000 + 1} 分钟",
+            options.map { if (it == 0) "关闭定时" else "$it 分钟" }) {
+            removeCallbacks(timer)
+            val delay = options[it] * 60000L
+            timerAt = if (delay == 0L) 0L else SystemClock.elapsedRealtime() + delay
+            if (delay > 0) postDelayed(timer, delay)
+            host.notice(if (delay > 0) "${options[it]} 分钟后退出" else "已关闭定时")
+        }
+    }
+
+    private fun settings(parent: (() -> Unit)? = null) {
+        val oldRate = prefs.rate
+        val oldBackend = prefs.backend
+        val oldBuffer = prefs.bufferProfile
+        val oldSoftware = prefs.allowHevcSoftware
+        prefs.menu(demo != null, dialogs, hevcSample = hevcSample, parent = parent) {
+            if (!closed) {
+                configurePlayer(restart = demo == null && (oldBackend != prefs.backend ||
+                    oldBuffer != prefs.bufferProfile || oldSoftware != prefs.allowHevcSoftware))
+                style()
+                if (demo != null && oldRate != prefs.rate) overlay.showDemo(prefs.rate)
+            }
+        }
+    }
+
+    private fun toggleDanmaku() {
+        prefs.toggleDanmaku()
+        overlay.configure(prefs.style(blocked))
+        updatePower()
+        host.notice(if (prefs.enabled) "弹幕已开启" else "弹幕已关闭")
+    }
+
+    private fun pauseOrResume() {
+        if (phase == Phase.PAUSED) player.resume()
+        else if (phase != Phase.FAILED && (!busy || ticket?.ticket != null)) player.pause()
+    }
+
+    private fun available() = channels.ifEmpty { if (freshDirectory) directory.filter { it.live } else emptyList() }
+
+    private fun noChannels() = host.notice(
+        if (freshDirectory) "没有可切换的频道" else "暂无已确认开播的关注，请稍后重试或返回目录刷新"
+    )
+
+    private fun clearQueue(): RoomInfo? {
+        removeCallbacks(tune)
+        val next = queued
+        queued = null
+        channelKey = null
+        channelSnapshot = null
+        return next
+    }
+
+    private fun queue(next: RoomInfo, key: Int? = null) {
+        if (closed || suspended) return
+        requests.cancel()
+        removeCallbacks(tune)
+        if (queued == null) {
+            scan.pause()
+            player.stop()
+            stopOverlay()
+            keepScreenOn = false
+        }
+        queued = next
+        channelKey = key
+        val label = if (demo == "channels") next.title else next.name
+        message("即将切换到　" + overlayEmoji(label, status.paint::hasGlyph))
+        if (key == null) {
+            channelSnapshot = null
+            post(tune)
+        }
+    }
+
+    private fun channel(step: Int, key: Int) {
+        if (closed || suspended) return
+        // 关注开播状态会分批回填。长按和松手后 270 ms 内的连按沿用第一次选台的顺序。
+        val selection = channelSnapshot ?: ChannelSelection(available(), queued ?: room)
+        val next = selection.move(step) ?: return noChannels()
+        channelSnapshot = selection
+        queue(next, key)
+    }
+
+    private fun channels() {
+        val list = available()
+        if (list.isEmpty()) return noChannels()
+        dialogs.pick(if (channels.isEmpty()) "当前列表" else "正在直播的关注",
+            list.map {
+                val label = if (demo == "channels") it.title else "${sites[it.site]}　${it.name}"
+                overlayEmoji(label, controlSummary.paint::hasGlyph)
+            },
+            list.indexOfFirst { it.key == room?.key }) {
+            queue(list[it])
+        }
+        channelPicker = dialogs.visibleDialog?.let { WeakReference(it) }
+    }
+
+    private fun releaseChannel() {
+        channelKey = null
+        postDelayed(tune, 270)
+    }
+
+    private fun cancelConfirm() {
+        removeCallbacks(hold)
+        ok.cancel()
+    }
+
+    private fun confirm(event: KeyEvent) {
+        val timeout = ViewConfiguration.getLongPressTimeout().toLong()
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            if (event.repeatCount == 0) {
+                ok.begin(event.keyCode)
+                // 按下到达时已经积压了一个长按周期，松键也可能仍在队列里。
+                // 此时只凭系统长按标志或松键时间判定。正常到达的无重复按键仍用计时兜底。
+                if (SystemClock.uptimeMillis() - event.eventTime < timeout) postDelayed(hold, timeout)
+            }
+            if (event.isLongPress && ok.consume(event.keyCode)) {
+                removeCallbacks(hold)
+                toggleDanmaku()
+            }
+        } else if (event.action == KeyEvent.ACTION_UP && ok.consume(event.keyCode)) {
+            removeCallbacks(hold)
+            if (event.isCanceled) return
+            // 主线程忙时，松键也可能先于计时任务送达。
+            if (event.eventTime - event.downTime >= timeout) toggleDanmaku() else controls()
+        }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent) = key(event) || super.dispatchKeyEvent(event)
+
+    private fun mediaKey(code: Int, first: Boolean): Boolean {
+        // 控制栏打开时媒体键仍控制当前视频。排队切台已停掉旧输入，不能再操作它。
+        val ready = first && queued == null && (ticket?.ticket != null || localVideo())
+        when (code) {
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> if (ready) pauseOrResume()
+            KeyEvent.KEYCODE_MEDIA_PLAY -> if (ready) player.resume()
+            KeyEvent.KEYCODE_MEDIA_PAUSE -> if (ready) player.pause()
+            KeyEvent.KEYCODE_MEDIA_STOP -> if (first) exit()
+            else -> return false
+        }
+        return true
+    }
+
+    private fun key(event: KeyEvent): Boolean {
+        if (closed || suspended) return false
+        val code = event.keyCode
+        val down = event.action == KeyEvent.ACTION_DOWN
+        val first = down && event.repeatCount == 0
+        if (event.action == KeyEvent.ACTION_UP && code == channelKey) {
+            if (event.isCanceled) {
+                clearQueue()
+                resolve()
+                scan.resume()
+            } else releaseChannel()
+            return true
+        }
+        if (first) {
+            cancelConfirm()
+            // 切台时立即打开浮层，先落定最后选中的频道。否则对话框会截走松键，
+            // 或延迟切台任务会在用户操作控制栏期间重置焦点。
+            if (queued != null) when (code) {
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER,
+                KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> tune.run()
+            }
+        }
+        if (code == KeyEvent.KEYCODE_MENU) {
+            if (first) {
+                if (bar.isVisible) hideControls() else settings()
+            }
+            return true
+        }
+        if (bar.isVisible) extendControls()
+        if (mediaKey(code, first)) return true
+        if (bar.isVisible) return false
+        when (code) {
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> confirm(event)
+            KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_CHANNEL_DOWN ->
+                if (first || down && channelKey == code) channel(1, code)
+            KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_CHANNEL_UP ->
+                if (first || down && channelKey == code) channel(-1, code)
+            KeyEvent.KEYCODE_DPAD_LEFT -> if (first) channels()
+            KeyEvent.KEYCODE_DPAD_RIGHT -> if (first) settings()
+            else -> return false
+        }
+        return true
+    }
+
+    fun back() {
+        cancelConfirm()
+        when {
+            bar.isVisible -> hideControls()
+            prefs.doubleBack && SystemClock.elapsedRealtime() - lastBack > 2000 -> {
+                lastBack = SystemClock.elapsedRealtime()
+                host.notice("再按一次返回键退出直播间")
+            }
+            else -> exit()
+        }
+    }
+
+    fun background() {
+        suspended = true
+        cancelConfirm()
+        if (!failedBeforePlayback) phase = Phase.SUSPENDED
+        chatStatus.visibility = GONE
+        generation++
+        keepScreenOn = false
+        val next = clearQueue()
+        if (next != null) {
+            room = next
+            requests.suspendLoad(opening())
+        } else requests.suspendLoad()
+        suspendChannels()
+        stopOverlay()
+        player.background()
+    }
+
+    fun foreground() {
+        if (!suspended || closed) return
+        suspended = false
+        if (timerAt > 0) {
+            val left = timerAt - SystemClock.elapsedRealtime()
+            if (left <= 0) return exit()
+            removeCallbacks(timer)
+            postDelayed(timer, left)
+        }
+        val handle = ticket?.ticket
+        val load = requests.pending
+        if (load != null) resolve(load)
+        else if (demo == "danmaku") resolve()
+        else if (demo != null) overlay.showDemo(prefs.rate)
+        if ((load == null || load is RoomLoad.Select) && handle != null) {
+            overlay.setPlaying(false)
+            overlay.showChat(handle)
+        }
+        player.foreground()
+        if (demo == null) refreshChannels()
+    }
+
+    fun close() {
+        if (closed) return
+        closed = true
+        cancelConfirm()
+        overlay.onChatStatusChanged = null
+        dialogs.close()
+        generation++
+        removeCallbacks(timer)
+        removeCallbacks(hide)
+        clearQueue()
+        keepScreenOn = false
+        requests.cancel()
+        scan.cancel()
+        stopOverlay()
+        player.close()
+        ticket?.ticket?.close()
+        ticket = null
+    }
+}

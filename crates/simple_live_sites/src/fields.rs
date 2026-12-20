@@ -44,14 +44,7 @@ pub(crate) fn number(value: &Value) -> Option<u64> {
 }
 
 pub(crate) fn positive(input: &str) -> SiteResult<u64> {
-    if !input.bytes().all(|c| c.is_ascii_digit()) || input.len() > 20 {
-        return Err(SiteError::InvalidInput);
-    }
-    input
-        .parse::<u64>()
-        .ok()
-        .filter(|id| *id != 0)
-        .ok_or(SiteError::InvalidInput)
+    simple_live_exchange::share::positive_id(input).ok_or(SiteError::InvalidInput)
 }
 
 pub(crate) fn array(value: &Value) -> SiteResult<&[Value]> {

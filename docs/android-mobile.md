@@ -1,0 +1,84 @@
+# Simple Live · Android 手机与平板开发版
+
+与 [Android TV](android-tv.md) 共用 Gradle 工程、Rust 站点与存储绑定、[播放器](android-player.md)、[弹幕](android-danmaku.md)和[数据交换](android-sync.md)。手机界面用 Kotlin 和 Compose 实现，最低 API 24，画中画需 API 26 以上且系统允许。独立入口见 [MainActivity](../apps/android/app-mobile/src/main/java/org/simplelive/mobile/MainActivity.kt)。
+
+## 本机构建与运行
+
+按 [TV 构建说明](android-tv.md#本地构建)准备工具链，从仓库根目录执行。调试包的标识为 `com.xycz.simple_live.debug`。Release 沿用 `com.xycz.simple_live`，目前是占位版本和未签名包。没有验证旧版签名、版本号或覆盖安装，测试应使用独立设备或模拟器。
+
+```powershell
+& ./tools/prepare-windows.ps1
+& ./apps/android/gradlew.bat -p apps/android -PoptimizedRust=true `
+    :app-mobile:assembleDebug :app-mobile:assembleRelease :app-mobile:assembleDebugAndroidTest `
+    :app-mobile:testDebugUnitTest :app-mobile:lintDebug
+python -X utf8 tools/android-verify.py --app app-mobile
+python -X utf8 tools/android-verify.py --app app-mobile --variant release
+adb devices
+$serial = "emulator-5586"
+$apk = "target/android/build/app-mobile/outputs/apk"
+adb -s $serial install --no-streaming -r "$apk/debug/app-mobile-debug.apk"
+adb -s $serial install --no-streaming -r "$apk/androidTest/debug/app-mobile-debug-androidTest.apk"
+adb -s $serial shell am instrument -w com.xycz.simple_live.debug.test/androidx.test.runner.AndroidJUnitRunner
+$component = "com.xycz.simple_live.debug/org.simplelive.mobile.MainActivity"
+adb -s $serial shell am start -S -W -n $component --es demo flv
+```
+
+替换为实际测试设备的序列号。最后一条命令启动离线 FLV。将 `flv` 改为 `hls` 可播放本地 HLS，移除 `--es demo flv` 进入正常首页。调试模式使用合成聊天和置顶留言，无需登录。只测单个 ABI 时给 Gradle 加 `-Pabis=x86_64`，给校验脚本加 `--abis x86_64`。
+
+## 观看与管理
+
+- [首页](../apps/android/app-mobile/src/main/java/org/simplelive/mobile/Home.kt)提供四站推荐、分区、搜索、关注和历史。长按卡片管理列表，离开目录会停止加载封面。账号、屏蔽词、局域网和 WebDAV 从右上角设置进入。
+- 竖屏上方为视频，下方为聊天。紧凑横屏自动全屏，较宽的横向窗口显示视频和聊天双栏。切换全屏、进入画中画和分屏调整宽度时保留播放器。画中画隐藏屏幕弹幕和聊天。
+- 单击画面呼出控制，双击暂停或继续。左侧上下滑动调整当前窗口亮度，右侧控制媒体音量。锁定后只保留解锁操作，返回键依次解锁、退出手动全屏或离开房间。
+- “更多”可选画质、线路、定时关闭、诊断和弹幕样式。普通聊天与付费留言可独立关闭。屏幕弹幕和聊天共用屏蔽词及正则。列表至多保留 180 条普通消息与 20 条未过期付费留言，按站点消息标识去重。上滑查看历史时暂停自动跟随。
+- 同一房间内换画质、切线路和短暂缓冲时保留当前聊天订阅。选画质还未返回就手选线路时，取消该画质请求。已过期的选择窗口不能修改新票据。自动回退后按当前线路的实际封装提示选择播放后端。前台观看时，如果当前画质不兼容且所有备线都已尝试，可[自动降低一档](android-player.md#自动降低画质)，画质菜单会显示「自动降档」。与 TV 共用[房间请求管理](../apps/android/shared/src/main/java/org/simplelive/android/RoomLoad.kt)，挂起时取消在途请求，保留用户选档及过期刷新状态。重开时按画质 ID 查找，拒绝或限流后不再自动刷新。
+- “更多 → 弹幕与聊天 → 弹幕自适应节能”默认开启，点“保存”后生效。低电量、省电模式或发热时可临时减少描边和可见条数，进一步降低弹幕刷新率。关闭开关即恢复所选样式。开关不修改已保存的刷新率、视频画质、线路或聊天连接。
+- [自适应监听](../apps/android/shared/src/main/java/org/simplelive/android/AdaptiveOverlay.kt)只在前台可见、真实直播正在播放且屏幕弹幕已开启时工作。暂停、缓冲、隐藏弹幕、进入画中画、开启后台听直播、隐藏或替换视频区域、离房时停止监听。恢复观看后按当前状态重新判断。本地演示与压力测试不启用自适应。
+- 普通后台会停止读流、解码和弹幕。主动打开“后台听直播”后才启用前台服务和系统媒体控制。退到后台时关闭视频轨，回前台等待新画面就绪。混合直播流可能继续下载视频字节。用户主动暂停后不会在返回时自动播放。停止、移除任务或定时到期会关闭当前会话。
+- 登录默认仅在内存中保留。扫码和保存使用 Android 共享账号组件。WebDAV 连接信息仅供本次操作，上传需要先预览并校验远端版本。详见[迁移与同步](android-sync.md)。
+
+## 已验证与未验证
+
+开发主机为 Windows x64。使用 Android 15 API 35 x86_64 隔离模拟器，默认分辨率 1080 × 2340，440 dpi。测试使用[合成样本](../benchmarks/android/README.md)，不读取个人配置、凭据或用户文件。
+
+| 验证项 | 观测 |
+| --- | --- |
+| 旋转与画中画 | HLS 横竖屏切换保留同一个视频 View。FLV 进入系统画中画并展开，房间、会话与尝试编号保持不变 |
+| 后台与系统媒体键 | Home 挂起，返回恢复。手动暂停在返回时保留。主动开启听直播后，后台和恢复前台保持同一次尝试，系统播放、暂停和停止有效 |
+| 定时与聊天偏好 | 取消定时后继续播放，重新定时到期后房间及媒体通知关闭。关闭弹幕时聊天和置顶留言仍可到达，关闭二者后清空列表并停绘，视频保持同一次尝试 |
+| 分屏与尺寸 | 在同一 AVD 模拟 1280 × 800、160 dpi 横屏，用系统任务栏拖入时钟进入多窗口。等分后视频与聊天变为上下布局，拉宽至约 838 dp 后恢复左右布局。调整分隔条前后均为会话 1、尝试 2。尝试 2 来自此前将系统设置切至前台后返回 |
+| 界面与输入 | 访客按站点各抽测一个公开推荐房间。虎牙、斗鱼、哔哩哔哩和抖音均进入播放状态，出现画中画、画质、线路和聊天控件。未逐档切换，未对实网聊天内容取样。本地 FLV 演示另验证了窗口亮度手势、弹幕设置、合成聊天和置顶留言 |
+| 待补验证 | ARM 手机与平板、厂商后台限制、真实来电和耳机拔出、长期功耗与温度、四站线路组合、付费留言实网时效、真实登录和 WebDAV 服务、旧版覆盖迁移 |
+
+手机模块的 5 项 JVM 测试通过。设备检查包括 6 项[整机测试](../apps/android/app-mobile/src/androidTest/java/org/simplelive/mobile/MobileFlowTest.kt)和 2 项弹幕自适应测试。整机测试需要前台可交互的隔离模拟器，会操作 Home、旋转和系统媒体键。系统缺少画中画时跳过对应测试。模拟器的分辨率调整只能证明布局路径可用，真机平板结论另记。
+
+新增[自适应生命周期测试](../apps/android/app-mobile/src/test/java/org/simplelive/mobile/AdaptiveOverlayTest.kt)检查重复通知、暂停、画中画、后台、听直播、开关与旧视图解绑。[设备测试](../apps/android/app-mobile/src/androidTest/java/org/simplelive/mobile/AdaptiveOverlayDeviceTest.kt)使用独立偏好文件和合成通知，检查旧设置的默认值、保存与恢复，以及 60 FPS 偏好在节能档暂降至 20 FPS 后恢复。横竖屏测试还检查本地演示不会启动节能监听。这些测试不改变系统电量或温度，也不用于计算节电百分比。
+
+### 平板转译与分屏
+
+2026-12-20 在 Android 13 API 33 Pixel Tablet 隔离模拟器上，使用 `--abi arm64-v8a` 安装四架构 Debug 包。核对 `primaryCpuAbi`、`libndk_translation.so` 和已安装 APK 的 SHA-256 后执行 8 项设备检查，全部通过。屏幕 2560 × 1600，320 dpi。额外使用本地 FLV 和系统「应用信息」对该调试包做分屏测试，不需要登录或联网。
+
+| 窗口状态 | 可用宽高 dp | 视频容器宽高 px | 会话与尝试 | 累计提交帧 |
+| --- | --- | --- | --- | ---: |
+| 全宽 | 1280 × 800 | 1612 × 1210 | 1、1 | 22 |
+| 等分 | 635 × 800 | 1270 × 714 | 1、1 | 65 |
+| 拖动分隔条后 | 838 × 800 | 1055 × 1210 | 1、1 | 141 |
+
+三次检查中，`VideoPlane`、`SurfaceView` 实例相同，Activity 持续处于 resumed 状态。画面首帧回调均显示 626 毫秒。应用从双栏切至上下布局，再回到双栏，期间播放持续前进。该结果仅覆盖此模拟器的同一段本地样本，未测真实网络重连、实体 ARM64 的硬件解码或功耗。
+
+复测时在专用模拟器中打开该调试包的应用信息，记下系统设置的任务编号。启动本地样本后从系统最近任务分屏，或在提供下列 WMShell 命令的 API 33 镜像中用指定编号分屏。第一次在全宽下采样，然后在等分、拖动分隔条后重复最后一条命令，结合播放器诊断观察会话与尝试。应在短样本自然重播前检查完毕。
+
+```powershell
+$s = 'emulator-5588'
+$pkg = 'com.xycz.simple_live.debug'
+adb -s $s shell am start -W -a android.settings.APPLICATION_DETAILS_SETTINGS -d "package:$pkg"
+$record = (adb -s $s shell dumpsys activity activities | Select-String 'topResumedActivity.*com.android.settings' | Select-Object -First 1).Line
+if ($record -notmatch ' t(\d+)\}') { throw '未取得调试包的应用信息任务' }
+$settingsTask = $Matches[1]
+adb -s $s shell am start -S -W -n "$pkg/org.simplelive.mobile.MainActivity" --es demo flv
+adb -s $s shell dumpsys activity $pkg | Select-String 'mCurrentConfig=|mResumed=|VideoPlane\{|SurfaceView\{'
+adb -s $s shell dumpsys activity service SystemUIService WMShell splitscreen moveToSideStage $settingsTask 1
+adb -s $s shell dumpsys activity $pkg | Select-String 'mCurrentConfig=|mResumed=|VideoPlane\{|SurfaceView\{'
+```
+
+结束后用系统手势退出分屏，或执行 `adb -s $s shell dumpsys activity service SystemUIService WMShell splitscreen removeFromSideStage $settingsTask`。

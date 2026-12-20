@@ -7,6 +7,40 @@ use std::{
 };
 
 #[test]
+fn exporting_room_rows_fills_missing_strings_only_after_strict_validation() {
+    let item = r#""siteId":"huya","roomId":"42","id":"huya_42","addTime":"2024-02-29 10:00:00.2""#;
+    let input = format!(
+        "\u{feff}[{{{item}}},{{{item},\"face\":null,\"userName\":null}},{{{item},\"face\":\"\",\"userName\":\"\"}}]"
+    );
+    let data = export_rooms(input.as_bytes(), List::Favorites).unwrap();
+    let rows: serde_json::Value = serde_json::from_slice(&data).unwrap();
+    for field in ["face", "userName"] {
+        assert_eq!(rows[0][field], " ");
+        assert_eq!(rows[1][field], " ");
+        assert_eq!(rows[2][field], "");
+    }
+    assert_eq!(list_len(&data, List::Favorites), Some(3));
+    assert_eq!(export_rooms(&data, List::Favorites).unwrap(), data);
+    assert_eq!(export_rooms(b"[]", List::History).unwrap(), b"[]");
+    assert!(export_rooms(b"[]", List::Keywords).is_none());
+    for extra in [
+        r#""face":"a","fa\u0063e":"b""#.to_owned(),
+        r#""face":1"#.to_owned(),
+        r#""userName":false"#.to_owned(),
+        r#""userName":"a","user\u004eame":null"#.to_owned(),
+        r#""face":{"$serde_json::private::RawValue":"null"}"#.to_owned(),
+        r#""tag":{"$serde_json::private::RawValue":"\"test\""}"#.to_owned(),
+        r#""extra":true"#.to_owned(),
+        format!(r#""face":"a?{}""#, "x".repeat(4096)),
+        format!(r#""userName":"{}""#, " ".repeat(513)),
+    ] {
+        let raw = format!("[{{{item}}},{{{item},{extra}}}]");
+        assert!(list_len(raw.as_bytes(), List::Favorites).is_none());
+        assert!(export_rooms(raw.as_bytes(), List::Favorites).is_none());
+    }
+}
+
+#[test]
 fn upload_requires_the_exact_list_even_when_loose_preview_skips_rows() {
     let temp = tempfile::tempdir().unwrap();
     let store = simple_live_store::Store::open(temp.path().join("synthetic.db")).unwrap();
@@ -44,6 +78,75 @@ fn upload_requires_the_exact_list_even_when_loose_preview_skips_rows() {
     }
     assert_eq!(list_len(br#"["sample"]"#, List::Keywords), Some(1));
     assert_eq!(list_len(br#"["sample"]"#, List::History), None);
+}
+
+#[test]
+fn archive_tag_ownership_matches_local_preview_before_upload() {
+    use std::io::Cursor;
+    use zip::{ZipWriter, write::SimpleFileOptions};
+
+    let temp = tempfile::tempdir().unwrap();
+    let store = simple_live_store::Store::open(temp.path().join("synthetic.db")).unwrap();
+    for (name, valid) in [("同名", true), ("其他", false)] {
+        // 构造旧端 ZIP，绕过本机写入器的格式检查。损坏的分组不妨碍单独预览普通词。
+        let tags = serde_json::json!([
+            {"id":"a","tag":"同名","userId":["huya_1"]},
+            {"id":"b","tag":name,"userId":["huya_1"]}
+        ]);
+        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+        zip.start_file("SimpleLive_Tags.json", SimpleFileOptions::default())
+            .unwrap();
+        write!(zip, "{{\"data\":{tags}}}").unwrap();
+        zip.start_file("SimpleLive_blocked_word.json", SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(br#"{"data":["example"]}"#).unwrap();
+        let bytes = zip.finish().unwrap().into_inner();
+        let backup = Backup::decode(&bytes).unwrap();
+        assert!(!backup.has_other_files);
+        let group_preview = store.preview_tags(backup.tags.as_deref().unwrap());
+        assert_eq!(group_preview.is_ok(), valid);
+        assert_eq!(backup.recognized(), valid);
+        assert_eq!(backup.encode().is_ok(), valid);
+        let words = backup.list(List::Keywords).unwrap();
+        assert_eq!(store.preview_list(words, List::Keywords).unwrap().added, 1);
+
+        // 使用强版本。即便合法包通过校验，也在读取凭据之前中止，完全离线。
+        let preview = Preview {
+            url: endpoint("https://dav.invalid/backup.zip").unwrap(),
+            archive: true,
+            account: Some(Zeroizing::new("synthetic".into())),
+            body: None,
+            condition: Condition::Replace(HeaderValue::from_static("\"v1\"")),
+        };
+        let result =
+            preview.upload_with(bytes, &AtomicBool::new(false), |_| Err(Error::Credential));
+        let expected = if valid {
+            Error::Credential
+        } else {
+            Error::InvalidArchive
+        };
+        assert_eq!(result, Err(expected));
+    }
+}
+
+#[test]
+fn upload_rejects_duplicate_fields_even_when_the_last_value_is_valid() {
+    for (list, date) in [(List::Favorites, "addTime"), (List::History, "updateTime")] {
+        let fields = format!(
+            r#""siteId":"huya","roomId":"42","id":"huya_42","{date}":"2026-01-18T10:00:00Z""#
+        );
+        let valid = format!("{{{fields}}}");
+        assert_eq!(list_len(format!("[{valid}]").as_bytes(), list), Some(1));
+        for shadow in [
+            r#""roomId":"7""#,
+            r#""room\u0049d":"42""#,
+            r#""siteId":"other""#,
+            r#""id":null"#,
+        ] {
+            let mixed = format!("[{valid},{{{shadow},{fields}}}]");
+            assert_eq!(list_len(mixed.as_bytes(), list), None);
+        }
+    }
 }
 
 fn request(socket: &TcpStream) -> String {
@@ -200,7 +303,7 @@ fn secret_service_attributes_bind_one_account_to_its_https_origin() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 #[ignore = "仅用 sh tools/check-linux-keyring.sh 在隔离的 Secret Service 中运行"]
 fn isolated_linux_keyring_webdav() {
     use std::process::{Command, Stdio};
@@ -403,6 +506,43 @@ fn version_conflict_needs_new_preview_before_replace() {
     assert!(requests.iter().all(|r| r.contains("Basic dXNlcjpwYXNz")));
     assert!(requests[1].contains("if-match: \"R1\"\r\n"));
     assert!(requests[3].contains("if-match: \"R2\"\r\n"));
+}
+
+#[test]
+fn temporary_login_preserves_conditions_and_rejects_partial_credentials() {
+    let cancel = AtomicBool::new(false);
+    assert!(temporary(String::new(), vec![]).unwrap().is_none());
+    for (name, password) in [("", "x"), ("a:b", "x"), ("a", ""), ("a", "\n")] {
+        assert!(matches!(
+            temporary(name.into(), password.as_bytes().to_vec()),
+            Err(Error::Credential)
+        ));
+    }
+    let (url, worker) = server(vec![
+        reply(200, "ETag: \"one\"\r\n", "[]"),
+        reply(412, "", ""),
+        reply(200, "ETag: W/\"two\"\r\n", "[]"),
+    ]);
+    let login = || temporary("fixture".into(), b"fixture".to_vec()).unwrap();
+    let mut preview = SessionPreview::read(url.clone(), login(), &cancel).unwrap();
+    assert_eq!(preview.take_body().as_deref(), Some(b"[]".as_slice()));
+    assert!(preview.take_body().is_none());
+    assert_eq!(
+        preview.upload(b"[]".to_vec(), &cancel),
+        Err(Error::Conflict)
+    );
+    let readonly = SessionPreview::read(url, login(), &cancel).unwrap();
+    assert!(readonly.auth.is_none());
+    assert_eq!(
+        readonly.upload(b"[]".to_vec(), &cancel),
+        Err(Error::NoStrongEtag)
+    );
+    let sent = worker.join().unwrap();
+    assert!(
+        sent.iter()
+            .all(|r| r.to_lowercase().contains("authorization: basic "))
+    );
+    assert!(sent[1].to_lowercase().contains("if-match: \"one\""));
 }
 
 #[test]

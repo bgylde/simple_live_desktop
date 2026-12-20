@@ -6,6 +6,7 @@ mod replay;
 mod tests;
 mod tracks;
 
+pub use replay::sample_message;
 use std::{collections::VecDeque, sync::Arc, time::Duration};
 pub use tracks::{Draw, Viewport};
 
@@ -222,14 +223,16 @@ impl Messages {
 struct Keywords {
     words: Box<[Box<str>]>,
     matcher: Option<aho_corasick::AhoCorasick>,
+    patterns: Option<regex::RegexSet>,
 }
 
 impl Keywords {
     fn matches(&self, text: &str) -> bool {
-        match &self.matcher {
+        let plain = match &self.matcher {
             Some(matcher) => matcher.is_match(text),
             None => self.words.iter().any(|word| text.contains(word.as_ref())),
-        }
+        };
+        plain || self.patterns.as_ref().is_some_and(|set| set.is_match(text))
     }
 
     fn replace<'a>(&mut self, words: impl IntoIterator<Item = &'a str>) -> bool {
@@ -361,11 +364,56 @@ impl Engine {
         self.set_keywords(words.iter().map(String::as_str));
     }
 
+    /// 互动列表可以使用独立规则，只匹配正文，不生成轨道或保留消息。
+    pub fn blocks(&self, text: &str) -> bool {
+        self.keywords.matches(text)
+    }
+
     fn set_keywords<'a>(&mut self, words: impl IntoIterator<Item = &'a str>) {
-        if !self.keywords.replace(words) {
-            return;
+        if self.keywords.replace(words) {
+            self.refilter();
         }
-        if !self.keywords.words.is_empty() {
+    }
+
+    /// TV 正则与普通关键词分别保存。整个集合通过长度、语法和编译预算检查后
+    /// 才生效。旧版的前后查找、反向引用等不支持的语法返回 false，保留原配置。
+    #[must_use]
+    pub fn set_patterns(&mut self, patterns: &[String]) -> bool {
+        if patterns.len() > MAX_KEYWORDS
+            || !patterns
+                .iter()
+                .all(|s| simple_live_exchange::valid_keyword(s))
+        {
+            return false;
+        }
+        if self
+            .keywords
+            .patterns
+            .as_ref()
+            .map_or(&[][..], |p| p.patterns())
+            == patterns
+        {
+            return true;
+        }
+        self.keywords.patterns = if patterns.is_empty() {
+            None
+        } else {
+            let Ok(set) = regex::RegexSetBuilder::new(patterns)
+                .size_limit(1024 * 1024)
+                .dfa_size_limit(1024 * 1024)
+                .nest_limit(32)
+                .build()
+            else {
+                return false;
+            };
+            Some(set)
+        };
+        self.refilter();
+        true
+    }
+
+    fn refilter(&mut self) {
+        if !self.keywords.words.is_empty() || self.keywords.patterns.is_some() {
             let keep = |m: &Message| !self.keywords.matches(&m.text);
             self.chat.retain(keep);
             self.counts.blocked += self.pending.retain(keep);
@@ -408,6 +456,10 @@ impl Engine {
 
     pub fn queued(&self) -> usize {
         self.pending.entries.len()
+    }
+    /// 宿主先提交消息，只为通过过滤的文本批量测量宽度。
+    pub fn pending_messages(&self) -> impl Iterator<Item = &Message> {
+        self.pending.entries.iter()
     }
     pub fn counts(&self) -> Counts {
         self.counts

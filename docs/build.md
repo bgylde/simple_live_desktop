@@ -2,6 +2,8 @@
 
 从包含 `Cargo.toml` 的仓库根目录执行命令。工作区使用 [rustup](https://rustup.rs/) 和 [rust-toolchain.toml](../rust-toolchain.toml) 中的 Rust 版本。首次构建需要联网下载工具链、Cargo 依赖和 FFmpeg 源码。版本号由根目录的 `[workspace.package].version` 统一管理。
 
+[Android TV](android-tv.md) 和 [Android 手机与平板](android-mobile.md) 共用独立的 Gradle 工程，由同一根工作区生成共享库。下文的安装与发布流程适用于桌面版。
+
 ## Windows x64
 
 准备 PowerShell 7.2 或更新版本、Visual Studio 的“使用 C++ 的桌面开发”、MSVC x64、Windows SDK 和 C++ Clang 工具。若单独安装 LLVM，可将 `LIBCLANG_PATH` 设为同时含有 `libclang.dll` 与 `clang.exe` 的目录。
@@ -47,6 +49,8 @@ cargo build --release --locked --offline -p simple_live_desktop
 [主图标](../crates/player-ui/assets/simple_live_desktop.svg) 使用透明底，供 README、Windows 标题栏、程序和安装器使用。[macOS 图标](../crates/player-ui/assets/simple_live_desktop_macos.svg) 引用同一份主图标，另加白色圆角底。
 
 修改任一 SVG 后，从仓库根目录执行 `cargo run --locked --release -p simple_live_fluent --example build-icons`，将生成的三张 PNG 和多尺寸 ICO 一并提交。标题栏使用 64 像素 PNG，README 使用 1024 像素透明底 PNG。macOS 打包脚本从 1024 像素的 `simple_live_desktop_macos.png` 生成应用包内的 ICNS。
+
+Android 手机和 TV 共用透明底的 [logo.png](../apps/android/shared/src/main/res/drawable-nodpi/logo.png)，重新生成后用 `simple_live_desktop.png` 更新。Android 7 手机上将 `crates/player-ui/assets/simple_live_desktop_macos.png` 同步到[手机启动图标](../apps/android/app-mobile/src/main/res/mipmap-nodpi/ic_launcher.png)。Android 7 的 [TV 启动图标](../apps/android/app-tv/src/main/res/mipmap-anydpi/ic_launcher.xml)将标志居中放在铺满画布的白色圆角底上，避免桌面图标因透明外边距缩小。Android 8 及以上共用[自适应图标](../apps/android/shared/src/main/res/mipmap-anydpi-v26/ic_launcher.xml)，外形由[系统启动器](https://developer.android.com/develop/ui/compose/system/icon_design_adaptive)决定。应用内标志和电视横幅仍使用透明底图。
 
 ## macOS · Apple Silicon
 

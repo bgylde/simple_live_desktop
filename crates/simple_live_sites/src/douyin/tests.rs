@@ -612,8 +612,15 @@ fn interaction_is_bound_to_the_exact_playback_room_and_is_optional() {
     info["im_info"] = json!({"im_push_url":url,"room_id":456});
     let doc = frame(json!({"roomStore":{"roomInfo":info}}));
     let parsed = room_info(&doc, 123).unwrap();
-    let (video, chat) = with_interaction(&parsed).unwrap();
+    let (video, chat, additional) = with_interaction(&parsed).unwrap();
     assert_eq!(video.room.id, "123");
+    assert_eq!(
+        additional
+            .iter()
+            .map(|s| s.stream.quality_id())
+            .collect::<Vec<_>>(),
+        ["sd", "origin"]
+    );
     let chat = chat.unwrap();
     assert_eq!(chat.as_str(), url);
     assert_eq!(format!("{chat:?}"), "DouyinChat([redacted])");
@@ -629,7 +636,7 @@ fn interaction_is_bound_to_the_exact_playback_room_and_is_optional() {
         json!({"websocketKey":["im_push_url",url]}),
     ] {
         info["im_info"] = untrusted;
-        let (video, optional) = with_interaction(&info).unwrap();
+        let (video, optional, _) = with_interaction(&info).unwrap();
         assert!(!video.sources.is_empty());
         assert!(optional.is_none());
     }
@@ -644,6 +651,56 @@ fn interaction_is_bound_to_the_exact_playback_room_and_is_optional() {
     assert_eq!(
         Douyin.start_with_interaction("123", &stop).err(),
         Some(SiteError::Cancelled)
+    );
+    assert_eq!(
+        Douyin.open_ticket("123", &stop).err(),
+        Some(SiteError::Cancelled)
+    );
+}
+
+#[test]
+fn ticket_retains_only_authorized_lines_in_the_original_order() {
+    let mut info = stream_info();
+    info["web_rid"] = "123".into();
+    let path = sdk_path(&info).unwrap().unwrap();
+    let raw = &mut info.pointer_mut(path).unwrap()["stream_data"];
+    *raw = serde_json::from_str(raw.as_str().unwrap()).unwrap();
+    raw["data"]["origin"]["login_required"] = true.into();
+    let sd = &mut raw["data"]["sd"];
+    sd["main"]["hls"] = "https://pull.douyincdn.com/live/s.m3u8?sign=example".into();
+    sd["backup"] = json!({
+        "flv": "https://pull.douyincdn.com/live/stale.flv?expire=1",
+        "sdk_params": {"VCodec": "h264"}
+    });
+    let (playback, _, extra) = with_interaction(&info).unwrap();
+    let ids: Vec<_> = playback.qualities.iter().map(|q| q.id.clone()).collect();
+    assert_eq!(crate::lower_playback_quality(SITE, "hd", &ids), Some("sd"));
+    assert_eq!(crate::lower_playback_quality(SITE, "origin", &ids), None);
+    assert_eq!(
+        playback
+            .qualities
+            .iter()
+            .map(|q| q.id.as_str())
+            .collect::<Vec<_>>(),
+        ["hd", "sd"]
+    );
+    assert_eq!(playback.sources.len(), 2);
+    assert!(
+        playback
+            .sources
+            .iter()
+            .all(|s| s.stream.quality_id() == "hd")
+    );
+    assert_eq!(extra.len(), 2);
+    assert!(extra.iter().all(|s| s.stream.quality_id() == "sd"));
+    assert!(!extra[0].stream.is_hls());
+    assert!(extra[1].stream.is_hls());
+    assert_eq!(extra[1].stream.line_id(), "2");
+    assert!(!format!("{extra:?}").contains("sign="));
+    info["room"]["verify_center_decision_conf"] = json!({});
+    assert_eq!(
+        with_interaction(&info).err(),
+        Some(SiteError::VerificationRequired)
     );
 }
 

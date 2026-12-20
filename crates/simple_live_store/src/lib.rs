@@ -6,7 +6,9 @@ mod exchange;
 mod import;
 mod player_defaults;
 mod uwp_settings;
-pub use exchange::{PREFERENCE_BYTES, PREFERENCES, Preview, read_keywords};
+pub use exchange::{
+    LegacyTvCounts, LegacyTvPreview, PREFERENCE_BYTES, PREFERENCES, Preview, read_keywords,
+};
 pub use import::{ImportIssue, ImportReport, UwpSnapshotPreview};
 pub use player_defaults::{PlayerDefaults, PlayerSave};
 pub use simple_live_exchange::{List, MAX_KEYWORDS, valid_keyword};
@@ -97,11 +99,15 @@ fn page(offset: usize, limit: usize) -> Result<[i64; 2]> {
     Ok([limit as i64, offset.try_into()?])
 }
 
-// macOS 的临时目录以 /var 或 /tmp 开头，SQLite NOFOLLOW 会拒绝路径中的系统链接。
+// macOS 的临时目录和 Android 的主用户目录可能使用系统链接，SQLite NOFOLLOW 会拒绝这些路径。
 // 仅展开系统根目录别名，不解析调用方路径中的其他链接，包括数据库文件本身。
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "android"))]
 fn sqlite_path(path: &Path) -> std::path::PathBuf {
-    for (alias, real) in [("/var", "/private/var"), ("/tmp", "/private/tmp")] {
+    #[cfg(target_os = "macos")]
+    let aliases = [("/var", "/private/var"), ("/tmp", "/private/tmp")];
+    #[cfg(target_os = "android")]
+    let aliases = [("/data/user/0", "/data/data")];
+    for (alias, real) in aliases {
         if let Ok(suffix) = path.strip_prefix(alias)
             && fs::canonicalize(alias).is_ok_and(|p| p == Path::new(real))
         {
@@ -131,9 +137,9 @@ impl Store {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
         ensure!(path.file_name().is_some(), "缺少客户端数据库文件名");
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "android"))]
         let path = sqlite_path(path);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "android"))]
         let path = path.as_path();
         if path.try_exists()? {
             let mut header = [0; 72];

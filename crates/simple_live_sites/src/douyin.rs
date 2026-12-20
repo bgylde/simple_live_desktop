@@ -12,7 +12,8 @@ pub use guest::DouyinGuest;
 pub use interaction::DouyinChat;
 
 use crate::{
-    Category, LiveSite, Page, Playback, Quality, Room, SiteError, SiteResult, Source,
+    Category, Interaction, LiveSite, Page, Playback, Quality, Room, RoomEntry, SiteError,
+    SiteResult, Source,
     fields::{array, image, number, page_id, positive, required, text},
     http,
 };
@@ -30,6 +31,15 @@ const REFLOW: &str = "https://webcast.amemv.com/webcast/room/reflow/info/";
 const RECOMMENDED: &str = "720,1";
 const LIST_SIZE: u32 = 15;
 const SEARCH_SIZE: u32 = 10;
+
+/// SDK 和直链都可能因 FLV 优先而改变菜单顺序。只比较直链表中已有明确等级的 ID。
+pub(super) fn quality_rank(id: &str) -> Option<u64> {
+    direct::LEVELS
+        .iter()
+        .rev()
+        .position(|&(known, _, _)| known == id)
+        .map(|index| index as u64)
+}
 
 #[derive(Clone, Copy, Default)]
 pub struct Douyin;
@@ -886,6 +896,10 @@ fn playback(room: &Room, cancel: &AtomicBool) -> SiteResult<Vec<(Quality, Vec<So
 }
 
 fn initial(info: &Value) -> SiteResult<Playback> {
+    initial_sources(info).map(|(playback, _)| playback)
+}
+
+fn initial_sources(info: &Value) -> SiteResult<(Playback, Vec<Source>)> {
     let room = metadata(info, false)?;
     if !room.live {
         return Err(SiteError::Offline);
@@ -893,17 +907,43 @@ fn initial(info: &Value) -> SiteResult<Playback> {
     let mut variants = tracks(info)?;
     let first = variants.first_mut().ok_or(SiteError::Unsupported)?;
     let sources = std::mem::take(&mut first.1);
-    let qualities = variants.into_iter().map(|(q, _)| q).collect();
-    Ok(Playback {
-        room,
-        qualities,
-        sources,
-    })
+    let mut qualities = Vec::with_capacity(variants.len());
+    let mut additional = Vec::new();
+    for (quality, lines) in variants {
+        qualities.push(quality);
+        additional.extend(lines);
+    }
+    Ok((
+        Playback {
+            room,
+            qualities,
+            sources,
+        },
+        additional,
+    ))
 }
 
-fn with_interaction(info: &Value) -> SiteResult<(Playback, Option<DouyinChat>)> {
-    let playback = initial(info)?;
-    Ok((playback, DouyinChat::from_room(info)))
+fn with_interaction(info: &Value) -> SiteResult<(Playback, Option<DouyinChat>, Vec<Source>)> {
+    let (playback, additional) = initial_sources(info)?;
+    Ok((playback, DouyinChat::from_room(info), additional))
+}
+
+fn guest_playback(
+    id: &str,
+    cancel: &AtomicBool,
+) -> SiteResult<(Playback, Option<Interaction>, Vec<Source>)> {
+    let id = web_id(id, cancel)?;
+    let (doc, cookie) = guest::page(&id, cancel)?;
+    let mut info = room_info(&doc, positive(&id)?)?;
+    if number(&info["room"]["status"]) == Some(2) {
+        resolve_streams(&doc, &mut info)?;
+    }
+    let (session, chat, additional) = with_interaction(&info)?;
+    let chat = chat
+        .map(Interaction::Douyin)
+        .or_else(|| DouyinGuest::from_page(&doc, &info, cookie?).map(Interaction::DouyinFetch));
+    http::check(cancel)?;
+    Ok((session, chat, additional))
 }
 
 fn web_id(id: &str, cancel: &AtomicBool) -> SiteResult<String> {
@@ -1010,19 +1050,13 @@ impl LiveSite for Douyin {
         &self,
         id: &str,
         cancel: &AtomicBool,
-    ) -> SiteResult<(Playback, Option<crate::Interaction>)> {
-        let id = web_id(id, cancel)?;
-        let (doc, cookie) = guest::page(&id, cancel)?;
-        let mut info = room_info(&doc, positive(&id)?)?;
-        if number(&info["room"]["status"]) == Some(2) {
-            resolve_streams(&doc, &mut info)?;
-        }
-        let (session, chat) = with_interaction(&info)?;
-        let chat = chat.map(crate::Interaction::Douyin).or_else(|| {
-            DouyinGuest::from_page(&doc, &info, cookie?).map(crate::Interaction::DouyinFetch)
-        });
-        http::check(cancel)?;
-        Ok((session, chat))
+    ) -> SiteResult<(Playback, Option<Interaction>)> {
+        guest_playback(id, cancel).map(|(session, chat, _)| (session, chat))
+    }
+
+    fn open_ticket(&self, id: &str, cancel: &AtomicBool) -> SiteResult<(RoomEntry, Vec<Source>)> {
+        let (session, chat, additional) = guest_playback(id, cancel)?;
+        Ok((RoomEntry::Playable(session, chat), additional))
     }
 
     fn qualities(&self, room: &Room, cancel: &AtomicBool) -> SiteResult<Vec<Quality>> {

@@ -5,7 +5,7 @@ use super::{
 };
 use serde_json::Value;
 
-const LEVELS: [(&str, &str, &str); 5] = [
+pub(super) const LEVELS: [(&str, &str, &str); 5] = [
     ("origin", "ORIGIN", "原画"),
     ("uhd", "FULL_HD1", "蓝光"),
     ("hd", "HD1", "超清"),

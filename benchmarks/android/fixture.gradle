@@ -1,0 +1,18 @@
+// 只有显式传入 --init-script 的独立基准构建使用这些目录和依赖。
+gradle.beforeProject { p ->
+    def base = p.rootProject.file("../../target/android-bench")
+    p.layout.buildDirectory.set(new File(base, "build/${p.name}"))
+    if (p.path == ":core-danmaku") {
+        p.pluginManager.withPlugin("com.android.library") {
+            p.dependencies.add("androidTestImplementation", p.project(":core-player"))
+            p.androidComponents.onVariants(p.androidComponents.selector().all(), { variant ->
+                def tests = variant.androidTest
+                if (tests != null) {
+                    tests.sources.kotlin.addStaticSourceDirectory(p.rootProject.file("../../benchmarks/android/kotlin").path)
+                    tests.sources.assets.addStaticSourceDirectory(p.rootProject.file("../../target/android/demo").path)
+                    tests.sources.jniLibs.addStaticSourceDirectory(new File(base, "fixture/${p.property('abis')}/jni").path)
+                }
+            } as org.gradle.api.Action)
+        }
+    }
+}

@@ -12,11 +12,12 @@ mod super_chat;
 mod tests;
 
 pub use avatar::NoticeAvatar;
+pub use client::host::{Action as DouyuAction, DouyuHost};
 pub use super_chat::bilibili_super_chats;
 
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, OnceLock, mpsc};
 use tokio::sync::{oneshot, watch};
 
 /// 平台明确指定的弹幕展示位置，未知模式继续滚动。
@@ -113,9 +114,15 @@ fn room_number(room_id: &str) -> Result<u64, Error> {
 
 /// 每个房间独占一个接收端。切换房间时丢弃旧 Chat 即会取消请求并隔离旧消息。
 pub struct Chat {
+    subscription: Subscription,
+    messages: mpsc::Receiver<Message>,
+    wake: Arc<OnceLock<mpsc::SyncSender<()>>>,
+}
+
+/// 独立于接收线程的控制端。丢弃时取消套接字和重连，唤醒阻塞接收端。
+pub struct Subscription {
     // Sender 首先析构，唤醒工作线程，无需在 GPUI 或解码线程 join。
     _cancel: oneshot::Sender<()>,
-    messages: mpsc::Receiver<Message>,
     state: watch::Receiver<State>,
     dropped: Arc<AtomicU64>,
 }
@@ -124,12 +131,35 @@ struct Events {
     messages: mpsc::SyncSender<Message>,
     state: watch::Sender<State>,
     dropped: Arc<AtomicU64>,
+    wake: Arc<OnceLock<mpsc::SyncSender<()>>>,
 }
 
 impl Events {
+    fn notify(&self) {
+        if let Some(wake) = self.wake.get() {
+            let _ = wake.try_send(());
+        }
+    }
+
+    fn set_state(&self, next: State) {
+        if self.state.send_if_modified(|state| {
+            if *state == next {
+                return false;
+            }
+            *state = next;
+            true
+        }) {
+            self.notify();
+        }
+    }
+
     fn publish(&self, message: Message) {
-        if let Err(mpsc::TrySendError::Full(_)) = self.messages.try_send(message) {
-            self.dropped.fetch_add(1, Ordering::Relaxed);
+        match self.messages.try_send(message) {
+            Ok(()) => self.notify(),
+            Err(mpsc::TrySendError::Full(_)) => {
+                self.dropped.fetch_add(1, Ordering::Relaxed);
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => {}
         }
     }
 }
@@ -155,7 +185,22 @@ impl Chat {
 
     /// 访客方式订阅斗鱼房间。参数为站点层返回的真实数字房间号。
     pub fn douyu(room_id: &str) -> Result<Self, Error> {
-        Self::start(client::Target::Douyu(room_number(room_id)?))
+        let target = client::Target::Douyu(room_number(room_id)?);
+        // OHOS 没有桌面系统 TLS 连接器，宿主验证官方 WSS 后可显式使用 douyu_host。
+        if cfg!(target_env = "ohos") {
+            return Err(Error::Unavailable);
+        }
+        Self::start(target)
+    }
+
+    /// 由宿主提供官方斗鱼 WSS 的二进制传输。握手、准入、心跳、重试和取消共用原有逻辑。
+    pub fn douyu_host(room_id: &str) -> Result<(Self, DouyuHost), Error> {
+        let id = room_number(room_id)?;
+        let (host, channel) = client::host::pair();
+        Ok((
+            Self::subscribe(client::Transport::DouyuHost(id, channel))?,
+            host,
+        ))
     }
 
     /// 仅供站点适配器取得官方完整匿名 WSS 地址后调用。房间号用本场直播的
@@ -207,17 +252,22 @@ impl Chat {
         let (tx, messages) = mpsc::sync_channel(QUEUE);
         let (status, state) = watch::channel(State::Connecting);
         let dropped = Arc::new(AtomicU64::new(0));
+        let wake = Arc::default();
         let events = Events {
             messages: tx,
             state: status,
             dropped: dropped.clone(),
+            wake: Arc::clone(&wake),
         };
         (
             Self {
-                _cancel: stop,
+                subscription: Subscription {
+                    _cancel: stop,
+                    state,
+                    dropped,
+                },
                 messages,
-                state,
-                dropped,
+                wake,
             },
             events,
             cancel,
@@ -228,6 +278,29 @@ impl Chat {
         self.messages.try_recv().ok()
     }
 
+    /// 仅供后台任务阻塞等待。控制端可在另一线程独立销毁。
+    pub fn into_blocking(self) -> (Subscription, mpsc::Receiver<Message>) {
+        (self.subscription, self.messages)
+    }
+
+    /// 移动端在同一个后台线程等待消息和重连状态。通知仅用于唤醒，可合并。
+    /// 每次等待前先读取消息队列和状态快照，覆盖启用通知前已经到达的事件。
+    pub fn into_updates(self) -> (Subscription, mpsc::Receiver<Message>, mpsc::Receiver<()>) {
+        let (send, wake) = mpsc::sync_channel(1);
+        self.wake.set(send).expect("每个订阅只能消费一次");
+        (self.subscription, self.messages, wake)
+    }
+
+    pub fn state(&self) -> State {
+        self.subscription.state()
+    }
+
+    pub fn dropped(&self) -> u64 {
+        self.subscription.dropped()
+    }
+}
+
+impl Subscription {
     pub fn state(&self) -> State {
         *self.state.borrow()
     }

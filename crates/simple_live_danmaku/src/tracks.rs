@@ -71,6 +71,20 @@ pub struct Draw {
 }
 
 impl Draw {
+    /// 实时条目刚入场时，宿主以 x 为起点，在与 Engine 相同的运动时钟上
+    /// 线性插值至终点。固定弹幕只有到期时才需要下一次唤醒。
+    pub fn trajectory(&self) -> (f32, Duration) {
+        let end = if self.message.kind == Kind::Scroll {
+            1. - self.width
+        } else {
+            self.x
+        };
+        (
+            end,
+            Duration::try_from_secs_f64(self.period).unwrap_or(Duration::MAX),
+        )
+    }
+
     /// 只有压测回放循环复用同一批绘制项，实时消息已在入队时确定颜色。
     pub fn screen_rgb(&self, settings: &Settings) -> u32 {
         if self.repeating && !settings.colored {

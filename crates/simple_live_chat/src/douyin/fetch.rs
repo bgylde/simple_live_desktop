@@ -96,13 +96,7 @@ pub(crate) async fn follow(guest: DouyinGuest, events: &Events) -> Result<(), Er
         let delay = match result {
             Ok(data) => {
                 let interval = state.accept(&data, |msg| events.publish(msg))?;
-                events.state.send_if_modified(|s| {
-                    if *s == State::Connected {
-                        return false;
-                    }
-                    *s = State::Connected;
-                    true
-                });
+                events.set_state(State::Connected);
                 if stable_since.elapsed() >= Duration::from_secs(30) {
                     attempts = 0;
                 }
@@ -114,7 +108,7 @@ pub(crate) async fn follow(guest: DouyinGuest, events: &Events) -> Result<(), Er
                 }
                 let delay = client::backoff(e, attempts, 0).ok_or(e)?;
                 attempts += 1;
-                events.state.send_replace(State::Reconnecting);
+                events.set_state(State::Reconnecting);
                 stable_since = Instant::now();
                 delay.max(Duration::from_secs(1))
             }

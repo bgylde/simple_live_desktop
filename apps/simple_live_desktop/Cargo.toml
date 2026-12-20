@@ -27,7 +27,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 simple_live_chat.workspace = true
 simple_live_fluent.workspace = true
 player-ui = { workspace = true, features = ["client"] }
-qrcode = { version = "0.14", default-features = false }
+qrcode.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 gpui = { workspace = true, features = ["windows-manifest"] }

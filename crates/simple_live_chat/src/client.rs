@@ -20,6 +20,10 @@ use tokio_tungstenite::{
     tungstenite::{self, Message, client::IntoClientRequest, protocol::WebSocketConfig},
 };
 
+pub(super) mod host;
+#[cfg(test)]
+mod host_tests;
+
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 const OPEN: Duration = Duration::from_secs(8);
 const HEARTBEAT: Duration = Duration::from_secs(30);
@@ -42,6 +46,7 @@ pub(super) enum Target {
 pub(super) enum Transport {
     Socket(Target),
     DouyinFetch(simple_live_sites::DouyinGuest),
+    DouyuHost(u64, host::Channel),
 }
 
 enum Feed {
@@ -57,16 +62,17 @@ enum Push {
 
 pub(super) fn run(transport: Transport, events: Events, cancel: oneshot::Receiver<()>) {
     let Ok(rt) = Builder::new_current_thread().enable_all().build() else {
-        events.state.send_replace(State::Failed(Error::Unavailable));
+        events.set_state(State::Failed(Error::Unavailable));
         return;
     };
     rt.block_on(until_cancelled(cancel, async {
         let result = match transport {
             Transport::Socket(room) => reconnect(room, &events).await,
             Transport::DouyinFetch(guest) => douyin::follow(guest, &events).await,
+            Transport::DouyuHost(id, wire) => wire.run(id, &events).await,
         };
         if let Err(error) = result {
-            events.state.send_replace(State::Failed(error));
+            events.set_state(State::Failed(error));
         }
     }));
     // 丢弃连接及请求，不等待可能仍在系统 getaddrinfo 中的阻塞任务。
@@ -104,7 +110,7 @@ async fn reconnect(mut room: Target, events: &Events) -> Result<(), Error> {
             match timeout(OPEN, connect(&http, &mut room, events, &mut bili_hosts)).await {
                 Ok(Ok((mut ws, mut decoder))) => {
                     can_retry = true;
-                    events.state.send_replace(State::Connected);
+                    events.set_state(State::Connected);
                     let mut activity = Activity::new();
                     let error = match &mut decoder {
                         Feed::Bilibili(d) => listen(&mut ws, d, events, &mut activity).await,
@@ -118,20 +124,28 @@ async fn reconnect(mut room: Target, events: &Events) -> Result<(), Error> {
         if !can_retry {
             return Err(error);
         }
-        if stable {
-            attempts = 0;
-        }
-        let jitter = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .subsec_nanos();
-        let Some(delay) = backoff(error, attempts, jitter) else {
-            return Err(error);
-        };
-        attempts += 1;
-        events.state.send_replace(State::Reconnecting);
-        sleep(delay).await;
+        retry_push(events, &mut attempts, error, stable).await?;
     }
+}
+
+async fn retry_push(
+    events: &Events,
+    attempts: &mut usize,
+    error: Error,
+    stable: bool,
+) -> Result<(), Error> {
+    if stable {
+        *attempts = 0;
+    }
+    let jitter = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .subsec_nanos();
+    let delay = backoff(error, *attempts, jitter).ok_or(error)?;
+    *attempts += 1;
+    events.set_state(State::Reconnecting);
+    sleep(delay).await;
+    Ok(())
 }
 
 // 注册后的静默超时可能超过 30 秒（斗鱼为 60 秒）。必须在稳定期后
@@ -388,9 +402,9 @@ async fn socket(url: &str, origin: Option<&str>) -> Result<Socket, Error> {
     let stream = TcpStream::connect((host, req.uri().port_u16().unwrap_or(443)))
         .await
         .map_err(|_| Error::Network)?;
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, all(target_os = "linux", not(target_env = "ohos"))))]
     let connector = Some(chat_tls(host)?);
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(not(any(windows, all(target_os = "linux", not(target_env = "ohos")))))]
     let connector = None;
     // 单次 TLS 握手，校验证书链与主机名，不跟随 WebSocket 重定向。
     let (ws, _) = client_async_tls_with_config(req, stream, Some(ws_config()), connector)
@@ -399,7 +413,7 @@ async fn socket(url: &str, origin: Option<&str>) -> Result<Socket, Error> {
     Ok(ws)
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, all(target_os = "linux", not(target_env = "ohos"))))]
 fn chat_tls(host: &str) -> Result<tokio_tungstenite::Connector, Error> {
     use tokio_tungstenite::Connector;
     if host == "danmuproxy.douyu.com" {
@@ -425,12 +439,23 @@ fn chat_tls(host: &str) -> Result<tokio_tungstenite::Connector, Error> {
     Ok(Connector::Rustls(tls.into()))
 }
 
+fn upgrade_error(code: u16) -> Error {
+    match code {
+        408 | 500 | 502..=504 => Error::Network,
+        _ => Error::Denied,
+    }
+}
+
+fn close_error(code: u16) -> Error {
+    match code {
+        1000 | 1008 | 4000..=4999 => Error::Denied,
+        _ => Error::Network,
+    }
+}
+
 fn ws_error(e: tungstenite::Error) -> Error {
     match e {
-        tungstenite::Error::Http(response) => match response.status().as_u16() {
-            408 | 500 | 502..=504 => Error::Network,
-            _ => Error::Denied,
-        },
+        tungstenite::Error::Http(response) => upgrade_error(response.status().as_u16()),
         tungstenite::Error::Io(err) if err.kind() == std::io::ErrorKind::InvalidData => {
             Error::Protocol
         }
@@ -458,12 +483,7 @@ async fn payload(ws: &mut Socket) -> Result<Option<tungstenite::Bytes>, Error> {
         Message::Close(frame) => {
             // tungstenite 已排入 Close 回执。对端可能已断开，回写错误不能掩盖拒绝码。
             let _ = timeout(RESPONSE, ws.flush()).await;
-            match frame {
-                Some(f) if matches!(u16::from(f.code), 1000 | 1008 | 4000..=4999) => {
-                    Err(Error::Denied)
-                }
-                _ => Err(Error::Network),
-            }
+            Err(close_error(frame.map_or(0, |f| f.code.into())))
         }
         // tungstenite 收到 Ping 后已经排入 Pong。
         Message::Ping(_) => {
@@ -492,20 +512,33 @@ async fn open_huya(ws: &mut Socket, registration: Vec<u8>) -> Result<(), Error> 
     }
 }
 
-async fn register_douyu(ws: &mut Socket, id: u64) -> Result<(), Error> {
+trait PushSocket {
+    async fn write(&mut self, message: Message) -> Result<(), Error>;
+    async fn read(&mut self) -> Result<Option<tungstenite::Bytes>, Error>;
+}
+
+impl PushSocket for Socket {
+    async fn write(&mut self, message: Message) -> Result<(), Error> {
+        self.send(message).await.map_err(ws_error)
+    }
+
+    async fn read(&mut self) -> Result<Option<tungstenite::Bytes>, Error> {
+        payload(self).await
+    }
+}
+
+async fn register_douyu(ws: &mut impl PushSocket, id: u64) -> Result<(), Error> {
     for request in douyu::registration(id) {
-        ws.send(Message::Binary(request.into()))
-            .await
-            .map_err(ws_error)?;
+        ws.write(Message::Binary(request.into())).await?;
     }
     Ok(())
 }
 
-async fn open_douyu(ws: &mut Socket, id: u64, events: &Events) -> Result<(), Error> {
+async fn open_douyu(ws: &mut impl PushSocket, id: u64, events: &Events) -> Result<(), Error> {
     register_douyu(ws, id).await?;
     // connect 的 OPEN 限时同时覆盖注册确认。确认不等于已经收到可展示的聊天。
     loop {
-        if let Some(bytes) = payload(ws).await?
+        if let Some(bytes) = ws.read().await?
             && douyu::receive(&bytes, id, false, |m| events.publish(m))?.registered
         {
             return Ok(());
@@ -525,19 +558,22 @@ async fn open_douyin(ws: &mut Socket, events: &Events) -> Result<(), Error> {
     }
 }
 
-async fn receive_douyin(ws: &mut Socket, events: &Events, bytes: &[u8]) -> Result<(), Error> {
+async fn receive_douyin(
+    ws: &mut impl PushSocket,
+    events: &Events,
+    bytes: &[u8],
+) -> Result<(), Error> {
     let (_, ack) = douyin::receive(bytes, |message| events.publish(message))?;
     if let Some(ack) = ack {
-        timeout(RESPONSE, ws.send(Message::Binary(ack.into())))
+        timeout(RESPONSE, ws.write(Message::Binary(ack.into())))
             .await
-            .map_err(|_| Error::Timeout)?
-            .map_err(ws_error)?;
+            .map_err(|_| Error::Timeout)??;
     }
     Ok(())
 }
 
 async fn listen_push(
-    ws: &mut Socket,
+    ws: &mut impl PushSocket,
     events: &Events,
     site: &Push,
     activity: &mut Activity,
@@ -558,7 +594,7 @@ async fn listen_push(
 }
 
 async fn push_loop(
-    ws: &mut Socket,
+    ws: &mut impl PushSocket,
     events: &Events,
     site: &Push,
     period: Duration,
@@ -572,13 +608,13 @@ async fn push_loop(
             biased;
             _ = sleep_until(idle) => return Error::Timeout,
             _ = sleep_until(next) => {
-                match timeout(RESPONSE, ws.send(pulse.clone())).await {
+                match timeout(RESPONSE, ws.write(pulse.clone())).await {
                     Ok(Ok(())) => next = Instant::now() + period,
-                    Ok(Err(error)) => return ws_error(error),
+                    Ok(Err(error)) => return error,
                     Err(_) => return Error::Timeout,
                 }
             }
-            result = payload(ws) => {
+            result = ws.read() => {
                 match result {
                     Ok(Some(bytes)) => {
                         let publish = |message| events.publish(message);

@@ -68,6 +68,16 @@ const COLORS: [u32; 8] = [
     0xffffff, 0xb8f4ff, 0xffedb4, 0xffffff, 0xffcddd, 0xffffff, 0xccffdb, 0xffffff,
 ];
 
+/// 离线压力输入按序号独立取样，分批边界、刷新率和产生输入的线程不影响结果。
+pub fn sample_message(seed: u64, id: u64) -> Message {
+    let kind = match id % 16 {
+        0 => Kind::Top,
+        8 => Kind::Bottom,
+        _ => Kind::Scroll,
+    };
+    Replay::new(0, seed).message(id, 1, kind, Duration::ZERO, false)
+}
+
 // 按槽位独立取样的 SplitMix64，回放与定时器频率无关。
 fn mix(mut x: u64) -> u64 {
     x = x.wrapping_add(0x9e3779b97f4a7c15);

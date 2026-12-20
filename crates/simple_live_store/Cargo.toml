@@ -10,6 +10,7 @@ publish.workspace = true
 simple_live_exchange = { workspace = true, features = ["serde_json"] }
 anyhow.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["std"] }
+crc32fast = "1"
 rusqlite = { version = "0.44", features = ["bundled", "fallible_uint", "limits"] }
 serde = "1"
 serde_json = { workspace = true, features = ["raw_value"] }

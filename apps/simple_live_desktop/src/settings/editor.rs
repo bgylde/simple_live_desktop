@@ -190,6 +190,11 @@ impl Home {
                 self.edit_defaults(player, cx);
             }
             Command::Project if !self.offline => cx.open_url(env!("CARGO_PKG_REPOSITORY")),
+            Command::Releases if !self.offline => {
+                if let Some(page) = self.updates.manual_page() {
+                    cx.open_url(page);
+                }
+            }
             _ => {}
         }
     }

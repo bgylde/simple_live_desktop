@@ -101,6 +101,8 @@ fn bounded_json_prefix_does_not_execute_script() {
     let stream = fixture_stream(DOC, 1234).unwrap();
     let q = playback::qualities(&stream).unwrap();
     assert_eq!(q.len(), 2);
+    let ids: Vec<_> = q.iter().map(|quality| quality.id.clone()).collect();
+    assert_eq!(crate::lower_playback_quality(SITE, "0", &ids), Some("2000"));
     let items = playback::sources(&stream, &q[1]).unwrap();
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].stream.quality_id(), "2000");

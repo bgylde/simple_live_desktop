@@ -1,15 +1,20 @@
 //! Simple Live / UWP 关注和历史 JSON。网络、账户和原数据库均不参与交换。
 use crate::{List, Store, validate};
 mod keywords;
+mod legacy_tv;
+mod preview;
 mod tags;
 use anyhow::{Result, ensure};
 use chrono::{DateTime, Datelike, NaiveDateTime};
 pub(crate) use keywords::set_words;
 pub use keywords::{PREFERENCE_BYTES, PREFERENCES, read_keywords};
+pub use legacy_tv::{LegacyTvCounts, LegacyTvPreview};
+use preview::Breakdown;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::de::{Deserializer, SeqAccess, Visitor};
 use serde_json::{Value, json, value::RawValue};
 use sha2::{Digest, Sha256};
+use simple_live_exchange::{MISSING_ROOM_TEXT, exchange_photo as photo, export_photo};
 use std::{
     collections::HashMap,
     fmt,
@@ -70,6 +75,7 @@ pub struct Preview {
     pub added: usize,
     pub conflicts: usize,
     pub skipped: usize,
+    breakdown: Breakdown,
     // 反向整份替换时会消失的源行数，含重复键的多余行。存在无法识别的行时不允许估算。
     upload_removals: Option<usize>,
     history: bool,
@@ -144,6 +150,9 @@ struct Change {
     room_id: String,
     fields: Fields,
     old: Option<Fields>,
+    missing_name: bool,
+    missing_face: bool,
+    merge: bool,
 }
 
 fn read_file(path: &Path) -> Result<Vec<u8>> {
@@ -204,21 +213,6 @@ fn moment(db: &Connection, value: &str) -> Result<(i64, u32)> {
     Ok((seconds, nanos))
 }
 
-fn photo(raw: &str) -> &str {
-    // 交换头像路径即可，不落盘查询串、片段或 HTTP 身份信息。
-    let value = raw.split(['?', '#']).next().unwrap_or_default();
-    let authority = value
-        .split_once("://")
-        .map_or_else(|| value.trim_start_matches('/'), |(_, tail)| tail)
-        .split('/')
-        .next()
-        .unwrap_or_default();
-    if authority.contains('@') || value.len() > 2048 || value.chars().any(char::is_control) {
-        return "";
-    }
-    value
-}
-
 fn field(value: &Value, limit: usize) -> Option<&str> {
     let s = if value.is_null() { "" } else { value.as_str()? };
     (s.len() <= limit && !s.chars().any(char::is_control)).then_some(s)
@@ -276,17 +270,29 @@ fn parse(item: &Value, history: bool) -> Option<Change> {
     } else {
         None
     };
+    let raw_name = &item["userName"];
+    let name = field(raw_name, 512)?;
+    let missing_name = raw_name.is_null() || name == MISSING_ROOM_TEXT;
+    let raw_face = &item["face"];
+    let avatar = photo(field(raw_face, 4096)?).filter(|_| !raw_face.is_null());
     Some(Change {
         site: site.to_owned(),
         room_id,
         fields: Fields {
-            anchor: field(&item["userName"], 512)?.to_owned(),
-            avatar: photo(field(&item["face"], 4096)?).to_owned(),
+            anchor: if missing_name {
+                String::new()
+            } else {
+                name.to_owned()
+            },
+            avatar: avatar.unwrap_or_default().to_owned(),
             watched_at,
             added_at,
             tag,
         },
         old: None,
+        missing_name,
+        missing_face: avatar.is_none(),
+        merge: true,
     })
 }
 
@@ -364,7 +370,7 @@ impl Store {
             let time: String = row.get(4)?;
             let mut item = json!({
                 "siteId": site, "id":format!("{site}_{room}"), "roomId":room,
-                "userName":anchor, "face":photo(&avatar)
+                "userName":anchor, "face":export_photo(Some(&avatar))
             });
             item[if history { "updateTime" } else { "addTime" }] = time.into();
             if !history {
@@ -411,6 +417,7 @@ impl Store {
             added: 0,
             conflicts: 0,
             skipped: items.len(),
+            breakdown: Breakdown::default(),
             upload_removals: Some(items.len()),
             history,
             source,
@@ -425,27 +432,17 @@ impl Store {
         let mut indices = HashMap::new();
         let mut unique: Vec<Change> = Vec::new();
         let mut complete = !items.is_empty();
-        for raw in items {
-            let change = (raw.get().len() <= MAX_ROW_BYTES)
-                .then(|| serde_json::from_str::<Value>(raw.get()).ok())
-                .flatten()
-                .and_then(|item| {
-                    // 允许宽松导入早期 UWP 文件。完整覆盖必须能核对所有来源字段。
-                    let list = if history {
-                        List::History
-                    } else {
-                        List::Favorites
-                    };
-                    complete &= simple_live_exchange::valid_room_item(&item, list);
-                    parse(&item, history)
-                });
-            let Some(change) = change else {
+        for (index, raw) in items.into_iter().enumerate() {
+            let Some((change, strict)) = preview.breakdown.decode(index + 1, raw, history) else {
                 preview.upload_removals = None;
                 complete = false;
                 continue;
             };
+            // 早期 UWP 文件允许缺字段。经过别名、链接转换的记录也只能合并。
+            complete &= strict;
             let key = (change.site.clone(), change.room_id.clone());
             if let Some(&index) = indices.get(&key) {
+                preview.breakdown.duplicates += 1;
                 complete = false;
                 let previous: &mut Change = &mut unique[index];
                 if let (Some(new), Some(old)) =
@@ -467,6 +464,14 @@ impl Store {
                 if let Some(removed) = &mut preview.upload_removals {
                     *removed -= 1;
                 }
+                // 旧文件和仅有链接的来源可能省略展示字段。显式提供的空字符串仍可清空原值。
+                if change.missing_name {
+                    change.fields.anchor.clone_from(&old.anchor);
+                }
+                if change.missing_face {
+                    change.fields.avatar.clone_from(&old.avatar);
+                }
+                preview.breakdown.note_local_comparison(old, &change.fields);
                 // 旧 UWP 关注文件没有标签。更新昵称时不要连带清空本地分组。
                 if change.fields.tag.is_none() {
                     change.fields.tag.clone_from(&old.tag);
@@ -476,12 +481,21 @@ impl Store {
                 }
             }
             match &change.old {
-                Some(old) if old == &change.fields => continue,
-                Some(_) => preview.conflicts += 1,
+                Some(old) if old == &change.fields => {
+                    preview.breakdown.unchanged += 1;
+                    continue;
+                }
+                Some(old) => {
+                    preview.conflicts += 1;
+                    change.merge = preview::updates(&tx, old, &change.fields)?;
+                }
                 None => preview.added += 1,
             }
             preview.skipped -= 1;
             preview.changes.push(change);
+        }
+        if preview.normalized() > 0 {
+            preview.upload_removals = None;
         }
         if complete {
             let table = if history { "history" } else { "favorites" };
@@ -542,6 +556,14 @@ fn ensure_log(db: &Connection) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn reset_log(db: &Connection) -> Result<()> {
+    ensure_log(db)?;
+    keywords::ensure_log(db)?;
+    db.execute("DELETE FROM exchange_undo", [])?;
+    db.execute("DELETE FROM keyword_undo", [])?;
+    tags::clear_log(db)
 }
 
 fn apply_change(db: &Connection, change: &Change, history: bool) -> Result<()> {
@@ -673,7 +695,7 @@ impl Store {
         )
     }
 
-    fn apply_plan(&mut self, preview: Preview, policy: Policy) -> Result<usize> {
+    fn apply_plan(&mut self, mut preview: Preview, policy: Policy) -> Result<usize> {
         let overlay = policy == Policy::Overlay;
         ensure!(
             !overlay || preview.overlay_removals().is_some(),
@@ -694,11 +716,15 @@ impl Store {
             revision(&tx)? == preview.revision,
             "数据库已改变，请重新预览"
         );
-        ensure_log(&tx)?;
-        keywords::ensure_log(&tx)?;
-        tx.execute("DELETE FROM exchange_undo", [])?;
-        tx.execute("DELETE FROM keyword_undo", [])?;
-        tags::clear_log(&tx)?;
+        // 同步确认仍须校验来源和快照，但没有实际变更时不消耗上次撤销记录。
+        // 桌面 apply_exchange 的空确认沿用原有批次语义。
+        if (policy == Policy::Merge && !preview.has_merge_changes())
+            || (overlay && !preview.has_overlay_changes())
+        {
+            tx.commit()?;
+            return Ok(0);
+        }
+        reset_log(&tx)?;
         if let Some(plan) = preview.keywords {
             let written =
                 keywords::apply(&tx, plan, overlay || policy == Policy::ReplaceConflicts)?;
@@ -715,21 +741,17 @@ impl Store {
         }
         let mut written = 0;
         // 导出顺序最新在前，反向插入以保留关注列表和相同时间历史的显示顺序。
-        for change in preview.changes.iter().rev() {
+        for change in preview.changes.iter_mut().rev() {
             ensure!(
                 current(&tx, change)? == change.old,
                 "记录已改变，请重新预览"
             );
             if let Some(old) = &change.old {
-                if policy == Policy::Add {
+                if policy == Policy::Add || (policy == Policy::Merge && !change.merge) {
                     continue;
                 }
-                if policy == Policy::Merge
-                    && let (Some(before), Some(incoming)) =
-                        (&old.watched_at, &change.fields.watched_at)
-                    && moment(&tx, before)? > moment(&tx, incoming)?
-                {
-                    continue;
+                if policy == Policy::Merge {
+                    change.fields.added_at.clone_from(&old.added_at);
                 }
             }
             apply_change(&tx, change, preview.history)?;
@@ -761,10 +783,8 @@ impl Store {
             return Ok(0);
         }
         keywords::ensure_log(&tx)?;
-        if let Some(restored) = keywords::undo(&tx)? {
-            tx.commit()?;
-            return Ok(restored);
-        }
+        // 旧 TV 一次确认可同时包含两张房间表和词表，三者必须在同一事务中撤销。
+        let restored_words = keywords::undo(&tx)?.unwrap_or(0);
         let groups = tags::start_undo(&tx)?;
         let expected: usize =
             tx.query_row("SELECT count(*) FROM exchange_undo", [], |r| r.get(0))?;
@@ -813,6 +833,6 @@ impl Store {
             restored += tag_changes;
         }
         tx.commit()?;
-        Ok(restored)
+        Ok(restored + restored_words)
     }
 }

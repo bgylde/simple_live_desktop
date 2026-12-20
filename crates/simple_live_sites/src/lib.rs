@@ -8,11 +8,13 @@ mod douyu;
 mod fields;
 mod http;
 mod huya;
+mod quality;
 pub mod share;
 
 pub use douyin::{DirectoryCover, Douyin, DouyinChat, DouyinGuest};
 pub use douyu::Douyu;
 pub use huya::{Huya, huya_channel};
+pub use quality::lower_playback_quality;
 
 use std::{fmt, sync::atomic::AtomicBool};
 
@@ -199,6 +201,11 @@ pub trait LiveSite: Send + Sync {
     fn open_room(&self, id: &str, cancel: &AtomicBool) -> SiteResult<RoomEntry> {
         self.start_with_interaction(id, cancel)
             .map(|(playback, chat)| RoomEntry::Playable(playback, chat))
+    }
+    /// 仅供本次播放票据使用。若进房响应已授权其他档位，按原顺序附上对应线路。
+    /// 每条线路保留站点下发的 quality_id，禁止为填充这份列表发起额外请求。
+    fn open_ticket(&self, id: &str, cancel: &AtomicBool) -> SiteResult<(RoomEntry, Vec<Source>)> {
+        self.open_room(id, cancel).map(|entry| (entry, Vec::new()))
     }
     fn qualities(&self, room: &Room, cancel: &AtomicBool) -> SiteResult<Vec<Quality>>;
     fn streams(
