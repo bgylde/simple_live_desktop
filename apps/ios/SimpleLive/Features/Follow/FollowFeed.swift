@@ -159,9 +159,9 @@ public final class FollowFeed {
 
     private func rank(_ room: RoomInfo) -> Int {
         switch statuses[room.roomKey]?.live {
-        case true: return 2
-        case false: return 1
-        case nil: return 0
+        case .some(true): return 2
+        case .some(false): return 1
+        case .none: return 0
         }
     }
 
