@@ -853,6 +853,7 @@ impl Player {
             }
         }
         if !self.ended && !state.paused.load(Ordering::Acquire) {
+            // 即使没有新视频帧，也要在下一次显示刷新时推进滚动弹幕。
             w.request_animation_frame();
         }
     }
@@ -1017,6 +1018,9 @@ impl Player {
 
 impl Render for Player {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 在取视频帧、更新纹理和布局前取样，避免这些工作的耗时改变弹幕步长。
+        #[cfg(feature = "client")]
+        let frame_at = Instant::now();
         self.poll(w, cx);
         let width = f32::from(w.viewport_size().width);
         let mode = VideoMode::current(w.is_fullscreen(), self.window_fill, self.mini.is_some());
@@ -1128,7 +1132,7 @@ impl Render for Player {
                 .as_ref()
                 .filter(|_| !paused && !self.ended)
                 .map(|f| f.aspect);
-            screen = room.draw_overlay(screen, aspect, w, cx);
+            screen = room.draw_overlay(screen, aspect, frame_at, cx);
         }
         if let Some(text) = self
             .error

@@ -75,7 +75,6 @@ pub fn run(options: Options) -> Result<()> {
     let screenshots = screenshot::Capture::default();
     let pending = screenshots.clone();
     let joins = workers.clone();
-    let has_video = options.input.is_some() || options.live.is_some();
     let title = simple_live_fluent::caption::window_title(if options.live.is_some() {
         "直播播放"
     } else if options.input.is_some() {
@@ -92,13 +91,8 @@ pub fn run(options: Options) -> Result<()> {
         let opening = cx.open_window(
             WindowOptions {
                 focus,
-                // 可见但失去焦点时，GPUI 默认的 30 Hz 限制会使 60 fps 视频持续落后。
-                // 视频播放解除失焦限速，保留隐藏、暂停、节电与热保护策略。
-                inactive_frame_interval: if has_video {
-                    None
-                } else {
-                    WindowOptions::default().inactive_frame_interval
-                },
+                // 可见的播放和图案窗口均跟随显示刷新，保留隐藏、暂停、节电与热保护策略。
+                inactive_frame_interval: None,
                 titlebar: Some(TitlebarOptions {
                     title: Some(title.into()),
                     ..Default::default()
@@ -260,7 +254,7 @@ struct Room {
     awake: power::KeepAwake,
     activity: perf::Activity,
     hidden_task: Option<gpui::Task<()>>,
-    last_tick: Option<u128>,
+    last_pattern_tick: Option<u128>,
     last_layout: Option<Layout>,
     ui_layout: Option<Layout>,
     first: Instant,
@@ -505,7 +499,7 @@ impl Room {
             awake,
             activity: Default::default(),
             hidden_task: None,
-            last_tick: None,
+            last_pattern_tick: None,
             last_layout: None,
             ui_layout: None,
             first,
@@ -641,8 +635,8 @@ impl Room {
         self.session.state() == State::Paused
     }
 
-    fn overlay_tick(&self) -> u128 {
-        self.session.position().as_nanos() * 60 / 1_000_000_000
+    fn pattern_tick(position: Duration) -> u128 {
+        position.as_nanos() * 60 / 1_000_000_000
     }
 
     fn finish_media(&mut self, partial: bool) -> Result<()> {
@@ -656,8 +650,7 @@ impl Room {
         Ok(())
     }
 
-    // 跟随 GPUI 的刷新机会。高刷屏上同一 60 Hz 图案周期内不重新布局或提交，
-    // 唤醒延迟时直接跟随播放时钟。只保留一个弱引用回调，暂停与最小化时停止调度。
+    // 只保留一个弱引用回调，暂停与最小化时停止调度。
     fn schedule_frame(&mut self, window: &Window, cx: &Context<Self>) {
         if self.metrics.is_some()
             && let Some(local) = &mut self.local
@@ -691,16 +684,15 @@ impl Room {
                     room.pacing.reset();
                     return;
                 }
-                // 图案依靠 60 Hz 时钟推进。视频有自己的到期时间，弹幕关闭后
-                // 不再为弹幕主动触发布局，低帧率视频也不需要按显示器刷新率重绘。
+                // 滚动弹幕跟随每次窗口刷新。只有测试图案按 60 Hz 节流，视频独立检查 PTS。
+                let position = room.session.position();
                 let animate = room.enabled
+                    && room.session.state() == State::Playing
                     && room
                         .comments
-                        .needs_frame(room.session.position(), room.session.generation());
-                let overlay = room.last_tick != Some(room.overlay_tick())
-                    && room.local.as_ref().is_none_or(|local| {
-                        animate && room.last_overlay.elapsed() >= local.overlay_interval()
-                    });
+                        .needs_frame(position, room.session.generation());
+                let pattern_due =
+                    room.is_pattern && room.last_pattern_tick != Some(Self::pattern_tick(position));
                 let video = match &mut room.local {
                     Some(local) => {
                         if room.metrics.is_some() {
@@ -711,7 +703,7 @@ impl Room {
                                 room.renderer.as_ref(),
                             );
                         }
-                        local.ready(room.session.position())
+                        local.ready(position)
                     }
                     None => Ok(false),
                 };
@@ -725,9 +717,9 @@ impl Room {
                 // 静态覆盖层走直提时，记录这次 GPUI 检查实际遇到的配额阻塞。
                 // 需重绘弹幕时仍在 present 内检查，避免重复查询信号。
                 let blocked =
-                    !overlay && due && !room.renderer.as_mut().is_some_and(Renderer::frame_ready);
+                    !animate && due && !room.renderer.as_mut().is_some_and(Renderer::frame_ready);
                 room.arm_frame_assist(w, cx, due, blocked);
-                if overlay || (due && !blocked) {
+                if animate || pattern_due || (due && !blocked) {
                     // 静态覆盖层可复用上一次 DComp 树。保留聊天刷新和控件隐藏期限，
                     // 尺寸、菜单、诊断、截图和会话状态变化仍走完整 GPUI 绘制。
                     if due && let Some(layout) = room.static_layout(w, animate) {
@@ -752,18 +744,16 @@ impl Room {
                         });
                         cx.notify()
                     }
-                } else if !animate
-                    && room
-                        .painted_controls
-                        .is_some_and(|shown| shown != room.controls_visible())
+                } else if room
+                    .painted_controls
+                    .is_some_and(|shown| shown != room.controls_visible())
                 {
                     // 视频可能停发或刚被辅助定时器提交。控件超时不能等下一帧视频。
                     room.activity.request(perf::Cause::Overlay);
                     cx.notify();
                 } else {
                     // 消息面板只在内容发生变化时通知子视图，空闲时不重排播放器。
-                    if !animate
-                        && let Some(layout) = room.last_layout
+                    if let Some(layout) = room.last_layout
                         && layout.side > 0.
                         && room.frame_chat_due()
                     {
@@ -827,15 +817,15 @@ impl Room {
             }
             return Ok(());
         }
-        let tick = self.overlay_tick();
         if self.local.is_some() {
-            self.last_tick = Some(tick);
             return self.present_local(layout, changed, window, cx, clock);
         }
         if self.live.is_some() {
             return Ok(());
         }
-        if !changed && (self.paused() || self.last_tick == Some(tick)) {
+        let position = self.session.position();
+        let tick = Self::pattern_tick(position);
+        if !changed && (self.paused() || self.last_pattern_tick == Some(tick)) {
             return Ok(());
         }
         let Some(renderer) = &mut self.renderer else {
@@ -843,14 +833,13 @@ impl Room {
         };
         clock.prepare();
         let area = layout.area();
-        let position = self.session.position();
         if clock.api("pattern", || renderer.present(area, position))? {
             if changed {
                 println!("layout={layout:?} mode={:?}", self.mode);
                 self.last_layout = Some(layout);
             }
             self.submitted += 1;
-            self.last_tick = Some(tick);
+            self.last_pattern_tick = Some(tick);
             if !self.paused() {
                 self.session
                     .report(self.session.generation(), Signal::Presented)?;
@@ -984,7 +973,6 @@ impl Room {
                     match self.session.send(Command::Switch(Source::Local)) {
                         Ok(()) => {
                             self.adapter = Some(renderer.adapter().to_owned());
-                            self.last_tick = None;
                             self.last_layout = None;
                             self.events();
                             self.schedule_frame(window, cx);
@@ -1239,6 +1227,8 @@ impl Render for Room {
             self.check_windowed_focus(window, cx);
         }
         let start = Instant::now();
+        // 在视频提交前取样，避免有视频帧的那次刷新因驱动耗时而让弹幕忽快忽慢。
+        let overlay_position = self.session.position();
         let mut clock = perf::VideoClock::new(self.metrics.is_some().then_some(start));
         self.last_overlay = start;
         let cause = std::mem::take(&mut self.activity.pending);
@@ -1300,7 +1290,7 @@ impl Render for Room {
             .on_aux_click(cx.listener(Self::video_click))
             .child(self.comments.paint(
                 layout,
-                self.session.position(),
+                overlay_position,
                 self.session.generation(),
                 draw_comments,
                 self.settings.for_mini(self.mode == Mode::Mini),

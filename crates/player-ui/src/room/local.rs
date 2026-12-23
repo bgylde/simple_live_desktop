@@ -190,16 +190,6 @@ impl Timeline {
             (self.duration * 2).max(50_000)
         }
     }
-
-    fn overlay_interval(&self) -> Duration {
-        // 高帧率视频用视频到期事件带动弹幕，避免与独立 60 Hz 节拍在高刷屏上交替绘制。
-        // 低帧率或临时断流仍可推进弹幕，播放时钟停止时由 Room 直接停调。
-        if (1..=18_000).contains(&self.duration) {
-            Duration::from_millis(28)
-        } else {
-            Duration::from_millis(15)
-        }
-    }
 }
 
 pub(super) enum Presented {
@@ -255,10 +245,6 @@ impl Playback {
             generation,
             renderer.map_or(0, |r| r.gpu_stats().latency_deferrals),
         );
-    }
-
-    pub(super) fn overlay_interval(&self) -> Duration {
-        self.clock.overlay_interval()
     }
 
     pub fn start(

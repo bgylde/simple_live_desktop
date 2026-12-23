@@ -70,15 +70,6 @@ fn preview18_frames_109_and_114_recheck_real_queue_before_replacement() {
     workers.join().unwrap();
 }
 
-#[test]
-fn high_frame_rate_video_drives_overlay() {
-    let mut t = super::Timeline::default();
-    t.advance(Some(0), 16667);
-    assert!(t.overlay_interval() > std::time::Duration::from_millis(25));
-    t.advance(Some(16667), 33333);
-    assert!(t.overlay_interval() < std::time::Duration::from_millis(17));
-}
-
 use super::*;
 use std::thread;
 

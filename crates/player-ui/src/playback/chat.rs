@@ -17,7 +17,7 @@ use std::{
     collections::{HashMap, VecDeque},
     rc::Rc,
     sync::Arc,
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 pub(super) struct Panel {
@@ -160,7 +160,7 @@ impl Panel {
         }
     }
 
-    pub(super) fn overlay(&mut self, w: &mut Window, aspect: f32, cx: &App) -> Div {
+    pub(super) fn overlay(&self, aspect: f32, frame_at: Instant, cx: &App) -> Div {
         let layer = div()
             .absolute()
             .top_0()
@@ -170,17 +170,16 @@ impl Panel {
         let Some(screen) = &self.transcript.overlay else {
             return layer;
         };
-        let opacity = {
+        let (elapsed, opacity) = {
             let mut state = screen.borrow_mut();
             state.reduced_motion = cx.reduce_motion();
-            if !state.engine.screen_due(state.started.elapsed(), 0) {
+            let Some(elapsed) = state.frame_time(frame_at) else {
                 return layer;
-            }
-            f32::from(state.style.opacity) / 100.
+            };
+            (elapsed, f32::from(state.style.opacity) / 100.)
         };
         // 旧帧的绘制回调不能延长已关闭弹幕层的寿命。
         let weak = Rc::downgrade(screen);
-        let scale = w.scale_factor();
         layer.opacity(opacity).child(
             canvas(
                 |_, _, _| (),
@@ -191,7 +190,7 @@ impl Panel {
                         return;
                     }
                     window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
-                        screen.borrow_mut().paint(clip, scale, window);
+                        screen.borrow_mut().paint(elapsed, clip, window);
                     });
                 },
             )
@@ -547,43 +546,47 @@ impl Overlay {
         }
     }
 
-    fn paint(&mut self, clip: Bounds<Pixels>, scale: f32, window: &mut Window) {
+    fn frame_time(&self, frame_at: Instant) -> Option<Duration> {
+        // 同一帧的入场判断和位置计算共用时间。重开弹幕层可能发生在本帧取样之后。
+        let elapsed = frame_at.saturating_duration_since(self.started);
+        self.engine.screen_due(elapsed, 0).then_some(elapsed)
+    }
+
+    fn paint(&mut self, elapsed: Duration, clip: Bounds<Pixels>, window: &mut Window) {
         let view = Viewport {
             width: clip.size.width.into(),
             height: clip.size.height.into(),
-            scale,
+            scale: window.scale_factor(),
         };
         let settings = self.style;
         let lines = &mut self.lines;
-        let batch = self
-            .engine
-            .frame(self.started.elapsed(), 0, view, settings, |msg, size| {
-                // 仅在入场和几何变化时排版，轨道计算与实际绘制共用同一份字形。
-                let run = TextRun {
-                    len: msg.text.len(),
-                    font: if settings.bold {
-                        font(simple_live_fluent::UI_FONT).bold()
-                    } else {
-                        font(simple_live_fluent::UI_FONT)
-                    },
-                    ..Default::default()
-                };
-                let layout = window.text_system().layout_line(
-                    SharedString::from(msg.text.clone()),
-                    px(f32::from(size)),
-                    &[run],
-                    None,
-                );
-                let width = layout.width;
-                lines.insert(
-                    msg.id,
-                    CachedLine {
-                        layout,
-                        visible: false,
-                    },
-                );
-                width.into()
-            });
+        let batch = self.engine.frame(elapsed, 0, view, settings, |msg, size| {
+            // 仅在入场和几何变化时排版，轨道计算与实际绘制共用同一份字形。
+            let run = TextRun {
+                len: msg.text.len(),
+                font: if settings.bold {
+                    font(simple_live_fluent::UI_FONT).bold()
+                } else {
+                    font(simple_live_fluent::UI_FONT)
+                },
+                ..Default::default()
+            };
+            let layout = window.text_system().layout_line(
+                SharedString::from(msg.text.clone()),
+                px(f32::from(size)),
+                &[run],
+                None,
+            );
+            let width = layout.width;
+            lines.insert(
+                msg.id,
+                CachedLine {
+                    layout,
+                    visible: false,
+                },
+            );
+            width.into()
+        });
         // GPUI 会在同层按图集重排。先绘制轮廓，再提交正文，彩色 emoji 只画一次。
         let offsets: &[(f32, f32)] = match settings.effect {
             Effect::Outline => &[(-1., 0.), (1., 0.), (0., -1.), (0., 1.)],
@@ -730,6 +733,38 @@ mod tests {
     }
 
     #[test]
+    fn scrolling_tracks_each_display_frame_at_the_same_speed() {
+        let mut transcript = Transcript::new(PlayerDefaults::default());
+        transcript.receive(std::iter::once(line("甲", "滚动".into())), 1);
+        let mut screen = transcript.overlay.as_ref().unwrap().borrow_mut();
+        let view = Viewport {
+            width: 1002.,
+            height: 540.,
+            scale: 1.,
+        };
+        let start = Instant::now();
+        let mut position = |at| {
+            let elapsed = screen.frame_time(at).unwrap();
+            screen
+                .engine
+                .frame(elapsed, 0, view, Settings::default(), |_, _| 200.)[0]
+                .x
+        };
+        // 路程 1200 DIP，默认 10 秒穿屏。更换刷新率时每秒仍前进 120 DIP。
+        let mut x = position(start);
+        for (second, hz) in [60, 120, 144].into_iter().enumerate() {
+            let base = start + Duration::from_secs(second as u64);
+            assert_eq!(position(base), x);
+            for frame in 1..=hz {
+                let at = base + Duration::from_secs_f64(f64::from(frame) / f64::from(hz));
+                let next = position(at);
+                assert!((x - next - 120. / hz as f32).abs() < 0.001);
+                x = next;
+            }
+        }
+    }
+
+    #[test]
     fn overlay_uses_filtered_live_positions_and_never_replays_disabled_messages() {
         let mut panel = Panel {
             chat: None,
@@ -772,7 +807,7 @@ mod tests {
             assert_eq!(frame[0].x, frame[1].x);
             assert_eq!(frame[2].screen_rgb(&settings), 0xffaabb);
             let start = frame[2].x;
-            let at = at + std::time::Duration::from_secs(1);
+            let at = at + Duration::from_secs(1);
             let frame = overlay.engine.frame(at, 0, view, settings, |_, _| 80.);
             assert!(frame[2].x < start);
         }

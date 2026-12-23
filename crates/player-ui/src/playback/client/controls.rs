@@ -208,6 +208,9 @@ impl Player {
                     menu.focus = i;
                 }
                 FIELDS[i].0.adjust(room, &mut self.brightness, delta);
+                if matches!(FIELDS[i].0, Field::Font | Field::Reset) {
+                    room.invalidate_chat(cx);
+                }
             }
             Pane::Chat => {}
         }
@@ -226,7 +229,7 @@ impl Player {
         let mods = event.keystroke.modifiers;
         let chat = room.showing(Pane::Chat) || (room.menu.is_none() && room.inline_chat());
         if chat && room.chat.key(key, mods.secondary(cx), cx) {
-            cx.notify();
+            room.invalidate_chat(cx);
             return true;
         }
         if mods.platform || mods.alt || mods.control {
@@ -431,7 +434,13 @@ impl Player {
             .flex()
             .flex_col()
             .child(header)
-            .child(div().flex_1().min_h_0().child(room.chat.render(p)))
+            .child(
+                div().flex_1().min_h_0().child(
+                    room.chat_view
+                        .clone()
+                        .cached(gpui::StyleRefinement::default().size_full()),
+                ),
+            )
     }
 
     fn flyout(&self, room: &Room, menu: &Menu, p: Palette, cx: &Context<Self>) -> Div {
