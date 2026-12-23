@@ -548,7 +548,6 @@ impl Room {
         }
         l.report.first_frame_ms = None;
         l.report.retire_ms = None;
-        self.last_tick = None;
         self.last_layout = None;
         self.events();
         self.live_event(generation, "open");

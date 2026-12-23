@@ -115,6 +115,7 @@ pub(super) struct Room {
     avatar: Option<Arc<RenderImage>>,
     badge: Option<Badge>,
     chat: chat::Panel,
+    chat_view: gpui::Entity<ChatView>,
     visible: bool,
     compact: bool,
     overlay: bool,
@@ -129,6 +130,23 @@ pub(super) struct Room {
     warning: Option<&'static str>,
 }
 
+// 弹幕按显示刷新率绘制，互动列表只在内容或交互变化时重排。
+struct ChatView(gpui::WeakEntity<Player>);
+
+impl Render for ChatView {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(player) = self.0.upgrade() else {
+            return div();
+        };
+        let player = player.read(cx);
+        let Some(room) = &player.room else {
+            return div();
+        };
+        room.chat
+            .render(Palette::new(player.playback.options.theme, w))
+    }
+}
+
 impl Drop for Room {
     fn drop(&mut self) {
         self.cancel_request();
@@ -136,6 +154,10 @@ impl Drop for Room {
 }
 
 impl Room {
+    fn invalidate_chat(&self, cx: &mut App) {
+        cx.notify(self.chat_view.entity_id());
+    }
+
     fn notice(&mut self, message: &'static str) {
         self.warning = Some(message);
         self.notice_until = Some(Instant::now() + Duration::from_secs(3));
@@ -170,7 +192,7 @@ impl Room {
         &mut self,
         mut screen: Div,
         aspect: Option<f32>,
-        w: &mut Window,
+        frame_at: Instant,
         cx: &App,
     ) -> Div {
         self.chat.enable_overlay(aspect.is_some() && self.overlay);
@@ -178,7 +200,7 @@ impl Room {
             && self.overlay
         {
             self.chat.set_style(self.style);
-            screen = screen.child(self.chat.overlay(w, aspect, cx));
+            screen = screen.child(self.chat.overlay(aspect, frame_at, cx));
         }
         if let Some(message) = self
             .warning
@@ -296,10 +318,12 @@ impl PlayerHost {
                 player.brightness = prefs.brightness;
                 let overlay = prefs.basic.danmaku;
                 let chat = chat::Panel::new(&station, prefs.basic.clone());
+                let owner = cx.weak_entity();
                 player.room = Some(Room {
                     station,
                     badge,
                     chat,
+                    chat_view: cx.new(|_| ChatView(owner)),
                     visible: true,
                     compact: false,
                     overlay,
@@ -335,14 +359,14 @@ impl PlayerHost {
                         if this
                             .update(cx, |p, cx| {
                                 if let Some(room) = &mut p.room {
-                                    let received = room.chat.poll();
+                                    if room.chat.poll()
+                                        && (room.inline_chat() || room.showing(Pane::Chat))
+                                    {
+                                        room.invalidate_chat(cx);
+                                    }
                                     if room.notice_until.is_some_and(|at| Instant::now() >= at) {
                                         room.warning = None;
                                         room.notice_until = None;
-                                        cx.notify();
-                                    } else if received
-                                        && (room.inline_chat() || room.menu.is_some())
-                                    {
                                         cx.notify();
                                     }
                                 }

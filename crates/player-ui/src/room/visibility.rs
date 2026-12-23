@@ -63,7 +63,7 @@ impl Room {
                 if let Some(local) = &mut self.local {
                     local.resume_wakes();
                 }
-                self.last_tick = None;
+                self.last_pattern_tick = None;
                 self.last_layout = None;
                 self.update_power();
                 cx.notify();

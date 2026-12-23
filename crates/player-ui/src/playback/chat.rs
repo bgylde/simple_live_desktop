@@ -160,7 +160,7 @@ impl Panel {
         }
     }
 
-    pub(super) fn overlay(&mut self, w: &mut Window, aspect: f32, cx: &App) -> Div {
+    pub(super) fn overlay(&self, aspect: f32, frame_at: Instant, cx: &App) -> Div {
         let layer = div()
             .absolute()
             .top_0()
@@ -170,19 +170,16 @@ impl Panel {
         let Some(screen) = &self.transcript.overlay else {
             return layer;
         };
-        let (opacity, at) = {
+        let (elapsed, opacity) = {
             let mut state = screen.borrow_mut();
             state.reduced_motion = cx.reduce_motion();
-            // 同一帧的到期判断和位移共用时间样本，不把后续视频上传耗时算进位移。
-            let at = state.started.elapsed();
-            if !state.engine.screen_due(at, 0) {
+            let Some(elapsed) = state.frame_time(frame_at) else {
                 return layer;
-            }
-            (f32::from(state.style.opacity) / 100., at)
+            };
+            (elapsed, f32::from(state.style.opacity) / 100.)
         };
         // 旧帧的绘制回调不能延长已关闭弹幕层的寿命。
         let weak = Rc::downgrade(screen);
-        let scale = w.scale_factor();
         layer.opacity(opacity).child(
             canvas(
                 |_, _, _| (),
@@ -193,7 +190,7 @@ impl Panel {
                         return;
                     }
                     window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
-                        screen.borrow_mut().paint(clip, scale, at, window);
+                        screen.borrow_mut().paint(elapsed, clip, window);
                     });
                 },
             )
@@ -549,11 +546,17 @@ impl Overlay {
         }
     }
 
-    fn paint(&mut self, clip: Bounds<Pixels>, scale: f32, elapsed: Duration, window: &mut Window) {
+    fn frame_time(&self, frame_at: Instant) -> Option<Duration> {
+        // 同一帧的入场判断和位置计算共用时间。重开弹幕层可能发生在本帧取样之后。
+        let elapsed = frame_at.saturating_duration_since(self.started);
+        self.engine.screen_due(elapsed, 0).then_some(elapsed)
+    }
+
+    fn paint(&mut self, elapsed: Duration, clip: Bounds<Pixels>, window: &mut Window) {
         let view = Viewport {
             width: clip.size.width.into(),
             height: clip.size.height.into(),
-            scale,
+            scale: window.scale_factor(),
         };
         let settings = self.style;
         let lines = &mut self.lines;
@@ -730,6 +733,38 @@ mod tests {
     }
 
     #[test]
+    fn scrolling_tracks_each_display_frame_at_the_same_speed() {
+        let mut transcript = Transcript::new(PlayerDefaults::default());
+        transcript.receive(std::iter::once(line("甲", "滚动".into())), 1);
+        let mut screen = transcript.overlay.as_ref().unwrap().borrow_mut();
+        let view = Viewport {
+            width: 1002.,
+            height: 540.,
+            scale: 1.,
+        };
+        let start = Instant::now();
+        let mut position = |at| {
+            let elapsed = screen.frame_time(at).unwrap();
+            screen
+                .engine
+                .frame(elapsed, 0, view, Settings::default(), |_, _| 200.)[0]
+                .x
+        };
+        // 路程 1200 DIP，默认 10 秒穿屏。更换刷新率时每秒仍前进 120 DIP。
+        let mut x = position(start);
+        for (second, hz) in [60, 120, 144].into_iter().enumerate() {
+            let base = start + Duration::from_secs(second as u64);
+            assert_eq!(position(base), x);
+            for frame in 1..=hz {
+                let at = base + Duration::from_secs_f64(f64::from(frame) / f64::from(hz));
+                let next = position(at);
+                assert!((x - next - 120. / hz as f32).abs() < 0.001);
+                x = next;
+            }
+        }
+    }
+
+    #[test]
     fn overlay_uses_filtered_live_positions_and_never_replays_disabled_messages() {
         let mut panel = Panel {
             chat: None,
@@ -772,7 +807,7 @@ mod tests {
             assert_eq!(frame[0].x, frame[1].x);
             assert_eq!(frame[2].screen_rgb(&settings), 0xffaabb);
             let start = frame[2].x;
-            let at = at + std::time::Duration::from_secs(1);
+            let at = at + Duration::from_secs(1);
             let frame = overlay.engine.frame(at, 0, view, settings, |_, _| 80.);
             assert!(frame[2].x < start);
         }

@@ -19,6 +19,40 @@ struct Probe {
 const FRAMES: usize = 32;
 const DENSITY: usize = 200;
 
+#[test]
+#[ignore = "需要 120 Hz 或更高刷新率的 Windows 桌面和 D3D11，保持窗口可见，单进程独立运行"]
+fn high_refresh_danmaku_outpaces_the_60hz_pattern() -> anyhow::Result<()> {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    // 经过真实 Room 调度，不能用 Probe 主动请求每一帧，否则会绕过播放器的限速逻辑。
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("../../target/danmaku-refresh-{stamp}.jsonl"));
+    crate::room::run(crate::cli::Options {
+        seconds: Some(5),
+        metrics: Some(path.clone()),
+        no_activate: true,
+        danmaku: Some(8),
+        ..Default::default()
+    })?;
+    let data = std::fs::read_to_string(&path)?;
+    std::fs::remove_file(path)?;
+    let mut rows = data.lines();
+    let first: serde_json::Value = serde_json::from_str(rows.next().unwrap())?;
+    let summary: serde_json::Value = serde_json::from_str(rows.next_back().unwrap())?;
+    assert_eq!(summary["kind"], "summary");
+    assert_eq!(summary["danmaku_paint_errors"], 0);
+    // 跳过首秒的窗口初始化和字形预热，容许少量桌面调度抖动。
+    let delta = |key: &str| summary[key].as_f64().unwrap() - first[key].as_f64().unwrap();
+    let fps = |key| delta(key) * 1000. / delta("elapsed_ms");
+    let danmaku = fps("danmaku_frames");
+    let pattern = fps("pattern_submits");
+    println!("danmaku_fps={danmaku:.2} pattern_fps={pattern:.2}");
+    assert!(danmaku >= 114.);
+    assert!((55.0..=61.0).contains(&pattern));
+    Ok(())
+}
+
 impl Render for Probe {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let n = self.report.borrow().frames.len();

@@ -315,6 +315,38 @@ fn ten_percent_area_still_scrolls_in_a_short_room_and_mini_with_top_margin() {
 }
 
 #[test]
+fn scrolling_advances_at_each_120hz_refresh_and_holds_on_pause() {
+    let overlay = Overlay::new(3, 42);
+    overlay.wide_fixture(1);
+    let view = Layout::new(1024., 576., 1.75, 0., false).danmaku_viewport();
+    let sample = |frame: u64| {
+        let at = Duration::from_nanos(frame * 1_000_000_000 / 120);
+        assert!(overlay.needs_frame(at, 1));
+        let mut state = overlay.0.borrow_mut();
+        let batch = state
+            .engine
+            .frame(at, 1, view, Settings::default(), |m, _| {
+                m.text.chars().count() as f32 * 25.
+            });
+        batch
+            .iter()
+            .find(|d| d.message.kind == simple_live_danmaku::Kind::Scroll)
+            .unwrap()
+            .x
+    };
+    let start = sample(0);
+    let step = start - sample(1);
+    assert!(step > 0.);
+    let mut previous = sample(1);
+    for frame in 2..=120 {
+        let x = sample(frame);
+        assert!((previous - x - step).abs() < 0.001);
+        assert_eq!(sample(frame), x);
+        previous = x;
+    }
+}
+
+#[test]
 fn temporary_occlusion_does_not_reset_the_screen_queue() {
     let overlay = Overlay::new(8, 42);
     let view = Viewport {

@@ -70,58 +70,6 @@ fn preview18_frames_109_and_114_recheck_real_queue_before_replacement() {
     workers.join().unwrap();
 }
 
-#[test]
-fn high_frame_rate_video_drives_overlay() {
-    let mut t = super::Timeline::default();
-    t.advance(Some(0), 16667);
-    assert_eq!(
-        t.next_overlay(Duration::ZERO, Duration::ZERO),
-        Duration::from_millis(28)
-    );
-    t.advance(Some(16667), 33333);
-    assert_eq!(
-        t.next_overlay(Duration::ZERO, Duration::ZERO),
-        Duration::from_micros(12_500)
-    );
-}
-
-#[test]
-fn overlay_keeps_sixty_updates_across_refresh_rates_and_callback_jitter() {
-    let clock = Timeline {
-        duration: 33_333,
-        ..Timeline::default()
-    };
-    for hz in [60, 75, 90, 120, 144, 165] {
-        // 60 Hz 从偏晚的回调起算，之后交替提前和延后 2 ms。
-        let jitter = Duration::from_millis(if hz == 60 { 2 } else { 0 });
-        let mut due = clock.next_overlay(jitter, Duration::ZERO);
-        let mut frames = 0;
-        for tick in 1..=hz * 10 {
-            let vsync = Duration::from_secs(tick) / hz as u32;
-            let at = if tick % 2 == 1 {
-                vsync - jitter
-            } else {
-                vsync + jitter
-            };
-            if at >= due {
-                frames += 1;
-                due = clock.next_overlay(at, due);
-            }
-        }
-        assert_eq!(frames, 600, "{hz} Hz");
-    }
-}
-
-#[test]
-fn overlay_reanchors_after_idle_or_clock_reset_but_not_early_video() {
-    let clock = Timeline::default();
-    let ms = Duration::from_millis;
-    assert_eq!(clock.next_overlay(ms(12), ms(15)), ms(15));
-    let first = clock.next_overlay(ms(0), ms(0));
-    assert_eq!(clock.next_overlay(ms(900), ms(15)), ms(900) + first);
-    assert_eq!(clock.next_overlay(ms(0), ms(915)), first);
-}
-
 use super::*;
 use std::thread;
 
