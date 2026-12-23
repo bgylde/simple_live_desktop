@@ -14,15 +14,16 @@ import android.widget.TextView
 import org.simplelive.android.QrMatrixView
 import org.simplelive.android.notice
 import org.simplelive.android.publicMessage
+import org.simplelive.bridge.AccountStore
 import org.simplelive.bridge.Library
 import org.simplelive.bridge.RequestSlot
+import uniffi.simple_live_ffi.AccountStateKind
 import uniffi.simple_live_ffi.Collection as Kind
-import uniffi.simple_live_ffi.LanIncoming
+import uniffi.simple_live_ffi.LanIncomingV2
 import uniffi.simple_live_ffi.LanPeer
 import uniffi.simple_live_ffi.LanPendingInfo
 import uniffi.simple_live_ffi.LanReceiver
 import uniffi.simple_live_ffi.LiveException
-import uniffi.simple_live_ffi.biliSignedIn
 import uniffi.simple_live_ffi.encodeQr
 import uniffi.simple_live_ffi.startLanReceiver
 
@@ -277,7 +278,7 @@ internal class SyncPanel(
                 if (hasFocus()) reviewButton.requestFocus()
             }
         } else {
-            inboxBody.text = "支持同步关注列表、观看记录、弹幕屏蔽词和哔哩哔哩账号。\n收到后需在本机按确认键核对才会写入。"
+            inboxBody.text = "支持同步关注列表、观看记录、弹幕屏蔽词和四平台账号。\n收到后需在本机按确认键核对才会写入。"
             inboxActions.visibility = GONE
         }
     }
@@ -295,7 +296,7 @@ internal class SyncPanel(
         ignoreButton.isEnabled = false
         val epoch = generation
         library.run(
-            work = { db -> session.receiveNext(db) },
+            work = { db -> session.receiveNextV2(db) },
             failed = {
                 if (epoch == generation) {
                     reading = false
@@ -306,25 +307,25 @@ internal class SyncPanel(
             },
             discard = { incoming ->
                 when (incoming) {
-                    is LanIncoming.List -> incoming.summary.plan.close()
-                    is LanIncoming.BiliAccount -> incoming.account.close()
+                    is LanIncomingV2.List -> incoming.summary.plan.close()
+                    is LanIncomingV2.Account -> incoming.account.close()
                     null -> Unit
                 }
             },
         ) { incoming ->
             if (epoch != generation || !started || receiver !== session) {
                 when (incoming) {
-                    is LanIncoming.List -> incoming.summary.plan.close()
-                    is LanIncoming.BiliAccount -> incoming.account.close()
+                    is LanIncomingV2.List -> incoming.summary.plan.close()
+                    is LanIncomingV2.Account -> incoming.account.close()
                     null -> Unit
                 }
                 return@run
             }
             reading = false
             when (incoming) {
-                is LanIncoming.List -> host.sync.preview(incoming.summary)
-                is LanIncoming.BiliAccount -> host.sync.confirmBiliAccount(incoming.account) {
-                    note("已切换哔哩哔哩账号（仅本次会话有效）")
+                is LanIncomingV2.List -> host.sync.preview(incoming.summary)
+                is LanIncomingV2.Account -> host.sync.confirmSiteAccount(incoming.account) {
+                    note("已切换并保存账号")
                 }
                 null -> Unit
             }
@@ -398,7 +399,14 @@ internal class SyncPanel(
 
     private fun showSendOptions(peer: LanPeer) {
         val info = peer.info()
-        val items = listOf("同步关注列表", "同步观看记录", "同步弹幕屏蔽词", "同步哔哩哔哩账号")
+        val accounts = listOf(
+            "bilibili" to "哔哩哔哩账号",
+            "douyu" to "斗鱼账号",
+            "huya" to "虎牙账号",
+            "douyin" to "抖音账号",
+        )
+        val items = listOf("同步关注列表", "同步观看记录", "同步弹幕屏蔽词") +
+            accounts.map { "同步${it.second}" }
         var accepted = false
         dialogs.pick(
             title = "发送到 ${info.name}（${info.address}）",
@@ -416,7 +424,10 @@ internal class SyncPanel(
                 2 -> confirmOverlay(peer, "弹幕屏蔽词") { overlay ->
                     sendList(peer, overlay) { req, db -> req.sendListWithOverlay(peer, db, Kind.KEYWORDS, overlay) }
                 }
-                3 -> sendBiliAccount(peer)
+                else -> {
+                    val (site, label) = accounts[index - 3]
+                    sendSiteAccount(peer, site, label)
+                }
             }
         }
     }
@@ -470,32 +481,32 @@ internal class SyncPanel(
         }
     }
 
-    private fun sendBiliAccount(peer: LanPeer) {
-        if (!runCatching { biliSignedIn() }.getOrDefault(false)) {
+    private fun sendSiteAccount(peer: LanPeer, site: String, label: String) {
+        if (AccountStore.snapshot(site).state != AccountStateKind.AUTHENTICATED) {
             peer.close()
-            note("未登录哔哩哔哩")
-            host.notice("未登录哔哩哔哩")
+            note("未登录$label")
+            host.notice("未登录$label")
             return
         }
         var chosen = false
         val builder = AlertDialog.Builder(host)
-            .setTitle("同步哔哩哔哩账号")
+            .setTitle("同步$label")
             .setMessage("将以明文 HTTP 把当前登录账号发送至 ${peer.info().address}。\n仅在可信局域网中使用，是否继续？")
             .setNegativeButton("取消", null)
             .setPositiveButton("确认发送") { _, _ ->
                 chosen = true
-                note("正在发送哔哩哔哩账号…")
+                note("正在发送$label…")
                 sendSlot.run(
-                    work = { req -> req.sendBiliAccount(peer) },
+                    work = { req -> req.sendSiteAccount(peer, site) },
                     failed = { error ->
-                        val msg = if (error is LiveException.NotFound) "未登录哔哩哔哩" else "账号发送失败"
+                        val msg = if (error is LiveException.NotFound) "未登录$label" else "账号发送失败"
                         note(msg)
                         host.notice(msg)
                     },
                     release = { peer.close() },
                 ) {
-                    note("已发送哔哩哔哩账号，请在对方设备确认切换")
-                    host.notice("已发送哔哩哔哩账号")
+                    note("已发送$label，请在对方设备确认切换")
+                    host.notice("已发送$label")
                 }
             }
         dialogs.show(builder) { if (!chosen) peer.close() }

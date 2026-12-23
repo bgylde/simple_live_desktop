@@ -81,7 +81,12 @@ pub(super) fn page(
 }
 
 impl DouyinGuest {
-    pub(super) fn from_page(doc: &str, info: &Value, cookie: HeaderValue) -> Option<Self> {
+    pub(super) fn from_page(
+        doc: &str,
+        info: &Value,
+        cookie: HeaderValue,
+        allow_logged_in: bool,
+    ) -> Option<Self> {
         let room = &info["room"];
         let id = positive(room["id_str"].as_str()?).ok()?;
         if number(&room["status"]) != Some(2)
@@ -110,7 +115,9 @@ impl DouyinGuest {
         }
         let user = embedded(doc, "userStore").ok()?;
         let odin = &user["odin"];
-        if number(&odin["is_login"]).is_some_and(|v| v != 0) || odin["is_login"] == true {
+        let is_logged_in =
+            number(&odin["is_login"]).is_some_and(|v| v != 0) || odin["is_login"] == true;
+        if is_logged_in && !allow_logged_in {
             return None;
         }
         let visitor = positive(odin["user_unique_id"].as_str()?).ok()?;
@@ -204,11 +211,16 @@ mod tests {
         assert_eq!(cookie, "ttwid=public-test");
         let doc = r#"self.__pace_f.push([1,"2:{\"userStore\":{\"odin\":{\"is_login\":0,\"user_unique_id\":\"41\"}}}"])"#;
         let mut info = serde_json::json!({"room":{"status":2,"id_str":"67"}});
-        let read = |v: &Value| DouyinGuest::from_page(doc, v, cookie.clone());
+        let read = |v: &Value| DouyinGuest::from_page(doc, v, cookie.clone(), false);
         assert_eq!(
             format!("{:?}", read(&info).unwrap()),
             "DouyinGuest([redacted])"
         );
+        // 登录态页面只有在 allow_logged_in == true 时才建立抓取会话。
+        let logged_doc = r#"self.__pace_f.push([1,"2:{\"userStore\":{\"odin\":{\"is_login\":1,\"user_unique_id\":\"41\"}}}"])"#;
+        let clean_info = serde_json::json!({"room":{"status":2,"id_str":"67"}});
+        assert!(DouyinGuest::from_page(logged_doc, &clean_info, cookie.clone(), false).is_none());
+        assert!(DouyinGuest::from_page(logged_doc, &clean_info, cookie.clone(), true).is_some());
         info["im_info"] = serde_json::json!({"room_id":"89"});
         assert!(read(&info).is_none());
         info["im_info"] = serde_json::json!({"need_sign":true});

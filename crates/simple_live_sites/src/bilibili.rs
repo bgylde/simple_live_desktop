@@ -198,6 +198,15 @@ impl LiveSite for Bilibili {
     }
 }
 
+impl Session {
+    fn bili_cookie_header(&self) -> Option<reqwest::header::HeaderValue> {
+        let raw = self.bili_play_cookie().ok()?;
+        let mut value = reqwest::header::HeaderValue::from_str(raw.as_str()).ok()?;
+        value.set_sensitive(true);
+        Some(value)
+    }
+}
+
 impl LiveSite for Session {
     fn start_playback(&self, id: &str, cancel: &AtomicBool) -> SiteResult<crate::Playback> {
         let room = self.room_detail(id, cancel)?;
@@ -229,11 +238,22 @@ impl LiveSite for Session {
     }
     fn search(&self, keyword: &str, page: u32, cancel: &AtomicBool) -> SiteResult<Page> {
         self.check_active()?;
-        Bilibili.search(keyword, page, cancel)
+        search::rooms_with_cookie(keyword, page, self.bili_cookie_header(), cancel)
     }
     fn search_anchors(&self, keyword: &str, page: u32, cancel: &AtomicBool) -> SiteResult<Page> {
         self.check_active()?;
-        Bilibili.search_anchors(keyword, page, cancel)
+        search::anchors_with_cookie(keyword, page, self.bili_cookie_header(), cancel)
+    }
+    fn start_with_interaction(
+        &self,
+        id: &str,
+        cancel: &AtomicBool,
+    ) -> SiteResult<(crate::Playback, Option<crate::Interaction>)> {
+        let playback = self.start_playback(id, cancel)?;
+        Ok((
+            playback,
+            self.bili_chat_auth().map(crate::Interaction::Bilibili),
+        ))
     }
     fn room_detail(&self, id: &str, cancel: &AtomicBool) -> SiteResult<Room> {
         self.check_active()?;

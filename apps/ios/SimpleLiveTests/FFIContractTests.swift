@@ -63,4 +63,21 @@ final class FFIContractTests: XCTestCase {
         XCTAssertEqual(frame.added.count, 1)
         XCTAssertEqual(frame.blocked, 1)
     }
+
+    func testMultiPlatformAccountFfiContract() throws {
+        let snapshots = allAccountSnapshots()
+        XCTAssertEqual(snapshots.count, 4)
+        for site in ["bilibili", "douyu", "huya", "douyin"] {
+            let cfg = try accountWebConfig(site: site)
+            XCTAssertEqual(cfg.site, site)
+            XCTAssertTrue(cfg.loginUrl.hasPrefix("https://"))
+            XCTAssertFalse(cfg.allowedHosts.isEmpty)
+            XCTAssertFalse(cfg.cookieUrls.isEmpty)
+            XCTAssertFalse(cfg.requiredCookies.isEmpty)
+            XCTAssertEqual(cfg.nativeQr, site == "bilibili")
+            XCTAssertFalse(accountValidateCookies(site: site, rawCookie: "foo=bar"))
+        }
+        XCTAssertTrue(accountValidateCookies(site: "bilibili", rawCookie: "SESSDATA=sample"))
+        XCTAssertTrue(accountValidateCookies(site: "douyu", rawCookie: "acf_uid=1; acf_auth=ok"))
+    }
 }

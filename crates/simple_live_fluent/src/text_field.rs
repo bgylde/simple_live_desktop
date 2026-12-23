@@ -8,6 +8,11 @@ use gpui::{
     fill, point, prelude::*, px, size,
 };
 use unicode_segmentation::UnicodeSegmentation;
+use zeroize::{Zeroize, Zeroizing};
+
+const DEFAULT_MAX_BYTES: usize = 4096;
+const MAX_MASK_GLYPHS: usize = 256;
+const MASK_CHAR: char = '•';
 
 #[derive(Clone, Copy)]
 pub struct FieldStyle {
@@ -31,6 +36,8 @@ struct Layout {
     line: ShapedLine,
     bounds: Bounds<Pixels>,
     scroll: Pixels,
+    secret: bool,
+    text_len: usize,
 }
 
 impl Layout {
@@ -65,15 +72,38 @@ impl TextField {
         input
     }
 
+    /// 掩码敏感输入框：显示圆点、禁用复制/剪切、支持自定义字节上限并在销毁时清零。
+    pub fn secret(focus: FocusHandle, max_bytes: usize) -> Self {
+        let mut input = Self::new(focus);
+        input.edit.secret = true;
+        input.edit.max_bytes = max_bytes.max(1);
+        input
+    }
+
+    /// 取出去除首尾空白后的敏感文本，并立即清零编辑器内部缓冲。
+    pub fn take_secret(&mut self) -> Zeroizing<String> {
+        let value = Zeroizing::new(self.edit.text.trim().to_owned());
+        self.edit.text.zeroize();
+        self.edit.anchor = 0;
+        self.edit.caret = 0;
+        self.edit.marked = None;
+        self.layout = None;
+        self.dragging = false;
+        value
+    }
+
     pub fn insert(&mut self, value: &str) {
         self.edit.replace(None, value);
     }
     pub fn replace_value(&mut self, value: &str) {
-        self.edit = Editor {
-            limit_utf16: self.edit.limit_utf16,
-            integer: self.edit.integer,
-            ..Editor::default()
-        };
+        if self.edit.secret {
+            self.edit.text.zeroize();
+        } else {
+            self.edit.text.clear();
+        }
+        self.edit.anchor = 0;
+        self.edit.caret = 0;
+        self.edit.marked = None;
         self.layout = None;
         self.dragging = false;
         self.insert(value);
@@ -96,9 +126,13 @@ impl TextField {
 
     // 快速连续输入时，上次绘制的字节位置可能已失效。占位文字也不能被选中。
     fn current_layout(&self) -> Option<&Layout> {
-        self.layout
-            .as_ref()
-            .filter(|l| l.line.text.as_str() == self.edit.text)
+        self.layout.as_ref().filter(|l| {
+            if self.edit.secret {
+                l.secret && l.text_len == self.edit.text.len()
+            } else {
+                !l.secret && l.line.text.as_str() == self.edit.text
+            }
+        })
     }
 
     fn hit(&self, position: Point<Pixels>) -> usize {
@@ -107,6 +141,12 @@ impl TextField {
         };
         let x = position.x - layout.bounds.left() + layout.scroll;
         let index = layout.line.closest_index_for_x(x);
+        if self.edit.secret {
+            if index == layout.line.text.len() {
+                return self.edit.text.len();
+            }
+            return self.edit.text_index_from_display(index);
+        }
         if index == self.edit.text.len() {
             return self
                 .edit
@@ -123,7 +163,17 @@ struct Editor {
     caret: usize,
     marked: Option<Range<usize>>,
     limit_utf16: Option<usize>,
+    max_bytes: usize,
     integer: bool,
+    secret: bool,
+}
+
+impl Drop for Editor {
+    fn drop(&mut self) {
+        if self.secret {
+            self.text.zeroize();
+        }
+    }
 }
 
 /// 将越界位置夹至文本尾，代理对中间的位置向前对齐。
@@ -138,6 +188,55 @@ fn byte_offset(text: &str, mut utf16: usize) -> usize {
 }
 
 impl Editor {
+    fn max_bytes(&self) -> usize {
+        if self.max_bytes == 0 {
+            DEFAULT_MAX_BYTES
+        } else {
+            self.max_bytes
+        }
+    }
+
+    fn display_text(&self, placeholder: &'static str) -> (SharedString, bool) {
+        if self.text.is_empty() {
+            (placeholder.into(), true)
+        } else if self.secret {
+            let count = self.text.chars().count().min(MAX_MASK_GLYPHS);
+            (MASK_CHAR.to_string().repeat(count).into(), false)
+        } else {
+            (self.text.clone().into(), false)
+        }
+    }
+
+    fn display_index(&self, byte_index: usize) -> usize {
+        if !self.secret {
+            return byte_index;
+        }
+        let clamped = byte_index.min(self.text.len());
+        let chars = self.text[..self.text.floor_char_boundary(clamped)]
+            .chars()
+            .count()
+            .min(MAX_MASK_GLYPHS);
+        chars * MASK_CHAR.len_utf8()
+    }
+
+    fn text_index_from_display(&self, display_byte_index: usize) -> usize {
+        if !self.secret {
+            return self.snap_to_grapheme(display_byte_index);
+        }
+        if self.text.chars().count() > MAX_MASK_GLYPHS {
+            return if display_byte_index == 0 {
+                0
+            } else {
+                self.text.len()
+            };
+        }
+        let target_char = display_byte_index / MASK_CHAR.len_utf8();
+        self.text
+            .char_indices()
+            .nth(target_char)
+            .map_or(self.text.len(), |(i, _)| i)
+    }
+
     // GPUI 0.3 在最后一个字形原点之后直接返回行尾。最后一个字簇
     // 仍有左右两个插入位置，尤其是高 DPI 下靠近原点的取整误差。
     fn hit_tail(&self, x: Pixels, width: Pixels, position: impl FnOnce(usize) -> Pixels) -> usize {
@@ -207,7 +306,15 @@ impl Editor {
         }
         // 分享文案常在网址后另起一行。直接删除分隔符会把下一行拼到房间号上。
         // 粘贴超长文本时和编辑器共用同一字节上限。
-        let end = text.floor_char_boundary(text.len().min(4096));
+        let end = text.floor_char_boundary(text.len().min(self.max_bytes()));
+        if self.secret {
+            let cleaned: String = text[..end]
+                .chars()
+                .filter(|c| !matches!(c, '\n' | '\r' | '\t' | '\u{2028}' | '\u{2029}'))
+                .collect();
+            self.replace(None, &cleaned);
+            return;
+        }
         let one_line = text[..end].replace(['\n', '\r', '\t', '\u{2028}', '\u{2029}'], " ");
         self.replace(None, &one_line);
     }
@@ -243,7 +350,9 @@ impl Editor {
             text
         };
         // 限制单行布局开销，截断大段粘贴时保留完整的 UTF-8 字符。
-        let limit = 4096 - (self.text.len() - range.len());
+        let limit = self
+            .max_bytes()
+            .saturating_sub(self.text.len() - range.len());
         let mut remaining = self.limit_utf16.map_or(usize::MAX, |units| {
             let before = self.text[..range.start].encode_utf16().count();
             let after = self.text[range.end..].encode_utf16().count();
@@ -313,6 +422,7 @@ pub trait FieldOwner: Sized + 'static {
                 edit.anchor = 0;
                 edit.caret = edit.text.len();
             }
+            (true, "c" | "x") if edit.secret => return true,
             (true, "c" | "x") if !selection.is_empty() => {
                 cx.write_to_clipboard(ClipboardItem::new_string(edit.text[selection].to_owned()));
                 if key == "x" {
@@ -374,14 +484,17 @@ impl TextField {
         let focused = focus.is_focused(window);
         let entity = cx.entity();
         let edit = &self.edit;
-        let (text, color): (SharedString, _) = if edit.text.is_empty() {
-            (placeholder.into(), p.dim)
-        } else {
-            (edit.text.clone().into(), p.text)
-        };
-        let caret = edit.caret;
-        let selection = edit.selection();
-        let marked = edit.marked.clone();
+        let (text, is_placeholder) = edit.display_text(placeholder);
+        let color = if is_placeholder { p.dim } else { p.text };
+        let caret = edit.display_index(edit.caret);
+        let sel = edit.selection();
+        let selection = edit.display_index(sel.start)..edit.display_index(sel.end);
+        let marked = edit
+            .marked
+            .as_ref()
+            .map(|r| edit.display_index(r.start)..edit.display_index(r.end));
+        let secret = edit.secret;
+        let text_len = edit.text.len();
         let scroll = self.layout.as_ref().map_or(px(0.), |l| l.scroll);
         let line = canvas(
             |_, _, _| (),
@@ -414,6 +527,8 @@ impl TextField {
                     line,
                     bounds,
                     scroll,
+                    secret,
+                    text_len,
                 };
                 let vertical = |i| point(layout.x(i), bounds.top());
                 if focused && !selection.is_empty() {
@@ -559,7 +674,15 @@ impl<T: FieldOwner> InputHandler for Handler<T> {
             let edit = &input.edit;
             let r = edit.bytes(range);
             *actual = Some(edit.utf16(r.clone()));
-            Some(edit.text[r].to_owned())
+            if edit.secret {
+                Some(
+                    MASK_CHAR
+                        .to_string()
+                        .repeat(edit.text[r].encode_utf16().count()),
+                )
+            } else {
+                Some(edit.text[r].to_owned())
+            }
         })
     }
 
@@ -642,11 +765,13 @@ impl<T: FieldOwner> InputHandler for Handler<T> {
                 return Some(bounds);
             };
             let bytes = input.edit.bytes(range);
+            let start = input.edit.display_index(bytes.start);
+            let end = input.edit.display_index(bytes.end);
             let x = |i| layout.x(i).max(bounds.left()).min(bounds.right() - px(1.));
-            let left = x(bytes.start);
+            let left = x(start);
             Some(Bounds::new(
                 point(left, bounds.top()),
-                size((x(bytes.end) - left).max(px(1.)), bounds.size.height),
+                size((x(end) - left).max(px(1.)), bounds.size.height),
             ))
         })
     }
@@ -669,10 +794,8 @@ mod tests {
 
     #[test]
     fn integer_rejects_mixed_pastes_without_losing_selection() {
-        let mut e = Editor {
-            integer: true,
-            ..Editor::default()
-        };
+        let mut e = Editor::default();
+        e.integer = true;
         e.replace(None, "200");
         e.anchor = 0;
         for bad in ["12345", "5.0", "-4", "3\n1", "M", "1个", " "] {
@@ -731,10 +854,8 @@ mod tests {
 
     #[test]
     fn keyword_budget_excludes_replaced_text_and_never_splits_surrogates() {
-        let mut edit = Editor {
-            limit_utf16: Some(64),
-            ..Editor::default()
-        };
+        let mut edit = Editor::default();
+        edit.limit_utf16 = Some(64);
         edit.paste(&format!("{}\r\n😀", "弹".repeat(63)));
         assert_eq!(edit.text, "弹".repeat(63));
         edit.replace(Some(1..2), "🎬截断");
@@ -784,5 +905,66 @@ mod tests {
         edit.replace(None, "");
         assert_eq!(edit.text, "甲e\u{301}丙");
         assert_eq!(edit.utf16(edit.selection()), 1..1);
+    }
+
+    #[test]
+    fn secret_field_supports_16k_cookie_and_strips_linebreaks() {
+        let mut edit = Editor::default();
+        edit.secret = true;
+        edit.max_bytes = 16384;
+        let chunk = format!("SESSDATA={}\r\n\t; acf_uid=123", "a".repeat(8000));
+        edit.paste(&chunk);
+        assert_eq!(edit.text.len(), 9 + 8000 + 13);
+        assert!(!edit.text.contains(['\r', '\n', '\t']));
+
+        // Paste exceeding 16,384 bytes is capped without panic.
+        let huge = format!("k={}", "b".repeat(20_000));
+        edit.anchor = 0;
+        edit.caret = edit.text.len();
+        edit.paste(&huge);
+        assert_eq!(edit.text.len(), 16384);
+
+        // Trim and zeroize via drop/clear logic.
+        edit.anchor = 0;
+        edit.caret = edit.text.len();
+        edit.replace(None, "  SESSDATA=ok  ");
+        assert_eq!(edit.text.trim(), "SESSDATA=ok");
+        edit.text.zeroize();
+        assert!(edit.text.is_empty());
+    }
+
+    #[test]
+    fn secret_display_mapping_handles_short_and_capped_text() {
+        let mut edit = Editor::default();
+        edit.secret = true;
+        edit.max_bytes = 16384;
+        let (ph, is_ph) = edit.display_text("placeholder");
+        assert_eq!(ph, "placeholder");
+        assert!(is_ph);
+
+        edit.replace(None, "a你b");
+        let (masked, is_ph) = edit.display_text("placeholder");
+        assert!(!is_ph);
+        assert_eq!(masked, "•••");
+        assert_eq!(edit.display_index(0), 0);
+        assert_eq!(edit.display_index(1), MASK_CHAR.len_utf8());
+        assert_eq!(edit.display_index(4), 2 * MASK_CHAR.len_utf8());
+        assert_eq!(edit.display_index(5), 3 * MASK_CHAR.len_utf8());
+        assert_eq!(edit.text_index_from_display(0), 0);
+        assert_eq!(edit.text_index_from_display(MASK_CHAR.len_utf8()), 1);
+        assert_eq!(edit.text_index_from_display(2 * MASK_CHAR.len_utf8()), 4);
+        assert_eq!(edit.text_index_from_display(3 * MASK_CHAR.len_utf8()), 5);
+
+        edit.anchor = 0;
+        edit.caret = edit.text.len();
+        edit.replace(None, &"x".repeat(400));
+        let (capped, _) = edit.display_text("placeholder");
+        assert_eq!(capped.chars().count(), MAX_MASK_GLYPHS);
+        assert_eq!(
+            edit.display_index(400),
+            MAX_MASK_GLYPHS * MASK_CHAR.len_utf8()
+        );
+        assert_eq!(edit.text_index_from_display(0), 0);
+        assert_eq!(edit.text_index_from_display(MASK_CHAR.len_utf8()), 400);
     }
 }

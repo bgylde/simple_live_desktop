@@ -3,6 +3,7 @@ use super::*;
 use actions::Action;
 use gpui::{ClipboardItem, KeyDownEvent};
 use qrcode::QrCode;
+use simple_live_sites::SiteId;
 use simple_live_store::{List, Preview, Store};
 use simple_live_sync::{
     backup::Backup,
@@ -58,8 +59,8 @@ pub(super) enum Command {
     Receive,
     Send(List),
     Deliver(List, bool),
-    SendAccount,
-    DeliverAccount,
+    SendAccount(SiteId),
+    DeliverAccount(SiteId),
     AcceptAccount,
     Inspect(List),
     Backup,
@@ -135,6 +136,9 @@ fn label(kind: Kind) -> &'static str {
         Kind::Tags => "关注标签",
         Kind::Keywords => "屏蔽词",
         Kind::BiliAccount => "哔哩哔哩账号",
+        Kind::DouyuAccount => "斗鱼账号",
+        Kind::HuyaAccount => "虎牙账号",
+        Kind::DouyinAccount => "抖音账号",
     }
 }
 
@@ -465,16 +469,23 @@ impl Home {
                 let Some((item, tags)) = r.take_incoming() else {
                     return;
                 };
-                if item.kind == Kind::BiliAccount {
+                if item.kind.is_account() {
                     let source = item.source.to_string();
-                    let Some(mut cookie) = lan::extract_bili_cookie(&item.data) else {
-                        r.note = "收到的哔哩哔哩账号数据无效".into();
+                    let Some(site) = item.kind.account_site().and_then(SiteId::parse) else {
+                        r.note = "不支持的账号平台".into();
+                        return;
+                    };
+                    let Some(mut cookie) = lan::extract_account_cookie(item.kind, &item.data)
+                    else {
+                        r.note = format!("收到的{}账号数据无效", site.display_name());
                         return;
                     };
                     self.job(cx, move |_, stop| {
                         let bytes = std::mem::take(&mut *cookie);
-                        let session = simple_live_sites::account::Session::from_cookie(bytes, stop)
-                            .map_err(|e| e.to_string())?;
+                        let session = simple_live_sites::account::AccountSession::from_cookie(
+                            site, bytes, stop,
+                        )
+                        .map_err(|e| e.to_string())?;
                         Ok(Completed::Account(source, session))
                     });
                     return;
@@ -500,18 +511,20 @@ impl Home {
                     transfer::send(db, stop, device, list, overlay)
                 });
             }
-            Command::SendAccount if !dav && r.peer.is_some() => {
-                if self.account.session.is_none() {
-                    r.note = "请先在设置中登录哔哩哔哩账号".into();
+            Command::SendAccount(site) if !dav && r.peer.is_some() => {
+                if self.account.session(site).is_none() {
+                    r.note = format!("请先在设置中登录{}账号", site.display_name());
                 } else {
-                    r.confirm = Some(Command::SendAccount);
+                    r.confirm = Some(Command::SendAccount(site));
                 }
             }
-            Command::DeliverAccount if !dav && r.confirm == Some(Command::SendAccount) => {
+            Command::DeliverAccount(site)
+                if !dav && r.confirm == Some(Command::SendAccount(site)) =>
+            {
                 r.confirm = None;
                 let Some(device) = r.peer.clone() else { return };
-                let Some(session) = self.account.session.clone() else {
-                    r.note = "当前未登录哔哩哔哩账号".into();
+                let Some(session) = self.account.session(site) else {
+                    r.note = format!("当前未登录{}账号", site.display_name());
                     return;
                 };
                 self.job(cx, move |_, stop| {
@@ -522,10 +535,11 @@ impl Home {
                 let Some((_, session)) = r.pending_account.take() else {
                     return;
                 };
-                self.account.replace_session(session, cx);
+                let site = session.site();
+                self.account.replace_session_and_save(session, &self.db, cx);
                 self.resolving.cancel();
                 self.notice = None;
-                self.remote.note = "已切换哔哩哔哩账号".into();
+                self.remote.note = format!("已切换{}账号", site.display_name());
             }
             Command::Inspect(list) if dav && !r.is_zip() => {
                 let (url, auth) = (r.url.clone(), r.authenticated);
@@ -731,7 +745,10 @@ mod tests {
         assert_eq!(account.kind, Kind::BiliAccount);
         assert!(extra.is_none());
         assert_eq!(label(Kind::BiliAccount), "哔哩哔哩账号");
-        assert!(!r.words(Command::SendAccount));
+        assert_eq!(label(Kind::DouyuAccount), "斗鱼账号");
+        assert_eq!(label(Kind::HuyaAccount), "虎牙账号");
+        assert_eq!(label(Kind::DouyinAccount), "抖音账号");
+        assert!(!r.words(Command::SendAccount(SiteId::Bilibili)));
         assert_eq!(r.inbox.len(), 1);
         r.reset(Mode::File);
         assert!(r.inbox.is_empty() && r.session.is_none() && r.pending_account.is_none());

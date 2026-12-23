@@ -8,6 +8,7 @@ public final class AppContainer {
     public let library: LibraryActor
     public let diagnostics: PlaybackDiagnosticsLog
     public let updates: UpdateChecker
+    public let accounts = AccountStore.shared
 
     public var session: RoomSession?
     public var toastMessage: String?
@@ -24,11 +25,7 @@ public final class AppContainer {
         self.selectedTab = HomePageId(rawValue: settings.homeOrder.first ?? "recommend") ?? .recommend
         self.showDisclaimer = !settings.disclaimerRead
 
-        DouyinVisitorStore.initializeInBackground { [weak self] in
-            Task { @MainActor in
-                self?.notice("抖音配置恢复失败，暂用默认访客。可在账号管理中重新配置。")
-            }
-        }
+        accounts.initialize()
         updates.checkIfEnabled()
     }
 

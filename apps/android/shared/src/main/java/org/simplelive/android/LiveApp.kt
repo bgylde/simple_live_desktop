@@ -5,9 +5,15 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.memory.MemoryCache
 import okhttp3.OkHttpClient
+import org.simplelive.bridge.AccountStore
 
 /** 缩略图只缓存显示尺寸的解码结果。禁止重定向绕过导入图片的域名限制。 */
 open class LiveApp : Application(), ImageLoaderFactory {
+    override fun onCreate() {
+        super.onCreate()
+        AccountStore.initialize(this)
+    }
+
     override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
         .memoryCache {
             MemoryCache.Builder(this)

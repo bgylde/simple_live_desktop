@@ -23,7 +23,6 @@ import org.simplelive.android.LiveApp
 import org.simplelive.android.RoomLoad
 import org.simplelive.android.RoomRequests
 import org.simplelive.android.publicMessage
-import org.simplelive.bridge.DouyinCredentials
 import org.simplelive.bridge.Library
 import org.simplelive.danmaku.ChatLine
 import org.simplelive.danmaku.DanmakuStyle
@@ -40,14 +39,6 @@ internal val RoomInfo.key get() = "$site:$id"
 internal val RoomInfo.name get() = anchor.ifBlank { title.ifBlank { id } }
 
 class MobileApp : LiveApp() {
-    override fun onCreate() {
-        super.onCreate()
-        // 仅在用户选择过“加密保存并使用”后恢复。读取密钥和初始化绑定均放在后台。
-        DouyinCredentials.initialize(this) {
-            notice("抖音配置恢复失败，暂用默认访客。可在账号管理中重新配置。")
-        }
-    }
-
     internal val playbackLog by lazy { Diagnostics(this) }
     internal val updates by lazy { AppUpdates(this, tv = false, BuildConfig.VERSION_CODE.toLong()) }
     internal val library by lazy {

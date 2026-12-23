@@ -41,7 +41,7 @@ jobs:
             build-essential pkg-config curl ca-certificates clang llvm libclang-dev nasm \
             libssl-dev libva-dev libffmpeg-nvenc-dev libpulse-dev libfontconfig1-dev libfreetype-dev \
             libwayland-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 \
-            libgl1-mesa-dri mesa-vulkan-drivers libvulkan1 fonts-noto-cjk \
+            libgl1-mesa-dri mesa-vulkan-drivers libvulkan1 fonts-noto-cjk libwebkit2gtk-4.1-dev \
             desktop-file-utils patchelf dpkg binutils gzip xvfb xauth xdotool python3-xlib ffmpeg \
             dbus libglib2.0-bin gnome-keyring libsecret-tools
       - name: 编译、测试并验证 Linux 安装包与便携包

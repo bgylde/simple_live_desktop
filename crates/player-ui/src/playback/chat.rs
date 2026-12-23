@@ -115,6 +115,9 @@ impl Panel {
     pub(super) fn new(station: &Station, prefs: PlayerDefaults) -> Self {
         let room = &station.room;
         let connection = match (room.site.as_str(), station.chat_params.as_ref()) {
+            ("bilibili", Some(Interaction::Bilibili(auth))) => {
+                Some(Chat::bilibili_auth(&room.id, auth))
+            }
             ("bilibili", _) => Some(Chat::connect(&room.id)),
             ("douyu", _) => Some(Chat::douyu(&room.id)),
             ("huya", Some(Interaction::Huya(channel))) => {

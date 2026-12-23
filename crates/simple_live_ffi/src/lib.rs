@@ -190,17 +190,6 @@ impl From<sites::Category> for CategoryInfo {
     }
 }
 
-fn service(site: &str) -> Result<&'static dyn LiveSite, LiveError> {
-    static DOUYIN: sites::Douyin = sites::Douyin::GUEST;
-    match site {
-        "bilibili" => Ok(&sites::Bilibili),
-        "huya" => Ok(&sites::Huya),
-        "douyin" => Ok(&DOUYIN),
-        "douyu" => Ok(&sites::Douyu),
-        _ => Err(LiveError::InvalidInput),
-    }
-}
-
 fn page_number(page: i32) -> Result<u32, LiveError> {
     if page > 0 {
         Ok(page as u32)
@@ -253,14 +242,8 @@ impl SiteRequest {
         load: impl FnOnce(&dyn LiveSite, &AtomicBool) -> Result<T, LiveError>,
     ) -> Result<T, LiveError> {
         check(&self.cancel)?;
-        let session = login::current(site)?;
-        let visitor = login::current_visitor(site)?;
-        let service: &dyn LiveSite = match (&session, &visitor) {
-            (Some(session), _) => session,
-            (_, Some(visitor)) => visitor,
-            _ => service(site)?,
-        };
-        let result = load(service, &self.cancel);
+        let site_impl = login::live_site(site)?;
+        let result = load(site_impl.as_ref(), &self.cancel);
         // 读取到最后一个字节后仍可能被取消。该分支负责丢弃旧票据。
         check(&self.cancel)?;
         result

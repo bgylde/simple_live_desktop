@@ -5,6 +5,7 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import org.simplelive.android.notice
 
 /** 左边切换设置分组，右边直接修改播放偏好。仅在确认操作后启动登录、同步和迁移等流程。 */
 @android.annotation.SuppressLint("ViewConstructor") // 仅由 MainActivity 在代码中提供设置和播放器。
@@ -25,9 +26,9 @@ internal class SettingsPanel(
     private val sections = buildList {
         add(Section("播放与弹幕"))
         add(Section("账号", listOf(
-            "哔哩哔哩" to "扫码登录后可使用账号获取播放线路，是否在本机保存登录信息由你决定。",
-            "其他平台" to "斗鱼、虎牙和抖音使用访客模式。",
-        ), "管理哔哩哔哩账号") { host.account.show {} })
+            "全平台账号" to "支持哔哩哔哩、斗鱼、虎牙和抖音账号管理（哔哩哔哩支持扫码登录，全部平台支持 Cookie 登录）。",
+            "自动保存与验证" to "登录后自动加密保存到本机，每次启动自动验证，退出登录将一步清空。",
+        ), "管理账号") { host.account.show {} })
         add(Section("局域网同步与导入", listOf(
             "局域网同步" to "请切换至首页顶部的「同步」栏目扫码或查看本机地址，离开栏目即停止监听。",
             "本地文件" to "从 JSON 列表或 ZIP 备份导入，确认预览后写入。",

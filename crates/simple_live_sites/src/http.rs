@@ -61,13 +61,18 @@ pub(super) fn client() -> SiteResult<Client> {
         .map_err(network)
 }
 
-async fn request(url: Url, referer: &'static str, cancel: &AtomicBool) -> SiteResult<Vec<u8>> {
-    let response = client()?
-        .get(url)
-        .header(header::REFERER, referer)
-        .send()
-        .await
-        .map_err(network)?;
+async fn request(
+    url: Url,
+    referer: &'static str,
+    cookie: Option<header::HeaderValue>,
+    cancel: &AtomicBool,
+) -> SiteResult<Vec<u8>> {
+    let mut req = client()?.get(url).header(header::REFERER, referer);
+    if let Some(mut cookie) = cookie {
+        cookie.set_sensitive(true);
+        req = req.header(header::COOKIE, cookie);
+    }
+    let response = req.send().await.map_err(network)?;
     read_body(response, cancel).await
 }
 
@@ -135,8 +140,13 @@ pub(super) fn wait<T>(
     result
 }
 
-fn run(url: Url, referer: &'static str, cancel: &AtomicBool) -> SiteResult<Vec<u8>> {
-    wait(cancel, request(url, referer, cancel))
+fn run(
+    url: Url,
+    referer: &'static str,
+    cookie: Option<header::HeaderValue>,
+    cancel: &AtomicBool,
+) -> SiteResult<Vec<u8>> {
+    wait(cancel, request(url, referer, cookie, cancel))
 }
 
 pub(super) fn get(
@@ -145,7 +155,17 @@ pub(super) fn get(
     referer: &'static str,
     cancel: &AtomicBool,
 ) -> SiteResult<Value> {
-    let bytes = bytes(endpoint, params, referer, cancel)?;
+    get_with_cookie(endpoint, params, referer, None, cancel)
+}
+
+pub(super) fn get_with_cookie(
+    endpoint: &str,
+    params: &[(&str, &str)],
+    referer: &'static str,
+    cookie: Option<header::HeaderValue>,
+    cancel: &AtomicBool,
+) -> SiteResult<Value> {
+    let bytes = bytes_with_cookie(endpoint, params, referer, cookie, cancel)?;
     serde_json::from_slice(&bytes).map_err(|_| SiteError::Malformed)
 }
 
@@ -153,6 +173,16 @@ pub(super) fn bytes(
     endpoint: &str,
     params: &[(&str, &str)],
     referer: &'static str,
+    cancel: &AtomicBool,
+) -> SiteResult<Vec<u8>> {
+    bytes_with_cookie(endpoint, params, referer, None, cancel)
+}
+
+pub(super) fn bytes_with_cookie(
+    endpoint: &str,
+    params: &[(&str, &str)],
+    referer: &'static str,
+    cookie: Option<header::HeaderValue>,
     cancel: &AtomicBool,
 ) -> SiteResult<Vec<u8>> {
     let url = if params.is_empty() {
@@ -164,10 +194,15 @@ pub(super) fn bytes(
     if url.scheme() != "https" {
         return Err(SiteError::InvalidInput);
     }
-    run(url, referer, cancel)
+    run(url, referer, cookie, cancel)
 }
 
-pub(super) fn html(site: &'static str, room: &str, cancel: &AtomicBool) -> SiteResult<String> {
+pub(super) fn html_with_cookie(
+    site: &'static str,
+    room: &str,
+    cookie: Option<header::HeaderValue>,
+    cancel: &AtomicBool,
+) -> SiteResult<String> {
     let mut url = Url::parse(site).map_err(|_| SiteError::InvalidInput)?;
     if url.scheme() != "https"
         || room.is_empty()
@@ -176,7 +211,7 @@ pub(super) fn html(site: &'static str, room: &str, cancel: &AtomicBool) -> SiteR
         return Err(SiteError::InvalidInput);
     }
     url.set_path(room);
-    String::from_utf8(run(url, site, cancel)?).map_err(|_| SiteError::Malformed)
+    String::from_utf8(run(url, site, cookie, cancel)?).map_err(|_| SiteError::Malformed)
 }
 
 #[cfg(test)]
@@ -221,7 +256,7 @@ mod tests {
                 .unwrap();
         });
         assert_eq!(
-            run(url, "https://example.invalid/", &cancel),
+            run(url, "https://example.invalid/", None, &cancel),
             Err(SiteError::Malformed)
         );
         server.join().unwrap();
@@ -233,7 +268,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
         thread::scope(|scope| {
-            let client = scope.spawn(|| run(url, "https://example.invalid/", &cancel));
+            let client = scope.spawn(|| run(url, "https://example.invalid/", None, &cancel));
             let (mut socket, _) = listener.accept().unwrap();
             let mut bytes = [0; 1024];
             assert!(socket.read(&mut bytes).unwrap() > 0);

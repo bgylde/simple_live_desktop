@@ -88,7 +88,8 @@ Homepage: https://github.com/xiaoyaocz/simple_live_desktop
 Installed-Size: $(du -sk "$root/usr" | cut -f1)
 Depends: libc6 (>= $glibc), libgcc-s1, libssl3t64 | libssl3, ca-certificates,
  libxcb1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-cursor0,
- libfontconfig1, libfreetype6, libegl1, libvulkan1, libva2, libva-drm2, libpulse0
+ libfontconfig1, libfreetype6, libegl1, libvulkan1, libva2, libva-drm2, libpulse0,
+ libgtk-3-0t64 | libgtk-3-0, libwebkit2gtk-4.1-0
 Recommends: fonts-noto-cjk, libsecret-tools, xdg-utils, xdg-desktop-portal, hicolor-icon-theme
 Description: Simple Live 直播播放器
  浏览直播间、收看直播和弹幕，支持多平台搜索、关注与观看历史。

@@ -37,7 +37,7 @@ const DOUYU: &str = "wss://danmuproxy.douyu.com:8506/";
 const HUYA: &str = "wss://cdnws.api.huya.com/";
 
 pub(super) enum Target {
-    Bilibili(u64),
+    Bilibili(u64, Option<simple_live_sites::BiliChatAuth>),
     Huya(u64, Option<Vec<u8>>),
     Douyu(u64),
     Douyin(douyin::Endpoint),
@@ -177,12 +177,20 @@ pub(super) fn backoff(error: Error, attempts: usize, jitter: u32) -> Option<Dura
 }
 
 pub(super) async fn request(http: &Client, url: &str) -> Result<Value, Error> {
-    let mut res = http
-        .get(url)
-        .header("Referer", ORIGIN)
-        .send()
-        .await
-        .map_err(http_error)?;
+    request_with_cookie(http, url, None).await
+}
+
+async fn request_with_cookie(
+    http: &Client,
+    url: &str,
+    cookie: Option<reqwest::header::HeaderValue>,
+) -> Result<Value, Error> {
+    let mut req = http.get(url).header("Referer", ORIGIN);
+    if let Some(mut cookie) = cookie {
+        cookie.set_sensitive(true);
+        req = req.header(reqwest::header::COOKIE, cookie);
+    }
+    let mut res = req.send().await.map_err(http_error)?;
     match res.status().as_u16() {
         200 => {}
         408 | 500 | 502..=504 => return Err(Error::Network),
@@ -315,8 +323,8 @@ async fn connect(
     events: &Events,
     bili_hosts: &mut BiliHosts,
 ) -> Result<(Socket, Feed), Error> {
-    let room = match target {
-        Target::Bilibili(id) => *id,
+    let (room, bili_auth) = match target {
+        Target::Bilibili(id, auth) => (*id, auth.as_ref()),
         Target::Huya(id, first) => {
             // 首连无需再次下载房间页。旧频道只可消费一次，后续连接重新查询。
             let registration = match first.take() {
@@ -338,30 +346,56 @@ async fn connect(
             return Ok((ws, Feed::Push(Push::Douyin)));
         }
     };
-    connect_bilibili(http, room, events, bili_hosts, protocol::Wire::Current).await
+    connect_bilibili(
+        http,
+        room,
+        bili_auth,
+        events,
+        bili_hosts,
+        protocol::Wire::Current,
+    )
+    .await
 }
 
 async fn connect_bilibili(
     http: &Client,
     room: u64,
+    auth: Option<&simple_live_sites::BiliChatAuth>,
     events: &Events,
     bili_hosts: &mut BiliHosts,
     wire: protocol::Wire,
 ) -> Result<(Socket, Feed), Error> {
-    let nav = request(http, NAV).await?;
+    let cookie = auth.and_then(|a| a.header_value());
+    let nav = request_with_cookie(http, NAV, cookie.clone()).await?;
     let unix = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| Error::Unavailable)?
         .as_secs();
-    let info = request(http, &info_url(&nav, room, unix)?).await?;
+    let info_endpoint = info_url(&nav, room, unix)?;
+    let (info, uid, buvid_opt) = match auth {
+        Some(a) => match request_with_cookie(http, &info_endpoint, cookie).await {
+            Ok(info) => (info, a.uid, a.buvid.clone()),
+            Err(Error::Denied) => {
+                // 凭据失效或被风控时回退一次匿名弹幕握手，保证不断流。
+                (request(http, &info_endpoint).await?, 0, None)
+            }
+            Err(e) => return Err(e),
+        },
+        None => (request(http, &info_endpoint).await?, 0, None),
+    };
     let data = &info["data"];
     let host = bili_hosts.select(&data["host_list"])?;
     let key = token(&data["token"])?;
-    let visitor = request(http, VISITOR).await?;
-    let buvid = token(&visitor["data"]["b_3"])?;
+    let buvid = match buvid_opt {
+        Some(b) if !b.is_empty() => b,
+        _ => {
+            let visitor = request(http, VISITOR).await?;
+            token(&visitor["data"]["b_3"])?.to_owned()
+        }
+    };
     bili_hosts.record(host);
     let mut ws = socket(&format!("wss://{host}/sub"), Some(ORIGIN)).await?;
-    let bytes = wire.registration(room, key, buvid);
+    let bytes = wire.registration(room, uid, key, &buvid);
     ws.send(Message::Binary(bytes.into()))
         .await
         .map_err(ws_error)?;

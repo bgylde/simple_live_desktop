@@ -5,15 +5,14 @@ import android.os.Looper
 import android.view.WindowManager.LayoutParams.FLAG_SECURE
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ExitToApp
-import androidx.compose.material.icons.outlined.*
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -35,57 +34,76 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import org.simplelive.android.CodeView
 import org.simplelive.android.clear
 import org.simplelive.android.publicMessage
-import org.simplelive.bridge.BiliCredentials
+import org.simplelive.bridge.AccountStore
 import org.simplelive.bridge.RequestSlot
-import org.simplelive.bridge.DouyinCredentials
-import org.simplelive.bridge.DouyinCredentials.Status
-import uniffi.simple_live_ffi.BiliCode
-import uniffi.simple_live_ffi.BiliState
+import uniffi.simple_live_ffi.AccountSnapshot
+import uniffi.simple_live_ffi.AccountStateKind
 import uniffi.simple_live_ffi.LiveException
-import uniffi.simple_live_ffi.biliSignOut
-import uniffi.simple_live_ffi.biliDisplayName
+import uniffi.simple_live_ffi.QrCodeData
+import uniffi.simple_live_ffi.QrPollStatus
+import uniffi.simple_live_ffi.WebLoginConfig
+import uniffi.simple_live_ffi.accountWebConfig
 
-private enum class Prompt { LOGIN, COOKIE, VISITOR, CLEAR_VISITOR, LOGOUT, FORGET }
+private enum class PromptKind { LOGIN, COOKIE, LOGOUT }
 
-/** 二维码、确认句柄只在前台账号页有效，离开后需要用户重新发起。 */
-private class LoginPanel(private val app: MobileApp) {
-    private val credentials = BiliCredentials(app)
+private data class PromptState(val site: String, val kind: PromptKind)
+private data class WebLoginState(val site: String, val config: WebLoginConfig, val qrMode: Boolean)
+
+private fun platformTitle(site: String): String =
+    platforms[site]?.first ?: site
+
+private fun snapshotLabel(snapshot: AccountSnapshot): String = when (snapshot.state) {
+    AccountStateKind.LOGGED_OUT -> "未登录"
+    AccountStateKind.VERIFYING -> snapshot.displayName?.let { "$it · 正在验证…" } ?: "正在验证…"
+    AccountStateKind.AUTHENTICATED -> if (snapshot.visitorOnly) {
+        snapshot.displayName ?: "自定义访客 ttwid"
+    } else {
+        "${snapshot.displayName ?: "已登录"} · 已登录"
+    }
+    AccountStateKind.PENDING_RETRY -> snapshot.displayName?.let { "$it · 网络异常，待重试" } ?: "网络异常，待重试"
+    AccountStateKind.EXPIRED -> snapshot.displayName?.let { "$it · 登录已失效，请重新登录" } ?: "登录已失效，请重新登录"
+    AccountStateKind.STORAGE_UNAVAILABLE -> "无法访问安全存储"
+}
+
+/** 统一四平台账号管理状态机：登录即加密保存、启动/回到前台自动校验、退出一步清空。 */
+private class AccountPanel(private val app: MobileApp) {
     private val requests = RequestSlot()
     private val main = Handler(Looper.getMainLooper())
     private val poll = Runnable { checkCode() }
     private var resumed = false
     private val active get() = resumed && app.session == null
 
-    var signedIn by mutableStateOf<Boolean?>(null)
+    var snapshots by mutableStateOf(AccountStore.snapshots())
         private set
     var busy by mutableStateOf(false)
         private set
     var status by mutableStateOf("")
         private set
-    var code by mutableStateOf<BiliCode?>(null)
+    var qrSite by mutableStateOf<String?>(null)
+        private set
+    var qrCode by mutableStateOf<QrCodeData?>(null)
         private set
     var limited by mutableStateOf(false)
         private set
-    var prompt by mutableStateOf<Prompt?>(null)
-    var web by mutableStateOf(false)
-    var displayName by mutableStateOf<String?>(null)
-        private set
-    var visitor by mutableStateOf<Status?>(null)
-        private set
+    var prompt by mutableStateOf<PromptState?>(null)
+    var web by mutableStateOf<WebLoginState?>(null)
+
+    private val listener: (List<AccountSnapshot>) -> Unit = { next ->
+        snapshots = next
+    }
+
+    fun snapshot(site: String): AccountSnapshot =
+        snapshots.firstOrNull { it.site == site } ?: AccountStore.snapshot(site)
 
     fun resume() {
         resumed = true
-        signedIn = null
-        submit("正在读取登录状态…") {
-            requests.run({ biliDisplayName() to DouyinCredentials.status(app) }, ::failed) { (name, state) ->
-                visitor = state
-                finish("", name != null)
-            }
-        }
+        AccountStore.addListener(listener)
+        AccountStore.retryPending(app)
     }
 
     fun pause() {
         resumed = false
+        AccountStore.removeListener(listener)
         prompt = null
         finish("")
     }
@@ -97,121 +115,134 @@ private class LoginPanel(private val app: MobileApp) {
         work()
     }
 
-    private fun finish(message: String, loggedIn: Boolean? = signedIn) {
+    private fun finish(message: String) {
         main.removeCallbacks(poll)
         requests.cancel()
-        code?.clear()
-        code = null
-        signedIn = loggedIn
-        if (loggedIn == true) {
-            displayName = biliDisplayName()
-            web = false
-        } else displayName = null
+        qrCode?.clear()
+        qrCode = null
+        qrSite = null
         busy = false
         status = message
     }
 
     private fun failed(error: Throwable) {
         if (error is LiveException.RateLimited) limited = true
-        finish(when (error) {
-            is LiveException.Expired -> "登录已过期，请重新登录"
-            is LiveException.Malformed -> "无法核验账号，请检查登录信息"
-            is LiveException.Storage -> "无法访问本机的安全存储"
-            else -> error.publicMessage()
-        })
+        finish(
+            when (error) {
+                is LiveException.Expired -> "登录已失效，请重新登录"
+                is LiveException.InvalidInput -> "Cookie 缺少必需字段或格式有误"
+                is LiveException.Malformed -> "无法核验账号，请检查登录信息"
+                is LiveException.Storage -> "无法访问本机安全存储"
+                is LiveException.Unsupported -> "当前平台暂不支持此登录方式"
+                else -> error.publicMessage()
+            }
+        )
     }
 
-    fun openWeb() {
+    fun openWeb(site: String, qrMode: Boolean) {
+        val cfg = runCatching { accountWebConfig(site) }.getOrElse {
+            status = "暂时无法加载登录配置"
+            return
+        }
         status = ""
         prompt = null
-        web = true
+        web = WebLoginState(site, cfg, qrMode)
     }
 
-    fun verify(input: ByteArray) {
+    fun loginWithCookie(site: String, input: ByteArray) {
         if (!active || busy || limited) {
             input.fill(0)
             return
         }
-        submit("正在核验哔哩哔哩账号…") {
-            requests.run({ it.biliVerifyCookie(input) }, ::failed, discard = { it.close() },
-                release = { input.fill(0) }) { pending ->
-                pending.use {
-                    if (active) runCatching { it.accept() }.fold({ finish("本次会话已登录", true) }, ::failed)
-                }
+        val title = platformTitle(site)
+        submit("正在核验${title}账号…") {
+            requests.run(
+                work = { req -> AccountStore.loginCookie(app, req, site, input) },
+                failed = ::failed,
+                release = { input.fill(0) },
+            ) { snap ->
+                web = null
+                finish("已登录并自动保存：${snap.displayName.orEmpty()}")
             }
         }
     }
 
-    fun configureVisitor(input: ByteArray?) {
-        if (!active || busy) {
-            input?.fill(0)
+    fun beginQr(site: String) {
+        val cfg = runCatching { accountWebConfig(site) }.getOrNull()
+        if (cfg == null || !cfg.nativeQr) {
+            openWeb(site, qrMode = true)
             return
         }
-        submit("正在更新抖音配置…") {
-            requests.run({
-                if (input == null) DouyinCredentials.clear(app) else DouyinCredentials.save(app, input)
-                DouyinCredentials.status(app)
-            }, { error ->
-                finish(if (error is LiveException.InvalidInput) "请输入单个有效的 ttwid"
-                    else "无法更新本机加密配置，请稍后再试")
-            }, release = { input?.fill(0) }) {
-                visitor = it
-                finish(if (it == Status.CUSTOM) "已加密保存，下次进房时使用" else "已恢复默认访客")
+        submit("正在获取二维码…") {
+            requests.run(
+                work = { req -> AccountStore.beginQr(req, site) },
+                failed = ::failed,
+                discard = { it.clear() },
+            ) { result ->
+                if (!active) return@run result.clear()
+                qrSite = site
+                qrCode = result
+                status = "请使用${platformTitle(site)}客户端扫码"
+                main.postDelayed(poll, 3_000)
             }
         }
     }
 
-    fun begin() = submit("正在获取二维码…") {
-        requests.run({ it.biliBegin() }, ::failed, discard = { it.clear() }) { result ->
-            if (!active) return@run result.clear()
-            code = result
-            status = "请使用哔哩哔哩客户端扫码"
-            main.postDelayed(poll, 3_000)
+    fun verify(site: String) {
+        submit("正在刷新验证${platformTitle(site)}账号…") {
+            requests.run(
+                work = { req -> AccountStore.verify(app, req, site) },
+                failed = ::failed,
+            ) { snap ->
+                finish(
+                    if (snap.state == AccountStateKind.AUTHENTICATED) {
+                        "验证通过：${snap.displayName.orEmpty()}"
+                    } else {
+                        snapshotLabel(snap)
+                    }
+                )
+            }
+        }
+    }
+
+    fun signOut(site: String) {
+        prompt = null
+        submit("正在退出${platformTitle(site)}账号…") {
+            requests.run(
+                work = { AccountStore.signOut(app, site) },
+                failed = ::failed,
+            ) {
+                finish("已退出并清除本机保存的${platformTitle(site)}凭据")
+            }
         }
     }
 
     fun cancel() {
-        web = false
+        web = null
         finish("")
     }
 
     private fun checkCode() {
-        val current = code ?: return
+        val current = qrCode ?: return
+        val site = qrSite ?: return
         if (!active) return cancel()
-        requests.run({ it.biliPoll(current.login) }, ::failed) { result ->
-            if (!active || current !== code) return@run
+        requests.run(
+            work = { req -> AccountStore.pollQr(app, req, current.session, site) },
+            failed = ::failed,
+        ) { result ->
+            if (!active || current !== qrCode) return@run
             when (result) {
-                BiliState.WAITING, BiliState.SCANNED -> {
-                    if (result == BiliState.SCANNED) status = "已扫码，请在手机上确认登录"
+                QrPollStatus.WAITING, QrPollStatus.SCANNED -> {
+                    if (result == QrPollStatus.SCANNED) status = "已扫码，请在手机上确认登录"
                     main.postDelayed(poll, 3_000)
                 }
-                BiliState.EXPIRED -> finish("二维码已过期，请重新扫码")
-                BiliState.CONFIRMED -> runCatching { current.login.accept() }
-                    .fold({ finish("本次会话已登录", true) }, ::failed)
+                QrPollStatus.EXPIRED -> finish("二维码已过期，请重新扫码")
+                QrPollStatus.CONFIRMED -> {
+                    val snap = AccountStore.snapshot(site)
+                    finish("已登录并自动保存：${snap.displayName.orEmpty()}")
+                }
             }
         }
-    }
-
-    fun restore() = submit("正在核验保存的账号…") {
-        requests.run(credentials::restore, ::failed, discard = { it?.close() }) { pending ->
-            if (pending == null) return@run finish("本机未保存登录信息")
-            pending.use {
-                if (active) runCatching { it.accept() }.fold({ finish("已恢复登录", true) }, ::failed)
-            }
-        }
-    }
-
-    fun save() = submit("正在加密保存…") {
-        requests.run(credentials::save, ::failed) { finish("已加密保存到本机") }
-    }
-
-    fun signOut() = submit("正在退出账号…") {
-        requests.run({ biliSignOut() }, ::failed) { finish("已退出账号，已保存的登录信息仍可手动恢复", false) }
-    }
-
-    fun forget() = submit("正在删除登录信息…") {
-        prompt = null
-        requests.run(credentials::forget, ::failed) { finish("已删除本机保存的登录信息", false) }
     }
 }
 
@@ -220,7 +251,7 @@ private class LoginPanel(private val app: MobileApp) {
 internal fun Accounts(app: MobileApp, back: () -> Unit) {
     val host = checkNotNull(LocalActivity.current)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val account = remember(app) { LoginPanel(app) }
+    val account = remember(app) { AccountPanel(app) }
     DisposableEffect(host, lifecycle, account) {
         val protect = host.window.attributes.flags and FLAG_SECURE == 0
         if (protect) host.window.addFlags(FLAG_SECURE)
@@ -235,151 +266,181 @@ internal fun Accounts(app: MobileApp, back: () -> Unit) {
             if (protect) host.window.clearFlags(FLAG_SECURE)
         }
     }
-    if (account.web) {
+    account.web?.let { state ->
         BackHandler { account.cancel() }
-        BiliWebLogin(account.busy, account.limited, account.status, account::cancel, account::verify) {
-            account.cancel()
-            account.begin()
-        }
+        PlatformWebLogin(
+            config = state.config,
+            siteName = platformTitle(state.site),
+            qrMode = state.qrMode,
+            busy = account.busy,
+            limited = account.limited,
+            status = account.status,
+            back = account::cancel,
+            verify = { bytes -> account.loginWithCookie(state.site, bytes) },
+            nativeQr = if (state.config.nativeQr) {
+                {
+                    account.cancel()
+                    account.beginQr(state.site)
+                }
+            } else null,
+        )
         return
     }
-    // 在窄屏和折叠分区中，操作后无需滚到全部站点下方才能看到验证结果。
     SettingsPage("账号管理", back, belowTitle = {
         if (account.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (account.status.isNotEmpty()) {
-            Text(account.status,
+            Text(
+                account.status,
                 Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
                     .semantics { liveRegion = LiveRegionMode.Polite },
-                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
-        }
-    }) {
-        Text("哔哩哔哩的部分高清线路需要登录。可选画质以直播间实际提供的线路为准。",
-            Modifier.padding(12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-        OptionGroup("站点账号") {
-            platforms.forEach { (id, platform) ->
-                val signedIn = account.signedIn == true
-                val subtitle = when (id) {
-                    "bilibili" -> when (account.signedIn) {
-                        true -> account.displayName ?: "已登录"
-                        false -> "未登录"
-                        null -> if (account.busy) "正在读取" else "点击重试"
-                    }
-                    "douyin" -> when (account.visitor) {
-                        Status.CUSTOM -> "已自定义 ttwid"
-                        Status.DEFAULT -> "使用默认访客"
-                        Status.UNAVAILABLE -> "配置不可用，点击重新配置或清除"
-                        null -> "正在读取"
-                    }
-                    else -> "无需登录"
-                }
-                val action: (() -> Unit)? = when (id) {
-                    "bilibili" -> ({
-                        when (account.signedIn) {
-                            null -> account.resume()
-                            true -> account.prompt = Prompt.LOGOUT
-                            false -> account.prompt = Prompt.LOGIN
-                        }
-                    })
-                    "douyin" -> ({ account.prompt = Prompt.VISITOR })
-                    else -> null
-                }
-                ListItem(
-                    headlineContent = { Text(platform.first) }, supportingContent = { Text(subtitle) },
-                    leadingContent = { Image(painterResource(platform.second), null, Modifier.size(36.dp)) },
-                    modifier = if (action == null) Modifier else Modifier.clickable(enabled = !account.busy, onClick = action),
-                    trailingContent = {
-                        when {
-                            id == "bilibili" && signedIn -> Icon(Icons.AutoMirrored.Outlined.ExitToApp, "退出登录")
-                            id == "douyin" && account.visitor in listOf(Status.CUSTOM, Status.UNAVAILABLE) ->
-                                IconButton(enabled = !account.busy, onClick = { account.prompt = Prompt.CLEAR_VISITOR }) {
-                                    Icon(Icons.Outlined.Delete, "清除自定义 ttwid")
-                                }
-                            action != null -> Icon(Icons.Outlined.ChevronRight, null)
-                        }
-                    },
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                )
-                if (id == "bilibili" && account.signedIn != null) {
-                    FlowRow(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (signedIn) {
-                            OutlinedButton(enabled = !account.busy, onClick = account::save) { Text("加密保存") }
-                        } else {
-                            Button(enabled = !account.busy, onClick = { account.prompt = Prompt.LOGIN }) { Text("登录") }
-                            OutlinedButton(enabled = !account.busy && !account.limited, onClick = account::restore) { Text("恢复登录") }
-                        }
-                        TextButton(enabled = !account.busy, onClick = { account.prompt = Prompt.FORGET }) { Text("删除保存") }
-                    }
-                    HorizontalDivider()
-                }
-            }
-        }
-        Text("哔哩哔哩登录默认仅本次会话有效。选择加密保存后，可在本机手动恢复。退出账号会保留保存项。",
-            Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-    fun dismiss() { account.prompt = null }
-    when (val prompt = account.prompt) {
-        Prompt.LOGIN -> AlertDialog(
-            onDismissRequest = ::dismiss,
-            title = { Text("登录哔哩哔哩") },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    if (account.limited) Text("请求过于频繁，请稍后重新打开账号管理。")
-                    else {
-                        MenuLink(Icons.Outlined.Language, "网页登录", "在哔哩哔哩官方页面登录", action = account::openWeb)
-                        MenuLink(Icons.Outlined.QrCode, "扫码登录", "使用哔哩哔哩客户端扫描二维码") {
-                            dismiss()
-                            account.begin()
-                        }
-                        MenuLink(Icons.Outlined.Key, "Cookie 登录", "手动输入本人账号的 Cookie") {
-                            account.prompt = Prompt.COOKIE
-                        }
-                    }
-                }
-            }, confirmButton = { TextButton(onClick = ::dismiss) { Text("取消") } },
-        )
-        Prompt.COOKIE, Prompt.VISITOR -> CredentialInput(prompt == Prompt.VISITOR, ::dismiss) {
-            dismiss()
-            if (prompt == Prompt.VISITOR) account.configureVisitor(it) else account.verify(it)
-        }
-        Prompt.LOGOUT, Prompt.FORGET, Prompt.CLEAR_VISITOR -> {
-            val (title, message) = when (prompt) {
-                Prompt.LOGOUT -> "退出哔哩哔哩账号？" to "退出后使用访客模式，已加密保存的登录信息仍可手动恢复。"
-                Prompt.FORGET -> "删除保存的登录信息？" to "将删除本机保存的哔哩哔哩登录信息，并退出当前账号。"
-                else -> "清除自定义 ttwid？" to "删除本机的抖音配置，后续进房使用默认访客。"
-            }
-            AlertDialog(
-                onDismissRequest = ::dismiss, title = { Text(title) }, text = { Text(message) },
-                dismissButton = { TextButton(onClick = ::dismiss) { Text("取消") } },
-                confirmButton = {
-                    TextButton(onClick = {
-                        dismiss()
-                        when (prompt) {
-                            Prompt.LOGOUT -> account.signOut()
-                            Prompt.FORGET -> account.forget()
-                            else -> account.configureVisitor(null)
-                        }
-                    }) { Text("确定") }
-                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.primary,
             )
         }
-        null -> Unit
+    }) {
+        Text(
+            "全部平台支持网页登录、扫码登录与 Cookie 登录。登录后自动加密保存，每次启动自动完成验证。",
+            Modifier.padding(12.dp),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OptionGroup("站点账号") {
+            platforms.entries.forEachIndexed { index, (id, platform) ->
+                val snap = account.snapshot(id)
+                val loggedIn = snap.state == AccountStateKind.AUTHENTICATED
+                val needsRetry = snap.state == AccountStateKind.PENDING_RETRY ||
+                    snap.state == AccountStateKind.STORAGE_UNAVAILABLE
+                ListItem(
+                    headlineContent = { Text(platform.first) },
+                    supportingContent = { Text(snapshotLabel(snap)) },
+                    leadingContent = { Image(painterResource(platform.second), null, Modifier.size(36.dp)) },
+                    modifier = Modifier.clickable(enabled = !account.busy) {
+                        account.prompt = PromptState(
+                            id,
+                            if (loggedIn) PromptKind.LOGOUT else PromptKind.LOGIN,
+                        )
+                    },
+                    trailingContent = { Icon(Icons.Outlined.ChevronRight, null) },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                )
+                FlowRow(
+                    Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (loggedIn) {
+                        OutlinedButton(
+                            enabled = !account.busy,
+                            onClick = { account.verify(id) },
+                        ) { Text("刷新验证") }
+                        TextButton(
+                            enabled = !account.busy,
+                            onClick = { account.prompt = PromptState(id, PromptKind.LOGOUT) },
+                        ) { Text("退出登录") }
+                    } else if (needsRetry) {
+                        Button(
+                            enabled = !account.busy,
+                            onClick = { account.verify(id) },
+                        ) { Text("重新验证") }
+                        OutlinedButton(
+                            enabled = !account.busy,
+                            onClick = { account.prompt = PromptState(id, PromptKind.LOGIN) },
+                        ) { Text("重新登录") }
+                        TextButton(
+                            enabled = !account.busy,
+                            onClick = { account.prompt = PromptState(id, PromptKind.LOGOUT) },
+                        ) { Text("退出登录") }
+                    } else {
+                        Button(
+                            enabled = !account.busy,
+                            onClick = { account.prompt = PromptState(id, PromptKind.LOGIN) },
+                        ) { Text("登录") }
+                    }
+                }
+                if (index < platforms.size - 1) HorizontalDivider()
+            }
+        }
+        Text(
+            "凭据通过 AndroidKeyStore AES-256-GCM 加密保存在本机应用私有目录，不随系统备份或列表导出。",
+            Modifier.padding(12.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
-    account.code?.let { qr ->
+
+    fun dismiss() { account.prompt = null }
+    when (val current = account.prompt) {
+        null -> Unit
+        else -> {
+            val title = platformTitle(current.site)
+            when (current.kind) {
+                PromptKind.LOGIN -> AlertDialog(
+                    onDismissRequest = ::dismiss,
+                    title = { Text("登录$title") },
+                    text = {
+                        Column(Modifier.verticalScroll(rememberScrollState())) {
+                            if (account.limited) {
+                                Text("请求过于频繁，请稍后重新打开账号管理。")
+                            } else {
+                                MenuLink(
+                                    Icons.Outlined.Language,
+                                    "网页登录",
+                                    "在${title}官方页面登录",
+                                ) { account.openWeb(current.site, qrMode = false) }
+                                MenuLink(
+                                    Icons.Outlined.QrCode,
+                                    "扫码登录",
+                                    if (current.site == "bilibili") "使用${title}客户端扫描二维码"
+                                    else "打开${title}官方登录页扫码",
+                                ) {
+                                    dismiss()
+                                    account.beginQr(current.site)
+                                }
+                                MenuLink(
+                                    Icons.Outlined.Key,
+                                    "Cookie 登录",
+                                    if (current.site == "douyin") "输入完整 Cookie 或单个访客 ttwid"
+                                    else "手动输入本人账号的 Cookie",
+                                ) {
+                                    account.prompt = PromptState(current.site, PromptKind.COOKIE)
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = { TextButton(onClick = ::dismiss) { Text("取消") } },
+                )
+                PromptKind.COOKIE -> CredentialInput(current.site, title, ::dismiss) { bytes ->
+                    dismiss()
+                    account.loginWithCookie(current.site, bytes)
+                }
+                PromptKind.LOGOUT -> AlertDialog(
+                    onDismissRequest = ::dismiss,
+                    title = { Text("退出${title}账号？") },
+                    text = { Text("将退出当前账号并清除本机加密保存的${title}凭据。") },
+                    dismissButton = { TextButton(onClick = ::dismiss) { Text("取消") } },
+                    confirmButton = {
+                        TextButton(onClick = { account.signOut(current.site) }) { Text("退出登录") }
+                    },
+                )
+            }
+        }
+    }
+
+    account.qrCode?.let { qr ->
+        val title = account.qrSite?.let(::platformTitle).orEmpty()
         AlertDialog(
             properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
             onDismissRequest = account::cancel,
-            title = { Text("哔哩哔哩扫码登录") },
+            title = { Text("${title}扫码登录") },
             text = {
-                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-                    horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(
+                    Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
                     AndroidView(
                         factory = { CodeView(host) },
                         modifier = Modifier.widthIn(max = 224.dp).fillMaxWidth().aspectRatio(1f),
                         onReset = null,
-                        onRelease = { it.code = null },
-                        update = { it.code = qr },
+                        onRelease = { it.qrData = null },
+                        update = { it.qrData = qr },
                     )
                     Text(account.status, Modifier.padding(top = 12.dp))
                 }
@@ -390,20 +451,35 @@ internal fun Accounts(app: MobileApp, back: () -> Unit) {
 }
 
 @Composable
-private fun CredentialInput(visitor: Boolean, close: () -> Unit, submit: (ByteArray) -> Unit) {
-    // 不使用 rememberSaveable，返回、切后台及销毁页面时丢弃输入。
+private fun CredentialInput(
+    site: String,
+    title: String,
+    close: () -> Unit,
+    submit: (ByteArray) -> Unit,
+) {
     var input by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
-    val limit = if (visitor) 1030 else 16384
+    val limit = 16384
+    val description = when (site) {
+        "bilibili" -> "请输入本人哔哩哔哩账号的 Cookie（需包含 SESSDATA）。验证后自动加密保存。"
+        "douyu" -> "请输入本人斗鱼账号的 Cookie（需包含 acf_uid 与 acf_auth）。验证后自动加密保存。"
+        "huya" -> "请输入本人虎牙账号的 Cookie（需包含 yyuid 与 udb_passdata 或 udb_biztoken）。验证后自动加密保存。"
+        "douyin" -> "请输入本人抖音账号的完整 Cookie（需包含 sessionid），或单个访客 ttwid。验证后自动加密保存。"
+        else -> "请输入 Cookie。"
+    }
     AlertDialog(
-        onDismissRequest = close, properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
-        title = { Text(if (visitor) "配置抖音 ttwid" else "哔哩哔哩 Cookie 登录") },
+        onDismissRequest = close,
+        properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
+        title = { Text("$title Cookie 登录") },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(if (visitor) "只填写 ttwid 的值，或以 ttwid= 开头的单个字段。加密保存在本机，启动时自动恢复。"
-                    else "请输入本人哔哩哔哩账号的 Cookie，需包含 SESSDATA。仅用于向哔哩哔哩核验身份和获取播放线路。")
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(description)
                 OutlinedTextField(
-                    input, { value ->
+                    input,
+                    { value ->
                         if (value.length <= limit && value.none(Char::isISOControl)) {
                             input = value
                             error = null
@@ -412,21 +488,29 @@ private fun CredentialInput(visitor: Boolean, close: () -> Unit, submit: (ByteAr
                             error = "内容过长或含换行、控制字符"
                         }
                     },
-                    Modifier.fillMaxWidth(), label = { Text(if (visitor) "ttwid" else "Cookie") },
-                    singleLine = true, isError = error != null,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                    Modifier.fillMaxWidth(),
+                    label = { Text("Cookie") },
+                    singleLine = true,
+                    isError = error != null,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        autoCorrectEnabled = false,
+                    ),
                     visualTransformation = PasswordVisualTransformation(),
                 )
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                Text("不要向他人发送这些信息。账号配置不会随备份或列表同步。", style = MaterialTheme.typography.bodySmall)
+                Text(
+                    "不要向他人发送这些信息。账号凭据不会随备份或列表导出。",
+                    style = MaterialTheme.typography.bodySmall,
+                )
             }
         },
         confirmButton = {
             TextButton(enabled = input.isNotBlank(), onClick = {
-                val bytes = input.trim().toByteArray()
+                val bytes = input.trim().toByteArray(Charsets.UTF_8)
                 input = ""
                 submit(bytes)
-            }) { Text(if (visitor) "加密保存并使用" else "验证并登录") }
+            }) { Text("验证并登录") }
         },
         dismissButton = { TextButton(onClick = close) { Text("取消") } },
     )

@@ -220,12 +220,18 @@ async fn http_round_trip_matches_flutter_arrays_and_keeps_overlay_pending() {
     let history = json!([{"id":"huya_test", "roomId":"test", "siteId":"huya", "userName":"乙",
         "face":"", "updateTime":"2026-05-01 12:00:00.123456"}]);
     let account = json!({"cookie": "SESSDATA=sample%2Fok==; DedeUserID=42"});
+    let douyu_account = json!({"cookie": "acf_uid=42; acf_auth=sample"});
+    let huya_account = json!({"cookie": "yyuid=123; udb_passdata=sample"});
+    let douyin_account = json!({"cookie": "sessionid=sample; ttwid=tt"});
     for (kind, data, overlay, expected_overlay) in [
         (Kind::Favorites, follow, true, true),
         (Kind::Tags, tags, true, true),
         (Kind::History, history, false, false),
         (Kind::Keywords, json!(["示例"]), false, false),
         (Kind::BiliAccount, account, true, false),
+        (Kind::DouyuAccount, douyu_account, true, false),
+        (Kind::HuyaAccount, huya_account, true, false),
+        (Kind::DouyinAccount, douyin_account, true, false),
     ] {
         let bytes = data.to_string().into_bytes();
         client::transmit(&device, address, kind, bytes.clone(), overlay, &stop)
@@ -236,6 +242,9 @@ async fn http_round_trip_matches_flutter_arrays_and_keeps_overlay_pending() {
         assert_eq!(message.kind, kind);
         assert_eq!(message.data, bytes);
         assert_eq!(message.overlay, expected_overlay);
+        if kind.is_account() {
+            assert!(extract_account_cookie(kind, &message.data).is_some());
+        }
         if kind == Kind::BiliAccount {
             assert_eq!(
                 extract_bili_cookie(&message.data)

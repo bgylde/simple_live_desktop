@@ -156,14 +156,16 @@ impl Home {
                             .child(btn("发送并覆盖", Command::Deliver(list, true))),
                     )
                 }
-                Command::SendAccount => {
+                Command::SendAccount(site) => {
                     let Some(peer) = &r.peer else { return root };
                     (
                         format!(
-                            "通过局域网明文 HTTP 向 {}（{}）发送当前哔哩哔哩账号？请确认处于可信局域网。",
-                            peer.name, peer.address
+                            "通过局域网明文 HTTP 向 {}（{}）发送当前{}账号？请确认处于可信局域网。",
+                            peer.name,
+                            peer.address,
+                            site.display_name()
                         ),
-                        bar.child(btn("确认发送账号", Command::DeliverAccount)),
+                        bar.child(btn("确认发送账号", Command::DeliverAccount(site))),
                     )
                 }
                 Command::Upload => {
@@ -190,11 +192,12 @@ impl Home {
             );
         }
         if let Some((source, session)) = &r.pending_account {
+            let site_name = session.site().display_name();
             return root.child(
                 self.sync_card()
-                    .child(format!("{source} · 哔哩哔哩账号"))
+                    .child(format!("{source} · {site_name}账号"))
                     .child(format!(
-                        "收到哔哩哔哩账号：{}。确认切换为当前登录账号？默认仅本次会话有效，可在设置中加密保存。",
+                        "收到{site_name}账号：{}。确认切换为当前登录账号并自动加密保存到本机？",
                         session.name()
                     ))
                     .child(
@@ -296,7 +299,7 @@ impl Home {
                     .child(
                         row()
                             .child(btn(
-                                if item.kind == Kind::BiliAccount {
+                                if item.kind.is_account() {
                                     "核验并确认"
                                 } else {
                                     "预览收到的数据"
@@ -323,7 +326,14 @@ impl Home {
             ] {
                 send = send.child(btn(name, Command::Send(list)));
             }
-            send = send.child(btn("哔哩哔哩账号", Command::SendAccount));
+            for (site, name) in [
+                (SiteId::Bilibili, "哔哩哔哩账号"),
+                (SiteId::Douyu, "斗鱼账号"),
+                (SiteId::Huya, "虎牙账号"),
+                (SiteId::Douyin, "抖音账号"),
+            ] {
+                send = send.child(btn(name, Command::SendAccount(site)));
+            }
             root = root.child(
                 self.sync_card()
                     .child(

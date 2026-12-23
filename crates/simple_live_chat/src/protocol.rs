@@ -27,14 +27,14 @@ impl Wire {
         }
     }
 
-    pub(super) fn registration(self, room: u64, key: &str, buvid: &str) -> Vec<u8> {
+    pub(super) fn registration(self, room: u64, uid: u64, key: &str, buvid: &str) -> Vec<u8> {
         let compression = match self {
             Self::Current => 3,
             #[cfg(test)]
             Self::Uwp => 2,
         };
         let auth = serde_json::json!({
-            "uid": 0, "roomid": room, "protover": compression,
+            "uid": uid, "roomid": room, "protover": compression,
             "key": key, "platform": "web", "type": 2, "buvid": buvid,
         });
         encode(self.header(), 7, auth.to_string().as_bytes())

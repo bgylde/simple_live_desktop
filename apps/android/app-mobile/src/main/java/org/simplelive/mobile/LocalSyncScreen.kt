@@ -33,18 +33,18 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import org.simplelive.android.Exchange
 import org.simplelive.android.publicMessage
+import org.simplelive.bridge.AccountStore
 import org.simplelive.bridge.RequestSlot
+import uniffi.simple_live_ffi.AccountStateKind
 import uniffi.simple_live_ffi.Collection as Kind
 import uniffi.simple_live_ffi.LanDeviceInfo
-import uniffi.simple_live_ffi.LanIncoming
+import uniffi.simple_live_ffi.LanIncomingV2
 import uniffi.simple_live_ffi.LanPeer
 import uniffi.simple_live_ffi.LanPendingInfo
 import uniffi.simple_live_ffi.LanReceiver
 import uniffi.simple_live_ffi.LanStatus
 import uniffi.simple_live_ffi.LiveException
-import uniffi.simple_live_ffi.LiveLibrary
 import uniffi.simple_live_ffi.SiteRequest
-import uniffi.simple_live_ffi.biliSignedIn
 import uniffi.simple_live_ffi.startLanReceiver
 
 private fun platformIcon(platform: String): ImageVector = when (platform.lowercase()) {
@@ -163,7 +163,7 @@ private class LocalLanController(private val app: MobileApp) {
         reading = true
         val epoch = generation
         app.library.run(
-            work = { db -> session.receiveNext(db) },
+            work = { db -> session.receiveNextV2(db) },
             failed = {
                 if (epoch == generation) {
                     reading = false
@@ -173,24 +173,24 @@ private class LocalLanController(private val app: MobileApp) {
             },
             discard = { incoming ->
                 when (incoming) {
-                    is LanIncoming.List -> incoming.summary.plan.close()
-                    is LanIncoming.BiliAccount -> incoming.account.close()
+                    is LanIncomingV2.List -> incoming.summary.plan.close()
+                    is LanIncomingV2.Account -> incoming.account.close()
                     null -> Unit
                 }
             },
         ) { incoming ->
             if (epoch != generation || !active || receiver !== session) {
                 when (incoming) {
-                    is LanIncoming.List -> incoming.summary.plan.close()
-                    is LanIncoming.BiliAccount -> incoming.account.close()
+                    is LanIncomingV2.List -> incoming.summary.plan.close()
+                    is LanIncomingV2.Account -> incoming.account.close()
                     null -> Unit
                 }
                 return@run
             }
             reading = false
             when (incoming) {
-                is LanIncoming.List -> exchange.preview(incoming.summary)
-                is LanIncoming.BiliAccount -> exchange.confirmBiliAccount(incoming.account)
+                is LanIncomingV2.List -> exchange.preview(incoming.summary)
+                is LanIncomingV2.Account -> exchange.confirmSiteAccount(incoming.account)
                 null -> Unit
             }
             poll()
@@ -475,8 +475,14 @@ private enum class SyncAction(val label: String) {
     FOLLOW("关注列表"),
     HISTORY("观看记录"),
     WORDS("弹幕屏蔽词"),
-    BILI("哔哩哔哩账号"),
 }
+
+private val ACCOUNT_SYNC_ITEMS = listOf(
+    "bilibili" to "哔哩哔哩账号",
+    "douyu" to "斗鱼账号",
+    "huya" to "虎牙账号",
+    "douyin" to "抖音账号",
+)
 
 /** 对齐 dart_simple_live 的 SyncDevicePage。 */
 @Composable
@@ -489,7 +495,7 @@ internal fun SyncDeviceScreen(
     val request = remember { RequestSlot() }
     var busy by remember { mutableStateOf(false) }
     var pendingOverlay by remember { mutableStateOf<SyncAction?>(null) }
-    var confirmBili by remember { mutableStateOf(false) }
+    var confirmAccount by remember { mutableStateOf<Pair<String, String>?>(null) }
     val host = LocalActivity.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
 
@@ -521,7 +527,6 @@ internal fun SyncDeviceScreen(
                         SyncAction.FOLLOW -> req.sendFollowAndTags(peer, db, overlay)
                         SyncAction.HISTORY -> req.sendListWithOverlay(peer, db, Kind.HISTORY, overlay)
                         SyncAction.WORDS -> req.sendListWithOverlay(peer, db, Kind.KEYWORDS, overlay)
-                        SyncAction.BILI -> Unit
                     }
                 },
                 failed = { error ->
@@ -541,17 +546,17 @@ internal fun SyncDeviceScreen(
         }
     }
 
-    fun sendBili() {
-        confirmBili = false
+    fun sendAccount(site: String, label: String) {
+        confirmAccount = null
         if (busy) return
         busy = true
         request.run(
-            work = { req -> req.sendBiliAccount(peer) },
+            work = { req -> req.sendSiteAccount(peer, site) },
             failed = { error ->
                 busy = false
                 app.notice(
                     when (error) {
-                        is LiveException.NotFound -> "未登录哔哩哔哩"
+                        is LiveException.NotFound -> "未登录$label"
                         is LiveException.Expired -> "设备已变化，请返回重连"
                         else -> "同步失败，请检查对方接收状态"
                     }
@@ -559,7 +564,7 @@ internal fun SyncDeviceScreen(
             },
         ) {
             busy = false
-            app.notice("已发送哔哩哔哩账号，请在对方设备确认")
+            app.notice("已发送$label，请在对方设备确认")
         }
     }
 
@@ -590,12 +595,14 @@ internal fun SyncDeviceScreen(
             MenuLink(Icons.Outlined.Block, "同步弹幕屏蔽词", enabled = !busy) {
                 pendingOverlay = SyncAction.WORDS
             }
-            HorizontalDivider()
-            MenuLink(Icons.Outlined.AccountCircle, "同步哔哩哔哩账号", enabled = !busy) {
-                if (!runCatching { biliSignedIn() }.getOrDefault(false)) {
-                    app.notice("未登录哔哩哔哩")
-                } else {
-                    confirmBili = true
+            ACCOUNT_SYNC_ITEMS.forEach { (site, label) ->
+                HorizontalDivider()
+                MenuLink(Icons.Outlined.AccountCircle, "同步$label", enabled = !busy) {
+                    if (AccountStore.snapshot(site).state != AccountStateKind.AUTHENTICATED) {
+                        app.notice("未登录$label")
+                    } else {
+                        confirmAccount = site to label
+                    }
                 }
             }
         }
@@ -625,7 +632,7 @@ internal fun SyncDeviceScreen(
         )
     }
 
-    if (confirmBili) {
+    confirmAccount?.let { (site, label) ->
         DisposableEffect(host) {
             val protect = host != null && host.window.attributes.flags and FLAG_SECURE == 0
             if (protect) host?.window?.addFlags(FLAG_SECURE)
@@ -633,11 +640,11 @@ internal fun SyncDeviceScreen(
         }
         AlertDialog(
             properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
-            onDismissRequest = { confirmBili = false },
-            title = { Text("同步哔哩哔哩账号") },
+            onDismissRequest = { confirmAccount = null },
+            title = { Text("同步$label") },
             text = { Text("将以明文 HTTP 发送当前登录账号至 ${info.address}。仅在可信局域网中使用，是否继续？") },
-            dismissButton = { TextButton(onClick = { confirmBili = false }) { Text("取消") } },
-            confirmButton = { TextButton(onClick = ::sendBili) { Text("确认发送") } },
+            dismissButton = { TextButton(onClick = { confirmAccount = null }) { Text("取消") } },
+            confirmButton = { TextButton(onClick = { sendAccount(site, label) }) { Text("确认发送") } },
         )
     }
 }

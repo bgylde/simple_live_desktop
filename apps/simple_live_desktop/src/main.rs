@@ -129,6 +129,21 @@ fn desktop_window_options() -> WindowOptions {
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn main() -> anyhow::Result<()> {
+    // 独立 WebView 登录子进程必须在参数解析和 SQLite 打开前接管。
+    let mut raw_args = std::env::args_os().skip(1);
+    if raw_args
+        .next()
+        .is_some_and(|arg| arg == simple_live_weblogin::INTERNAL_FLAG)
+    {
+        let code = match (raw_args.next(), raw_args.next(), raw_args.next()) {
+            (Some(site), Some(mode), None) => match (site.to_str(), mode.to_str()) {
+                (Some(site), Some(mode)) => simple_live_weblogin::run_subprocess(site, mode),
+                _ => 1,
+            },
+            _ => 1,
+        };
+        std::process::exit(code);
+    }
     let Some(args) = cli::parse(std::env::args_os().skip(1))? else {
         return Ok(());
     };
@@ -179,10 +194,11 @@ fn main() -> anyhow::Result<()> {
     let prefs = Prefs::load(&store, site)?;
     // 临时资料目录、离线模式与命令行直达均不触发凭据读取。
     let normal_profile = login::startup_allowed(&args);
-    let form = settings::Form::new(store.player_defaults()?, writer.clone(), normal_profile);
-    let startup_login = normal_profile && store.setting(login::RESUME)?.as_deref() == Some("1");
-    let startup_douyu =
-        normal_profile && store.setting(settings::DOUYU_RESUME)?.as_deref() == Some("1");
+    let form = settings::Form::new(store.player_defaults()?, writer.clone());
+    let account = login::Account::new(
+        normal_profile,
+        normal_profile.then(|| login::default_accounts_dir(&dir)),
+    );
     let host = PlayerHost::default();
     let playback = host.clone();
     let db = Arc::new(Mutex::new(store));
@@ -217,11 +233,9 @@ fn main() -> anyhow::Result<()> {
                         window,
                         cx,
                     );
-                    if startup_login {
-                        home.restore_account(cx);
-                    }
-                    if startup_douyu {
-                        home.restore_douyu_cookie(cx);
+                    home.account = account;
+                    if normal_profile {
+                        home.restore_accounts(cx);
                     }
                     home.schedule_update_check(cx);
                     home
@@ -479,7 +493,7 @@ impl Home {
             updates: Default::default(),
             importing: false,
             exchange: Default::default(),
-            account: login::Account::new(separate.is_none() && args.data.is_none()),
+            account: login::Account::default(),
             remote: Default::default(),
             editing_list: false,
             favorites: Default::default(),
@@ -530,7 +544,11 @@ impl Home {
             })
             .detach();
         }
-        cx.on_release(|h, cx| h.account.clear(cx)).detach();
+        cx.on_release(|h, cx| {
+            h.close_cookie_dialog();
+            h.account.clear(cx);
+        })
+        .detach();
         if let Some(launch) = separate {
             home.start_separate(launch, cx);
         } else {

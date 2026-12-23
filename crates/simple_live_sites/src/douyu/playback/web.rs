@@ -354,10 +354,11 @@ pub(in crate::douyu) fn web_selection(
     room: &Room,
     requested: Option<&str>,
     alternatives_needed: bool,
+    account: Option<&crate::account::AccountSession>,
     cancel: &AtomicBool,
 ) -> SiteResult<Selection> {
     http::wait(cancel, async {
-        let (client, device) = browser::playback_client()?;
+        let (client, device) = browser::playback_client(account)?;
         let visitor = match device {
             Some(id) => id,
             None => {

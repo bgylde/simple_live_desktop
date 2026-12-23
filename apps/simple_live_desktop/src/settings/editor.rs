@@ -37,13 +37,11 @@ fn next_row(
 impl Home {
     pub(crate) fn select_setting(&mut self, row: Option<Row>) {
         if self.form.active == Some(Row::Account) && row != self.form.active {
+            self.close_cookie_dialog();
             self.account.leave_row();
         }
         if row != Some(Row::Keywords) {
             self.form.keyword_focus.clear();
-        }
-        if row != Some(Row::DouyuCookie) {
-            self.form.douyu_clear_focused = false;
         }
         self.form.active = row;
     }
@@ -65,6 +63,7 @@ impl Home {
         self.select_setting(None);
         self.form.show_log = false;
         self.read_settings(cx);
+        self.retry_pending_accounts(cx);
     }
 
     pub(crate) fn close_settings_editor(&mut self) {
@@ -168,9 +167,6 @@ impl Home {
                     Row::Keywords | Row::Limit | Row::FontSize => {
                         return self.begin_setting(row, w, cx);
                     }
-                    Row::DouyuCookie => {
-                        return self.update_douyu_cookie(douyu_cookie::Operation::Save, cx);
-                    }
                     Row::About => {
                         self.form.show_log = !self.form.show_log;
                         self.form.scroll.scroll_to_item(self.row_index(row));
@@ -197,10 +193,6 @@ impl Home {
                 self.form.keyword_focus.clear();
                 self.select_setting(Some(Row::Keywords));
                 self.edit_defaults(player, cx);
-            }
-            Command::ForgetDouyuCookie => {
-                self.select_setting(Some(Row::DouyuCookie));
-                self.update_douyu_cookie(douyu_cookie::Operation::Clear, cx);
             }
             Command::Project if !self.offline => cx.open_url(env!("CARGO_PKG_REPOSITORY")),
             Command::Releases if !self.offline => {
@@ -299,18 +291,6 @@ impl Home {
                 }
                 return true;
             }
-            "left" | "right" if row == Some(Row::DouyuCookie) => {
-                self.form.douyu_clear_focused = key == "right" && self.form.douyu.can_clear();
-                cx.notify();
-                return true;
-            }
-            "enter" | "space"
-                if row == Some(Row::DouyuCookie)
-                    && self.form.douyu_clear_focused
-                    && !event.is_held =>
-            {
-                Some(Action::Setting(Command::ForgetDouyuCookie))
-            }
             "home" | "end" | "tab" | "up" | "down" | "pageup" | "pagedown" => {
                 let count = ROWS.len() as i32;
                 let delta = match key {
@@ -361,11 +341,10 @@ impl Home {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use douyu_cookie::State;
     #[cfg(not(windows))]
     #[test]
     fn keyboard_skips_unsupported_settings_in_both_directions() {
-        let visible = rows(false, State::Empty);
+        let visible = rows(false);
         assert!(
             !visible
                 .clone()
@@ -384,17 +363,12 @@ mod tests {
 
     #[test]
     fn keyboard_follows_visible_accounts_in_both_directions() {
-        use Row::{Account, Danmaku, DouyuCookie, Muted};
-        for (hidden, state, expected) in [
-            (
-                false,
-                State::Empty,
-                &[Muted, Account, DouyuCookie, Danmaku][..],
-            ),
-            (false, State::Disabled, &[Muted, Account, Danmaku]),
-            (true, State::Disabled, &[Muted, Danmaku]),
+        use Row::{Account, Danmaku, Muted};
+        for (hidden, expected) in [
+            (false, &[Muted, Account, Danmaku][..]),
+            (true, &[Muted, Danmaku]),
         ] {
-            let visible = rows(hidden, state);
+            let visible = rows(hidden);
             for pair in expected.windows(2) {
                 assert!(next_row(visible.clone(), Some(pair[0]), 1) == pair[1]);
                 assert!(next_row(visible.clone(), Some(pair[1]), -1) == pair[0]);
@@ -414,7 +388,7 @@ mod tests {
     #[test]
     fn update_controls_follow_about_and_preserve_windows_import_navigation() {
         for hidden in [false, true] {
-            let visible = rows(hidden, State::Disabled);
+            let visible = rows(hidden);
             for (from, to) in [
                 (Row::About, Row::CheckUpdates),
                 (Row::CheckUpdates, Row::AutoUpdateCheck),

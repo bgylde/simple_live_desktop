@@ -349,6 +349,7 @@ pub(super) fn tracks(response: &Value, requested: &str) -> SiteResult<Tracks> {
 pub(super) fn load(
     room: &Room,
     requested: Option<&str>,
+    session: Option<&crate::account::AccountSession>,
     cancel: &AtomicBool,
 ) -> SiteResult<Selection> {
     http::check(cancel)?;
@@ -363,7 +364,7 @@ pub(super) fn load(
         Ok(tracks) => select(tracks, requested),
         Err(SiteError::VerificationRequired) => {
             drop(response);
-            web_selection(room, requested, requested.is_some(), cancel)
+            web_selection(room, requested, requested.is_some(), session, cancel)
         }
         Err(error) => Err(error),
     }

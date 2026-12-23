@@ -74,6 +74,9 @@ async fn handle(
         Kind::History,
         Kind::Keywords,
         Kind::BiliAccount,
+        Kind::DouyuAccount,
+        Kind::HuyaAccount,
+        Kind::DouyinAccount,
     ]
     .into_iter()
     .find(|kind| head.method == Method::POST && kind.endpoint() == path);
@@ -82,12 +85,12 @@ async fn handle(
     };
     let overlay = match head.uri.query() {
         None | Some("overlay=0") => false,
-        Some("overlay=1") => kind != Kind::BiliAccount,
+        Some("overlay=1") => !kind.is_account(),
         _ => return Ok(failure(StatusCode::BAD_REQUEST)),
     };
     let limit = match kind {
         Kind::Keywords => simple_live_exchange::KEYWORD_BYTES,
-        Kind::BiliAccount => ACCOUNT_LIMIT,
+        k if k.is_account() => ACCOUNT_LIMIT,
         _ => LIMIT,
     };
     let mut data = Vec::new();

@@ -102,7 +102,10 @@ impl Home {
 
     pub(crate) fn top_bar(&self, window: &Window) -> TopBar {
         // 编辑器同时只交给一个控件。结果页有自己的关键词框，Ctrl+F 可切回房间跳转。
-        let available = !self.page.detail() && !self.form.editing() && self.remote.field.is_none();
+        let available = !self.page.detail()
+            && !self.form.editing()
+            && self.remote.field.is_none()
+            && !self.account.cookie_editing();
         TopBar::layout(window.viewport_size().width.into(), available)
     }
 

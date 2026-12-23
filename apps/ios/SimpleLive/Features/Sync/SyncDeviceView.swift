@@ -22,7 +22,7 @@ public struct SyncDeviceView: View {
     @State private var busy = false
     @State private var requestSlot = RequestSlot()
     @State private var pendingAction: LanSyncAction?
-    @State private var confirmBili = false
+    @State private var confirmAccount: PlatformInfo?
 
     public var body: some View {
         let info = peer.info()
@@ -65,17 +65,19 @@ public struct SyncDeviceView: View {
                 }
                 .disabled(busy)
 
-                Button {
-                    if biliSignedIn() {
-                        confirmBili = true
-                    } else {
-                        app.notice("未登录哔哩哔哩")
+                ForEach(PlatformInfo.all) { info in
+                    Button {
+                        if app.accounts.snapshot(for: info.id).state == .authenticated {
+                            confirmAccount = info
+                        } else {
+                            app.notice("未登录\(info.name)")
+                        }
+                    } label: {
+                        Label("同步\(info.name)账号", systemImage: "person.crop.circle")
+                            .foregroundStyle(.primary)
                     }
-                } label: {
-                    Label("同步哔哩哔哩账号", systemImage: "person.crop.circle")
-                        .foregroundStyle(.primary)
+                    .disabled(busy)
                 }
-                .disabled(busy)
             }
         }
         .listStyle(.insetGrouped)
@@ -100,10 +102,17 @@ public struct SyncDeviceView: View {
                 Text("是否覆盖远端数据？")
             }
         }
-        .alert("同步哔哩哔哩账号", isPresented: $confirmBili) {
+        .alert(
+            "同步\(confirmAccount?.name ?? "")账号",
+            isPresented: Binding(
+                get: { confirmAccount != nil },
+                set: { if !$0 { confirmAccount = nil } }
+            ),
+            presenting: confirmAccount
+        ) { target in
             Button("取消", role: .cancel) {}
-            Button("确认发送", role: .destructive) { sendBili() }
-        } message: {
+            Button("确认发送", role: .destructive) { sendAccount(target) }
+        } message: { _ in
             Text("将以明文 HTTP 发送当前登录账号至 \(info.address)。仅在可信局域网中使用，是否继续？")
         }
     }
@@ -139,18 +148,18 @@ public struct SyncDeviceView: View {
         }
     }
 
-    private func sendBili() {
+    private func sendAccount(_ target: PlatformInfo) {
         guard !busy else { return }
         busy = true
         Task {
             do {
                 try await requestSlot.run { req in
-                    try req.sendBiliAccount(peer: peer)
+                    try req.sendSiteAccount(peer: peer, site: target.id)
                 }
-                app.notice("已发送哔哩哔哩账号，请在对方设备确认")
+                app.notice("已发送\(target.name)账号，请在对方设备确认")
             } catch let error as LiveError {
                 switch error {
-                case .NotFound: app.notice("未登录哔哩哔哩")
+                case .NotFound: app.notice("未登录\(target.name)")
                 case .Expired: app.notice("设备已变化，请返回重连")
                 default: app.notice("同步失败，请检查对方接收状态")
                 }

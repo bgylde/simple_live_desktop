@@ -7,7 +7,9 @@ import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.simplelive.bridge.DouyinCredentials
+import org.simplelive.bridge.AccountStore
+import uniffi.simple_live_ffi.AccountStateKind
+import uniffi.simple_live_ffi.SiteRequest
 
 /** 分两次独立的 am instrument 执行，验证 Application 冷启动后的状态，不请求任何站点。 */
 @RunWith(AndroidJUnit4::class)
@@ -17,13 +19,17 @@ class VisitorRestartTest {
         val step = args.getString("visitorRestart")
         assumeTrue(args.getString("isolatedMobile") == "true" && step in listOf("save", "restore"))
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as MobileApp
-        val file = app.noBackupFilesDir.resolve("simple_live_douyin_visitor_v1")
+        val file = app.noBackupFilesDir.resolve("simple_live_acct_v2_douyin")
         val marker = app.cacheDir.resolve("visitor-restart-test")
         if (step == "save") {
             check(!file.exists() && !marker.exists())
-            assertEquals(DouyinCredentials.Status.DEFAULT, DouyinCredentials.status(app))
-            val input = "synthetic-restart".toByteArray()
-            DouyinCredentials.save(app, input)
+            assertEquals(AccountStateKind.LOGGED_OUT, AccountStore.snapshot("douyin").state)
+            val input = "ttwid=synthetic-restart".toByteArray(Charsets.UTF_8)
+            SiteRequest().use { req ->
+                val snap = AccountStore.loginCookie(app, req, "douyin", input)
+                assertEquals(AccountStateKind.AUTHENTICATED, snap.state)
+                assertTrue(snap.visitorOnly)
+            }
             assertTrue(input.all { it == 0.toByte() })
             assertTrue(file.isFile)
             marker.writeText("${Process.myPid()} ${file.lastModified()}")
@@ -31,13 +37,13 @@ class VisitorRestartTest {
             val (pid, modified) = marker.readText().split(' ')
             check(pid.toInt() != Process.myPid() && file.isFile && modified.toLong() == file.lastModified())
             try {
-                assertEquals(DouyinCredentials.Status.CUSTOM, DouyinCredentials.status(app))
+                assertEquals(AccountStateKind.AUTHENTICATED, AccountStore.snapshot("douyin").state)
             } finally {
-                DouyinCredentials.clear(app)
+                AccountStore.signOut(app, "douyin")
                 marker.delete()
             }
             assertFalse(file.exists())
-            assertEquals(DouyinCredentials.Status.DEFAULT, DouyinCredentials.status(app))
+            assertEquals(AccountStateKind.LOGGED_OUT, AccountStore.snapshot("douyin").state)
         }
     }
 }

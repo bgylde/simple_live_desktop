@@ -16,6 +16,7 @@ members = [
     "crates/simple_live_sites",
     "crates/simple_live_store",
     "crates/simple_live_sync",
+    "crates/simple_live_weblogin",
 ]
 default-members = ["apps/simple_live_desktop"]
 resolver = "3"
@@ -47,6 +48,7 @@ simple_live_fluent = { path = "crates/simple_live_fluent" }
 simple_live_sites = { path = "crates/simple_live_sites" }
 simple_live_store = { path = "crates/simple_live_store" }
 simple_live_sync = { path = "crates/simple_live_sync" }
+simple_live_weblogin = { path = "crates/simple_live_weblogin" }
 
 gpui = { version = "=0.3.0", default-features = false }
 gpui_platform = { version = "=0.3.0", default-features = false }
@@ -66,10 +68,13 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 semver = "1"
 serde = "1"
 serde_json = "1"
+tao = "0.38"
 tempfile = "3"
+wry = "0.58"
 zip = { version = "4.6.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 tokio = { version = "1", features = ["rt", "net", "time"] }
 uniffi = { version = "=0.30.0", default-features = false }
+zeroize = "1"
 anyhow = "1"
 aho-corasick = "1"
 raw-window-handle = "0.6"

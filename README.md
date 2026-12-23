@@ -116,13 +116,20 @@ Windows 安装包未进行代码签名，macOS 应用使用临时签名，未经
 | 铺满窗口、全屏、小窗 | `W`、`F`、`T`，Linux 的小窗置顶由窗口管理器控制 |
 | 关闭面板、退出全屏或返回 | `Esc` |
 
-### 桌面版斗鱼登录画质
+### 账号登录与自动验证
 
-公开直播可匿名播放。需要账号画质时，在已登录的斗鱼网页复制请求头中的 Cookie 值，打开「设置 → 斗鱼」，从剪贴板保存。客户端只将 `acf_*` 和 `dy_did` 字段保存到系统凭据服务，仅在向斗鱼查询清晰度和播放线路时使用。可在同一位置更换或清除。Cookie 相当于登录凭据，请勿分享，导入后请清理剪贴板及其历史记录。
+桌面版（Windows、macOS、Linux）、Android（手机与 TV）及 iOS 均已统一支持哔哩哔哩、斗鱼、虎牙和抖音四个平台的账号管理：
+
+- **Web 登录**：通过临时隔离的原生 WebView（WebView2 / WKWebView / WebKitGTK / Android WebView）访问官方登录页并采集必备 Cookie，关闭即销毁临时会话目录（Android TV 不内嵌 WebView，可通过 B 站扫码、四平台 Cookie 弹框或局域网同步登录）。
+- **扫码登录**：哔哩哔哩使用原生二维码轮询协议；斗鱼、虎牙和抖音在桌面、Android 手机与 iOS 端打开隔离官方登录页扫码。
+- **Cookie 登录**：各端均通过掩码输入弹框手动输入或粘贴本人账号的 Cookie（抖音亦兼容单个访客 `ttwid`），不会直接静默读取剪贴板，也不会回显内容。
+- **自动保存与验证**：登录成功后自动加密保存至本机（桌面端使用系统凭据库中的 32 字节主密钥配合 AES-256-GCM 密封文件 `accounts/*.sealed`，Android 使用 AndroidKeyStore，iOS 使用本机 Keychain），每次启动或回到前台自动核验，退出登录一步清空。
+
+Cookie 等同于登录凭据，请勿分享给他人；提交问题时也不要附带登录二维码或 Cookie。
 
 ### 备份、迁移与同步
 
-在侧栏打开「同步」，可以与 [Simple Live Flutter 版](https://github.com/xiaoyaocz/dart_simple_live) 交换数据。桌面端使用独立数据库，导入前会显示预览。账号请在各设备上单独登录。
+在侧栏打开「同步」，可以与 [Simple Live Flutter 版](https://github.com/xiaoyaocz/dart_simple_live) 交换数据。桌面端使用独立数据库，导入前会显示预览。ZIP、JSON 和 WebDAV 备份均不会包含账号或 Cookie；在可信局域网内，可通过「局域网同步」向对方发送四个平台的账号，接收端需手动确认核验后才会写入。
 
 | 需要做什么 | 操作 |
 | --- | --- |

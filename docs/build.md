@@ -89,7 +89,7 @@ sudo apt update
 sudo apt install build-essential pkg-config curl ca-certificates clang llvm libclang-dev nasm libssl-dev \
     libva-dev libffmpeg-nvenc-dev libpulse-dev libfontconfig1-dev libfreetype-dev \
     libwayland-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
-    libegl1 libgl1-mesa-dri libvulkan1 mesa-vulkan-drivers fonts-noto-cjk
+    libegl1 libgl1-mesa-dri libvulkan1 mesa-vulkan-drivers fonts-noto-cjk libwebkit2gtk-4.1-dev
 ```
 
 安装 [rustup](https://rustup.rs/) 后从仓库根目录构建。脚本校验与其他平台同一版本的 FFmpeg 源码，构建包含 libswscale、NVDEC 和 VA-API 的共享库。构建不需要连接显卡，运行时硬解依赖主机的驱动和设备权限。
@@ -157,7 +157,7 @@ xvfb-run -a -s '-noreset -screen 0 1600x900x24' /usr/bin/python3 -I -B tools/che
 
 默认数据目录为 `$XDG_DATA_HOME/simple_live_desktop`。若该变量为空或使用相对路径，则回退到 `~/.local/share/simple_live_desktop`。测试时可指定独立的 `--data-dir`。
 
-保存登录和使用 WebDAV 系统凭据需要会话 D-Bus、Secret Service 及已解锁的默认密钥环。缺少密钥环时仍可使用本次扫码会话。WebDAV 可使用 `libsecret-tools` 提供的 `secret-tool`，将下方示例的服务名替换为界面复制的凭据名称，再按提示输入密码。每个 HTTPS 来源只保留一条凭据。
+保存登录和使用 WebDAV 系统凭据需要会话 D-Bus、Secret Service 及已解锁的默认密钥环。各平台账号凭据通过 AES-256-GCM 密封文件存于数据目录 `accounts/*.sealed`，默认密钥环仅保存 1 把 32 字节主密钥。缺少密钥环时仍可完成本次会话登录，退出后不持久保存。WebDAV 可使用 `libsecret-tools` 提供的 `secret-tool`，将下方示例的服务名替换为界面复制的凭据名称，再按提示输入密码。每个 HTTPS 来源只保留一条凭据。
 
 ```sh
 secret-tool store --label='Simple Live WebDAV' \

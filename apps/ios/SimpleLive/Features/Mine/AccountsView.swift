@@ -1,25 +1,34 @@
 import SwiftUI
 
+private struct WebLoginSession: Identifiable {
+    let id = UUID()
+    let site: String
+    let siteName: String
+    let config: WebLoginConfig
+    let qrMode: Bool
+}
+
+private struct CookieSheetSession: Identifiable {
+    let id = UUID()
+    let site: String
+    let siteName: String
+}
+
 public struct AccountsView: View {
     @Bindable var app: AppContainer
 
-    @State private var displayName: String?
-    @State private var signedIn = false
-    @State private var douyinStatus: DouyinVisitorStore.Status = .defaultValue
     @State private var busy = false
     @State private var statusText = ""
     @State private var limited = false
     @State private var requestSlot = RequestSlot()
 
-    @State private var showLoginOptions = false
-    @State private var showWebLogin = false
-    @State private var showCookieSheet = false
-    @State private var showDouyinSheet = false
-    @State private var qrCode: BiliCode?
+    @State private var optionsSite: PlatformInfo?
+    @State private var webSession: WebLoginSession?
+    @State private var cookieSession: CookieSheetSession?
+    @State private var qrSite: PlatformInfo?
+    @State private var qrData: QrCodeData?
     @State private var pollTask: Task<Void, Never>?
-    @State private var confirmLogout = false
-    @State private var confirmForget = false
-    @State private var confirmClearDouyin = false
+    @State private var logoutSite: PlatformInfo?
 
     public var body: some View {
         List {
@@ -37,86 +46,15 @@ public struct AccountsView: View {
             }
 
             Section {
-                Text("哔哩哔哩的部分高清线路需要登录。可选画质以直播间实际提供的线路为准。")
+                Text("全部平台支持网页登录、扫码登录与 Cookie 登录。登录后自动加密保存到本机钥匙串，每次启动自动完成验证。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
 
             Section("站点账号") {
-                // Bilibili
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 12) {
-                        Image("bilibili")
-                            .resizable()
-                            .scaledToFit()
-                            .frame(width: 36, height: 36)
-                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("哔哩哔哩")
-                                .font(.body.weight(.medium))
-                            Text(signedIn ? (displayName ?? "已登录") : "未登录")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                    }
-                    HStack(spacing: 8) {
-                        if signedIn {
-                            Button("加密保存") { saveBili() }
-                                .buttonStyle(.bordered)
-                                .disabled(busy)
-                            Button("退出登录") { confirmLogout = true }
-                                .buttonStyle(.bordered)
-                                .disabled(busy)
-                        } else {
-                            Button("登录") { showLoginOptions = true }
-                                .buttonStyle(.borderedProminent)
-                                .disabled(busy || limited)
-                            Button("恢复登录") { restoreBili() }
-                                .buttonStyle(.bordered)
-                                .disabled(busy || limited)
-                        }
-                        Spacer()
-                        Button("删除保存", role: .destructive) { confirmForget = true }
-                            .buttonStyle(.borderless)
-                            .font(.caption)
-                            .disabled(busy)
-                    }
-                }
-                .padding(.vertical, 4)
-
-                // Douyin
-                HStack(spacing: 12) {
-                    Image("douyin")
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 36, height: 36)
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("抖音")
-                            .font(.body.weight(.medium))
-                        Text(douyinSubtitle)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    if douyinStatus != .defaultValue {
-                        Button(role: .destructive) { confirmClearDouyin = true } label: {
-                            Image(systemName: "trash")
-                                .frame(width: 32, height: 32)
-                        }
-                        .buttonStyle(.borderless)
-                        .disabled(busy)
-                    }
-                    Button("配置") { showDouyinSheet = true }
-                        .buttonStyle(.bordered)
-                        .disabled(busy)
-                }
-                .padding(.vertical, 2)
-
-                // Douyu & Huya
-                ForEach(["douyu", "huya"], id: \.self) { id in
-                    if let info = PlatformInfo.info(for: id) {
+                ForEach(PlatformInfo.all) { info in
+                    let snap = app.accounts.snapshot(for: info.id)
+                    VStack(alignment: .leading, spacing: 10) {
                         HStack(spacing: 12) {
                             Image(info.assetName)
                                 .resizable()
@@ -126,18 +64,45 @@ public struct AccountsView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(info.name)
                                     .font(.body.weight(.medium))
-                                Text("无需登录")
+                                Text(snapshotLabel(snap))
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
+                            Spacer()
                         }
-                        .padding(.vertical, 2)
+                        HStack(spacing: 8) {
+                            switch snap.state {
+                            case .authenticated:
+                                Button("刷新验证") { verify(site: info) }
+                                    .buttonStyle(.bordered)
+                                    .disabled(busy)
+                                Button("退出登录", role: .destructive) { logoutSite = info }
+                                    .buttonStyle(.bordered)
+                                    .disabled(busy)
+                            case .pendingRetry, .storageUnavailable:
+                                Button("重新验证") { verify(site: info) }
+                                    .buttonStyle(.borderedProminent)
+                                    .disabled(busy)
+                                Button("重新登录") { optionsSite = info }
+                                    .buttonStyle(.bordered)
+                                    .disabled(busy || limited)
+                                Button("退出登录", role: .destructive) { logoutSite = info }
+                                    .buttonStyle(.borderless)
+                                    .font(.caption)
+                                    .disabled(busy)
+                            default:
+                                Button("登录") { optionsSite = info }
+                                    .buttonStyle(.borderedProminent)
+                                    .disabled(busy || limited)
+                            }
+                        }
                     }
+                    .padding(.vertical, 4)
                 }
             }
 
             Section {
-                Text("哔哩哔哩登录默认仅本次会话有效。选择加密保存后存入本机钥匙串（不同步 iCloud），可手动恢复。退出账号会保留保存项。")
+                Text("登录凭据仅保存在本机钥匙串（AfterFirstUnlockThisDeviceOnly，不同步 iCloud），不会随备份或列表导出。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -145,66 +110,74 @@ public struct AccountsView: View {
         .listStyle(.insetGrouped)
         .navigationTitle("账号管理")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear { reloadStatus() }
-        .onDisappear {
-            pollTask?.cancel()
-            pollTask = nil
-            requestSlot.cancel()
-            qrCode = nil
+        .onAppear {
+            app.accounts.retryPending()
         }
-        .confirmationDialog("登录哔哩哔哩", isPresented: $showLoginOptions) {
-            Button("网页登录") { showWebLogin = true }
-            Button("扫码登录") { beginQrLogin() }
-            Button("Cookie 登录") { showCookieSheet = true }
+        .onDisappear {
+            cancelQrLogin()
+            requestSlot.cancel()
+        }
+        .confirmationDialog(
+            "登录\(optionsSite?.name ?? "")",
+            isPresented: Binding(
+                get: { optionsSite != nil },
+                set: { if !$0 { optionsSite = nil } }
+            ),
+            presenting: optionsSite
+        ) { info in
+            Button("网页登录") { openWeb(info: info, qrMode: false) }
+            Button("扫码登录") { beginQr(info: info) }
+            Button("Cookie 登录") {
+                cookieSession = CookieSheetSession(site: info.id, siteName: info.name)
+            }
             Button("取消", role: .cancel) {}
         }
-        .sheet(isPresented: $showWebLogin) {
-            BiliWebLoginView(busy: busy, limited: limited, statusText: statusText) { cookieData in
-                verifyCookie(cookieData)
-            } onSwitchToQr: {
-                showWebLogin = false
-                beginQrLogin()
-            }
+        .sheet(item: $webSession) { session in
+            PlatformWebLoginView(
+                config: session.config,
+                siteName: session.siteName,
+                qrMode: session.qrMode,
+                busy: busy,
+                limited: limited,
+                statusText: statusText,
+                onVerifyCookie: { data in
+                    loginWithCookie(site: session.site, siteName: session.siteName, data: data)
+                },
+                onSwitchToQr: session.config.nativeQr ? {
+                    webSession = nil
+                    if let info = PlatformInfo.info(for: session.site) {
+                        beginQr(info: info)
+                    }
+                } : nil
+            )
         }
-        .sheet(isPresented: $showCookieSheet) {
+        .sheet(item: $cookieSession) { session in
             CredentialInputSheet(
-                title: "哔哩哔哩 Cookie 登录",
-                message: "请输入本人哔哩哔哩账号的 Cookie，需包含 SESSDATA。仅用于向哔哩哔哩核验身份和获取播放线路。",
+                title: "\(session.siteName) Cookie 登录",
+                message: cookieHint(for: session.site),
                 fieldLabel: "Cookie",
                 buttonTitle: "验证并登录",
                 limit: 16384
             ) { data in
-                showCookieSheet = false
-                verifyCookie(data)
-            }
-        }
-        .sheet(isPresented: $showDouyinSheet) {
-            CredentialInputSheet(
-                title: "配置抖音 ttwid",
-                message: "只填写 ttwid 的值，或以 ttwid= 开头的单个字段。加密保存在本机钥匙串，启动时自动恢复。",
-                fieldLabel: "ttwid",
-                buttonTitle: "加密保存并使用",
-                limit: 1030
-            ) { data in
-                showDouyinSheet = false
-                configureDouyin(data)
+                cookieSession = nil
+                loginWithCookie(site: session.site, siteName: session.siteName, data: data)
             }
         }
         .sheet(isPresented: Binding(
-            get: { qrCode != nil },
+            get: { qrData != nil },
             set: { if !$0 { cancelQrLogin() } }
         )) {
-            if let qr = qrCode {
+            if let qr = qrData {
                 NavigationStack {
                     VStack(spacing: 16) {
                         QrMatrixView(side: Int(qr.side), modules: Array(qr.modules))
                             .frame(width: 240, height: 240)
-                        Text(statusText.isEmpty ? "请使用哔哩哔哩客户端扫码" : statusText)
+                        Text(statusText.isEmpty ? "请使用\(qrSite?.name ?? "")客户端扫码" : statusText)
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
                     .padding(24)
-                    .navigationTitle("哔哩哔哩扫码登录")
+                    .navigationTitle("\(qrSite?.name ?? "")扫码登录")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
@@ -214,91 +187,99 @@ public struct AccountsView: View {
                 }
             }
         }
-        .alert("退出哔哩哔哩账号？", isPresented: $confirmLogout) {
+        .alert(
+            "退出\(logoutSite?.name ?? "")账号？",
+            isPresented: Binding(
+                get: { logoutSite != nil },
+                set: { if !$0 { logoutSite = nil } }
+            ),
+            presenting: logoutSite
+        ) { info in
             Button("取消", role: .cancel) {}
-            Button("退出") { signOut() }
-        } message: {
-            Text("退出后使用访客模式，已加密保存的登录信息仍可手动恢复。")
-        }
-        .alert("删除保存的登录信息？", isPresented: $confirmForget) {
-            Button("取消", role: .cancel) {}
-            Button("删除", role: .destructive) { forgetBili() }
-        } message: {
-            Text("将删除本机保存的哔哩哔哩登录信息，并退出当前账号。")
-        }
-        .alert("清除自定义 ttwid？", isPresented: $confirmClearDouyin) {
-            Button("取消", role: .cancel) {}
-            Button("清除", role: .destructive) { clearDouyin() }
-        } message: {
-            Text("删除本机的抖音配置，后续进房使用默认访客。")
+            Button("退出登录", role: .destructive) { signOut(info: info) }
+        } message: { info in
+            Text("将退出当前账号并清除本机钥匙串保存的\(info.name)凭据。")
         }
     }
 
-    private var douyinSubtitle: String {
-        switch douyinStatus {
-        case .custom: return "已自定义 ttwid"
-        case .defaultValue: return "使用默认访客"
-        case .unavailable: return "配置不可用，点击重新配置或清除"
+    private func snapshotLabel(_ snap: AccountSnapshot) -> String {
+        switch snap.state {
+        case .loggedOut: return "未登录"
+        case .verifying: return snap.displayName.map { "\($0) · 正在验证…" } ?? "正在验证…"
+        case .authenticated:
+            if snap.visitorOnly { return snap.displayName ?? "自定义访客 ttwid" }
+            return "\(snap.displayName ?? "已登录") · 已登录"
+        case .pendingRetry: return snap.displayName.map { "\($0) · 网络异常，待重试" } ?? "网络异常，待重试"
+        case .expired: return snap.displayName.map { "\($0) · 登录已失效，请重新登录" } ?? "登录已失效，请重新登录"
+        case .storageUnavailable: return "无法访问本机钥匙串"
         }
     }
 
-    private func reloadStatus() {
-        Task {
-            let result = try? await FFIWork.run {
-                (biliDisplayName(), DouyinVisitorStore.status())
-            }
-            if let result {
-                displayName = result.0
-                signedIn = result.0 != nil
-                douyinStatus = result.1
-            }
+    private func cookieHint(for site: String) -> String {
+        switch site {
+        case "bilibili": return "请输入本人哔哩哔哩账号的 Cookie（需包含 SESSDATA）。验证后自动加密保存。"
+        case "douyu": return "请输入本人斗鱼账号的 Cookie（需包含 acf_uid 与 acf_auth）。验证后自动加密保存。"
+        case "huya": return "请输入本人虎牙账号的 Cookie（需包含 yyuid 与 udb_passdata 或 udb_biztoken）。验证后自动加密保存。"
+        case "douyin": return "请输入本人抖音账号的完整 Cookie（需包含 sessionid），或单个访客 ttwid。验证后自动加密保存。"
+        default: return "请输入本人账号的 Cookie。"
         }
     }
 
-    private func beginQrLogin() {
+    private func openWeb(info: PlatformInfo, qrMode: Bool) {
+        guard let config = try? accountWebConfig(site: info.id) else {
+            statusText = "暂时无法加载登录配置"
+            return
+        }
+        statusText = ""
+        webSession = WebLoginSession(site: info.id, siteName: info.name, config: config, qrMode: qrMode)
+    }
+
+    private func beginQr(info: PlatformInfo) {
         guard !busy, !limited else { return }
+        guard let config = try? accountWebConfig(site: info.id), config.nativeQr else {
+            openWeb(info: info, qrMode: true)
+            return
+        }
         busy = true
         statusText = "正在获取二维码…"
         Task {
             do {
-                let code = try await requestSlot.run { req in
-                    try req.biliBegin()
-                }
-                qrCode = code
+                let code = try await app.accounts.beginQr(site: info.id, slot: requestSlot)
+                qrSite = info
+                qrData = code
                 busy = false
-                statusText = "请使用哔哩哔哩客户端扫码"
-                startPolling(code)
+                statusText = "请使用\(info.name)客户端扫码"
+                startPolling(code, info: info)
             } catch {
                 handleError(error)
             }
         }
     }
 
-    private func startPolling(_ code: BiliCode) {
+    private func startPolling(_ code: QrCodeData, info: PlatformInfo) {
         pollTask?.cancel()
         pollTask = Task {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
                 guard !Task.isCancelled else { return }
                 do {
-                    let state = try await requestSlot.run { req in
-                        try req.biliPoll(login: code.login)
-                    }
+                    let state = try await app.accounts.pollQr(session: code.session, site: info.id, slot: requestSlot)
                     switch state {
                     case .waiting:
                         continue
                     case .scanned:
                         statusText = "已扫码，请在手机上确认登录"
                     case .expired:
-                        qrCode = nil
+                        qrData = nil
+                        qrSite = nil
                         statusText = "二维码已过期，请重新扫码"
                         return
                     case .confirmed:
-                        try code.login.accept()
-                        qrCode = nil
-                        showWebLogin = false
-                        reloadStatus()
-                        statusText = "本次会话已登录"
+                        qrData = nil
+                        qrSite = nil
+                        webSession = nil
+                        let snap = app.accounts.snapshot(for: info.id)
+                        statusText = "已登录并自动保存：\(snap.displayName ?? info.name)"
                         return
                     }
                 } catch {
@@ -313,125 +294,54 @@ public struct AccountsView: View {
         pollTask?.cancel()
         pollTask = nil
         requestSlot.cancel()
-        qrCode = nil
+        qrData = nil
+        qrSite = nil
         busy = false
     }
 
-    private func verifyCookie(_ data: Data) {
+    private func loginWithCookie(site: String, siteName: String, data: Data) {
         guard !busy, !limited else { return }
         busy = true
-        statusText = "正在核验哔哩哔哩账号…"
+        statusText = "正在核验\(siteName)账号…"
         Task {
             do {
-                let pending = try await requestSlot.run { req in
-                    try req.biliVerifyCookie(cookie: data)
-                }
-                try pending.accept()
-                showWebLogin = false
+                let snap = try await app.accounts.loginCookie(site: site, cookie: data, slot: requestSlot)
+                webSession = nil
                 busy = false
-                reloadStatus()
-                statusText = "本次会话已登录"
+                statusText = "已登录并自动保存：\(snap.displayName ?? siteName)"
             } catch {
                 handleError(error)
             }
         }
     }
 
-    private func saveBili() {
+    private func verify(site info: PlatformInfo) {
+        guard !busy else { return }
         busy = true
-        statusText = "正在加密保存…"
+        statusText = "正在刷新验证\(info.name)账号…"
         Task {
             do {
-                try await requestSlot.run { req in
-                    try req.biliSave(vault: IOSBiliVault())
-                }
+                let snap = try await app.accounts.verify(site: info.id, slot: requestSlot)
                 busy = false
-                statusText = "已加密保存到本机钥匙串"
+                statusText = snap.state == .authenticated
+                    ? "验证通过：\(snap.displayName ?? info.name)"
+                    : snapshotLabel(snap)
             } catch {
                 handleError(error)
             }
         }
     }
 
-    private func restoreBili() {
+    private func signOut(info: PlatformInfo) {
         busy = true
-        statusText = "正在核验保存的账号…"
+        statusText = "正在退出\(info.name)账号…"
         Task {
             do {
-                let pending = try await requestSlot.run { req in
-                    try req.biliRestore(vault: IOSBiliVault())
-                }
-                if let pending {
-                    try pending.accept()
-                    reloadStatus()
-                    statusText = "已恢复登录"
-                } else {
-                    statusText = "本机未保存登录信息"
-                }
+                try await app.accounts.signOut(site: info.id)
                 busy = false
+                statusText = "已退出并清除本机保存的\(info.name)凭据"
             } catch {
                 handleError(error)
-            }
-        }
-    }
-
-    private func signOut() {
-        busy = true
-        Task {
-            try? biliSignOut()
-            busy = false
-            reloadStatus()
-            statusText = "已退出账号，已保存的登录信息仍可手动恢复"
-        }
-    }
-
-    private func forgetBili() {
-        busy = true
-        Task {
-            do {
-                try await requestSlot.run { req in
-                    try req.biliForget(vault: IOSBiliVault())
-                }
-                busy = false
-                reloadStatus()
-                statusText = "已删除本机保存的登录信息"
-            } catch {
-                handleError(error)
-            }
-        }
-    }
-
-    private func configureDouyin(_ data: Data) {
-        busy = true
-        statusText = "正在更新抖音配置…"
-        Task {
-            do {
-                try await FFIWork.run {
-                    try DouyinVisitorStore.save(data)
-                }
-                busy = false
-                reloadStatus()
-                statusText = "已加密保存，下次进房时使用"
-            } catch {
-                busy = false
-                statusText = (error as? LiveError) == .InvalidInput ? "请输入单个有效的 ttwid" : "无法更新本机加密配置，请稍后再试"
-            }
-        }
-    }
-
-    private func clearDouyin() {
-        busy = true
-        Task {
-            do {
-                try await FFIWork.run {
-                    try DouyinVisitorStore.clear()
-                }
-                busy = false
-                reloadStatus()
-                statusText = "已恢复默认访客"
-            } catch {
-                busy = false
-                statusText = "无法更新本机加密配置，请稍后再试"
             }
         }
     }
@@ -439,14 +349,17 @@ public struct AccountsView: View {
     private func handleError(_ error: Error) {
         pollTask?.cancel()
         pollTask = nil
-        qrCode = nil
+        qrData = nil
+        qrSite = nil
         busy = false
         if let live = error as? LiveError {
             if live == .RateLimited { limited = true }
             switch live {
-            case .Expired: statusText = "登录已过期，请重新登录"
+            case .Expired: statusText = "登录已失效，请重新登录"
+            case .InvalidInput: statusText = "Cookie 缺少必需字段或格式有误"
             case .Malformed: statusText = "无法核验账号，请检查登录信息"
             case .Storage: statusText = "无法访问本机钥匙串"
+            case .Unsupported: statusText = "当前平台暂不支持此登录方式"
             case .Cancelled: statusText = ""
             default: statusText = live.publicMessage
             }

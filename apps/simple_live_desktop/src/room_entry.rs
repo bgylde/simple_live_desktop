@@ -14,7 +14,7 @@ pub(super) enum Start {
 
 pub(super) struct Separate {
     target: Target,
-    session: Option<simple_live_sites::account::Session>,
+    hub: Arc<simple_live_sites::AccountHub>,
     avatars: std::rc::Rc<std::cell::RefCell<covers::AvatarPool>>,
     metrics: Option<PathBuf>,
     muted: bool,
@@ -146,10 +146,8 @@ impl Home {
         let host = self.host.clone();
         let form = self.form.for_room();
         let launch = Box::new(Separate {
-            session: (target.index == 0)
-                .then(|| self.account.session.clone())
-                .flatten(),
             target,
+            hub: self.account.hub.clone(),
             avatars: self.avatars.clone(),
             metrics: self.metrics.take(),
             muted: self.force_muted,
@@ -180,14 +178,14 @@ impl Home {
     pub(super) fn start_separate(&mut self, launch: Box<Separate>, cx: &mut Context<Self>) {
         let Separate {
             target,
+            hub,
             avatars,
-            session,
             metrics,
             muted,
             ..
         } = *launch;
+        self.account = login::Account::for_room(hub);
         self.avatars = avatars;
-        self.account.session = session;
         self.metrics = metrics;
         self.force_muted = muted;
         self.show_opening(target, cx);
@@ -262,14 +260,8 @@ impl Home {
         }
         let db = self.db.clone();
         let handle = self.window;
-        let service = if index == 0 {
-            self.account
-                .session
-                .clone()
-                .map(|s| Arc::new(s) as Arc<dyn LiveSite>)
-        } else {
-            None
-        };
+        let service = simple_live_sites::SiteId::parse(SITES[index].0)
+            .map(|site| self.account.hub.live_site(site));
         cx.spawn(async move |this, cx| {
             if delay > 0 {
                 cx.background_executor()

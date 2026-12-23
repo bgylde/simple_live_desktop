@@ -119,6 +119,7 @@ impl ChatReader {
             return Ok(Self::new(chat, Some(Arc::new(AndroidDouyu(host)))));
         }
         let chat = match (site, interaction) {
+            ("bilibili", Some(Interaction::Bilibili(auth))) => Chat::bilibili_auth(id, auth),
             ("bilibili", _) => Chat::connect(id),
             ("douyu", _) => Chat::douyu(id),
             ("huya", Some(Interaction::Huya(channel))) => Chat::huya_channel(id, *channel),

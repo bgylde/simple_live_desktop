@@ -1,5 +1,5 @@
 //! 直播间与主播搜索共用匿名请求，不传账号信息，拒绝或限流时直接返回。
-use super::{catalog, fetch, number, page_id};
+use super::{catalog, number, page_id};
 use crate::{Page, SiteError, SiteResult, http};
 use serde_json::Value;
 use std::sync::atomic::AtomicBool;
@@ -7,32 +7,58 @@ use std::sync::atomic::AtomicBool;
 const SEARCH: &str = "https://api.bilibili.com/x/web-interface/wbi/search/type";
 
 pub(super) fn rooms(keyword: &str, page: u32, cancel: &AtomicBool) -> SiteResult<Page> {
-    parse(query("live_room", keyword, page, cancel)?, page)
+    rooms_with_cookie(keyword, page, None, cancel)
+}
+
+pub(super) fn rooms_with_cookie(
+    keyword: &str,
+    page: u32,
+    cookie: Option<reqwest::header::HeaderValue>,
+    cancel: &AtomicBool,
+) -> SiteResult<Page> {
+    parse(query("live_room", keyword, page, cookie, cancel)?, page)
 }
 
 pub(super) fn anchors(keyword: &str, page: u32, cancel: &AtomicBool) -> SiteResult<Page> {
+    anchors_with_cookie(keyword, page, None, cancel)
+}
+
+pub(super) fn anchors_with_cookie(
+    keyword: &str,
+    page: u32,
+    cookie: Option<reqwest::header::HeaderValue>,
+    cancel: &AtomicBool,
+) -> SiteResult<Page> {
     parse_results(
-        query("live_user", keyword, page, cancel)?,
+        query("live_user", keyword, page, cookie, cancel)?,
         page,
         "live_user",
     )
 }
 
-fn query(kind: &str, keyword: &str, page: u32, cancel: &AtomicBool) -> SiteResult<Value> {
+fn query(
+    kind: &str,
+    keyword: &str,
+    page: u32,
+    cookie: Option<reqwest::header::HeaderValue>,
+    cancel: &AtomicBool,
+) -> SiteResult<Value> {
     http::check(cancel)?;
     let keyword = keyword.trim();
     if keyword.is_empty() || keyword.len() > 384 || keyword.chars().any(char::is_control) {
         return Err(SiteError::InvalidInput);
     }
-    let data = fetch(
+    let data = super::data(http::get_with_cookie(
         SEARCH,
         &[
             ("search_type", kind),
             ("keyword", keyword),
             ("page", &page_id(page)?),
         ],
+        super::REFERER,
+        cookie,
         cancel,
-    )?;
+    )?)?;
     http::check(cancel)?;
     Ok(data)
 }

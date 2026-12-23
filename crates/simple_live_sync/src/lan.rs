@@ -6,7 +6,7 @@ mod server;
 #[cfg(test)]
 mod tests;
 
-pub use client::{connect, send, send_bili_account};
+pub use client::{connect, send, send_account, send_bili_account};
 use serde_json::Value;
 use simple_live_exchange::List;
 use simple_live_exchange::valid_tags;
@@ -181,9 +181,39 @@ pub enum Kind {
     History,
     Keywords,
     BiliAccount,
+    DouyuAccount,
+    HuyaAccount,
+    DouyinAccount,
 }
 
 impl Kind {
+    pub const fn is_account(self) -> bool {
+        matches!(
+            self,
+            Self::BiliAccount | Self::DouyuAccount | Self::HuyaAccount | Self::DouyinAccount
+        )
+    }
+
+    pub const fn account_site(self) -> Option<&'static str> {
+        match self {
+            Self::BiliAccount => Some("bilibili"),
+            Self::DouyuAccount => Some("douyu"),
+            Self::HuyaAccount => Some("huya"),
+            Self::DouyinAccount => Some("douyin"),
+            _ => None,
+        }
+    }
+
+    pub fn account_kind(site: &str) -> Option<Self> {
+        match site {
+            "bilibili" => Some(Self::BiliAccount),
+            "douyu" => Some(Self::DouyuAccount),
+            "huya" => Some(Self::HuyaAccount),
+            "douyin" => Some(Self::DouyinAccount),
+            _ => None,
+        }
+    }
+
     fn endpoint(self) -> &'static str {
         match self {
             Self::Favorites => "/sync/follow",
@@ -191,6 +221,9 @@ impl Kind {
             Self::History => "/sync/history",
             Self::Keywords => "/sync/blocked_word",
             Self::BiliAccount => "/sync/account/bilibili",
+            Self::DouyuAccount => "/sync/account/douyu",
+            Self::HuyaAccount => "/sync/account/huya",
+            Self::DouyinAccount => "/sync/account/douyin",
         }
     }
 
@@ -200,27 +233,44 @@ impl Kind {
             Self::Tags => return valid_tags(data),
             Self::History => List::History,
             Self::Keywords => List::Keywords,
-            Self::BiliAccount => return extract_bili_cookie(data).is_some(),
+            Self::BiliAccount | Self::DouyuAccount | Self::HuyaAccount | Self::DouyinAccount => {
+                return extract_account_cookie(self, data).is_some();
+            }
         };
         crate::webdav::list_len(data, list).is_some()
     }
 }
 
-/// 从 `/sync/account/bilibili` 请求体中提取并校验只读 Cookie 字节。
-pub fn extract_bili_cookie(data: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
-    if data.is_empty() || data.len() > ACCOUNT_LIMIT {
+/// 从 `/sync/account/{site}` 请求体中提取并校验对应平台的最小 Cookie 字节。
+pub fn extract_account_cookie(kind: Kind, data: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
+    if !kind.is_account() || data.is_empty() || data.len() > ACCOUNT_LIMIT {
         return None;
     }
     let parsed: Value = serde_json::from_slice(data).ok()?;
     let cookie = parsed.as_object()?.get("cookie")?.as_str()?.trim();
-    if cookie.is_empty()
-        || cookie.len() > ACCOUNT_LIMIT
-        || cookie.chars().any(char::is_control)
-        || !cookie.contains("SESSDATA=")
-    {
+    if cookie.is_empty() || cookie.len() > ACCOUNT_LIMIT || cookie.chars().any(char::is_control) {
         return None;
     }
-    Some(Zeroizing::new(cookie.as_bytes().to_vec()))
+    let has_required = match kind {
+        Kind::BiliAccount => cookie.contains("SESSDATA="),
+        Kind::DouyuAccount => cookie.contains("acf_uid=") && cookie.contains("acf_auth="),
+        Kind::HuyaAccount => {
+            cookie.contains("yyuid=")
+                && (cookie.contains("udb_passdata=") || cookie.contains("udb_biztoken="))
+        }
+        Kind::DouyinAccount => {
+            cookie.contains("sessionid=")
+                || cookie.contains("sessionid_ss=")
+                || cookie.contains("ttwid=")
+        }
+        _ => false,
+    };
+    has_required.then(|| Zeroizing::new(cookie.as_bytes().to_vec()))
+}
+
+/// 从 `/sync/account/bilibili` 请求体中提取并校验只读 Cookie 字节。
+pub fn extract_bili_cookie(data: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
+    extract_account_cookie(Kind::BiliAccount, data)
 }
 
 /// 不实现 Debug，避免将个人数据或凭据带入日志。overlay 只是发送方的建议。

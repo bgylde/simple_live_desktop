@@ -507,7 +507,10 @@ fn incoming(
         lan::Kind::History => Collection::History,
         lan::Kind::Keywords => Collection::Keywords,
         lan::Kind::Tags => Collection::Tags,
-        lan::Kind::BiliAccount => return Err(LiveError::Malformed),
+        lan::Kind::BiliAccount
+        | lan::Kind::DouyuAccount
+        | lan::Kind::HuyaAccount
+        | lan::Kind::DouyinAccount => return Err(LiveError::Malformed),
     };
     let mut summary = if let Some(tags) = tags {
         let plan = library
@@ -563,10 +566,44 @@ pub struct LanPendingInfo {
     pub count: i32,
 }
 
+#[derive(uniffi::Object)]
+pub struct LanAccount {
+    site: String,
+    source_ip: String,
+    cookie: Mutex<Option<Vec<u8>>>,
+}
+
+impl Drop for LanAccount {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.cookie.lock()
+            && let Some(bytes) = guard.as_mut()
+        {
+            bytes.fill(0);
+        }
+    }
+}
+
+#[uniffi::export]
+impl LanAccount {
+    pub fn site(&self) -> String {
+        self.site.clone()
+    }
+
+    pub fn source_ip(&self) -> String {
+        self.source_ip.clone()
+    }
+}
+
 #[derive(uniffi::Enum)]
 pub enum LanIncoming {
     List { summary: ImportSummary },
     BiliAccount { account: Arc<LanBiliAccount> },
+}
+
+#[derive(uniffi::Enum)]
+pub enum LanIncomingV2 {
+    List { summary: ImportSummary },
+    Account { account: Arc<LanAccount> },
 }
 
 #[derive(uniffi::Object)]
@@ -648,6 +685,9 @@ fn pending_label(queue: &VecDeque<lan::Incoming>) -> Option<LanPendingInfo> {
         lan::Kind::History => "观看记录",
         lan::Kind::Keywords => "弹幕屏蔽词",
         lan::Kind::BiliAccount => "哔哩哔哩账号",
+        lan::Kind::DouyuAccount => "斗鱼账号",
+        lan::Kind::HuyaAccount => "虎牙账号",
+        lan::Kind::DouyinAccount => "抖音账号",
     };
     Some(LanPendingInfo {
         source_ip: front.source.to_string(),
@@ -760,12 +800,19 @@ impl SiteRequest {
 
     /// 仅在用户显式确认明文局域网发送后调用。
     pub fn send_bili_account(&self, peer: &LanPeer) -> Result<(), LiveError> {
+        self.send_site_account(peer, "bilibili".into())
+    }
+
+    /// 仅在用户显式确认明文局域网发送后调用，支持全部四平台。
+    pub fn send_site_account(&self, peer: &LanPeer, site: String) -> Result<(), LiveError> {
         if peer.0.version.is_empty() {
             return Err(LiveError::Expired);
         }
-        let session = crate::login::current("bilibili")?.ok_or(LiveError::NotFound)?;
+        let site_id = simple_live_sites::SiteId::parse(&site).ok_or(LiveError::InvalidInput)?;
+        let kind = lan::Kind::account_kind(site_id.as_str()).ok_or(LiveError::InvalidInput)?;
+        let session = crate::login::hub_session(site_id).ok_or(LiveError::NotFound)?;
         let cookie = session.sync_cookie().map_err(LiveError::from)?;
-        lan::send_bili_account(&peer.0, &cookie, &self.cancel).map_err(network)
+        lan::send_account(&peer.0, kind, &cookie, &self.cancel).map_err(network)
     }
 
     /// 核验收到的局域网哔哩哔哩账号，仅返回待用户确认的临时登录句柄。
@@ -780,10 +827,38 @@ impl SiteRequest {
             .map_err(storage)?
             .take()
             .ok_or(LiveError::Expired)?;
-        let session = simple_live_sites::account::Session::from_cookie(bytes, &self.cancel)
-            .map_err(LiveError::from)?;
+        let session = simple_live_sites::account::Session::from_cookie(
+            simple_live_sites::SiteId::Bilibili,
+            bytes,
+            &self.cancel,
+        )
+        .map_err(LiveError::from)?;
         super::check(&self.cancel)?;
         Ok(crate::login::BiliLogin::pending(session))
+    }
+
+    /// 核验收到的任意平台局域网账号，返回待确认并自动保存的句柄。
+    pub fn verify_lan_account(
+        &self,
+        account: &LanAccount,
+    ) -> Result<Arc<crate::login::PendingLanAccount>, LiveError> {
+        super::check(&self.cancel)?;
+        let site_id =
+            simple_live_sites::SiteId::parse(&account.site).ok_or(LiveError::InvalidInput)?;
+        let bytes = account
+            .cookie
+            .lock()
+            .map_err(storage)?
+            .take()
+            .ok_or(LiveError::Expired)?;
+        let session =
+            simple_live_sites::account::AccountSession::from_cookie(site_id, bytes, &self.cancel)
+                .map_err(LiveError::from)?;
+        super::check(&self.cancel)?;
+        Ok(crate::login::PendingLanAccount::new(
+            account.source_ip.clone(),
+            session,
+        ))
     }
 }
 
@@ -891,6 +966,36 @@ impl LanReceiver {
             }));
         }
         incoming(&library, item, tags).map(|summary| Some(LanIncoming::List { summary }))
+    }
+
+    pub fn receive_next_v2(
+        &self,
+        library: Arc<LiveLibrary>,
+    ) -> Result<Option<LanIncomingV2>, LiveError> {
+        let next = {
+            let mut guard = self.0.lock().map_err(storage)?;
+            let receiver = guard.as_mut().ok_or(LiveError::Cancelled)?;
+            receiver.collect();
+            take_next(&mut receiver.queue)
+        };
+        let Some((item, tags)) = next else {
+            return Ok(None);
+        };
+        if item.kind.is_account() {
+            let site = item.kind.account_site().ok_or(LiveError::Malformed)?;
+            let cookie =
+                lan::extract_account_cookie(item.kind, &item.data).ok_or(LiveError::Malformed)?;
+            let mut bytes = Vec::with_capacity(cookie.len());
+            bytes.extend_from_slice(&cookie);
+            return Ok(Some(LanIncomingV2::Account {
+                account: Arc::new(LanAccount {
+                    site: site.to_owned(),
+                    source_ip: item.source.to_string(),
+                    cookie: Mutex::new(Some(bytes)),
+                }),
+            }));
+        }
+        incoming(&library, item, tags).map(|summary| Some(LanIncomingV2::List { summary }))
     }
 }
 
@@ -1457,8 +1562,48 @@ mod tests {
         assert!(matches!(stopped.peek_pending(), Err(LiveError::Cancelled)));
         assert_eq!(stopped.ignore_next(), Err(LiveError::Cancelled));
         assert!(matches!(
-            stopped.receive_next(db),
+            stopped.receive_next(db.clone()),
             Err(LiveError::Cancelled)
         ));
+        assert!(matches!(
+            stopped.receive_next_v2(db.clone()),
+            Err(LiveError::Cancelled)
+        ));
+
+        let mut v2_queue = VecDeque::from([
+            packet(lan::Kind::DouyuAccount, "acf_uid=1; acf_auth=x", false),
+            packet(lan::Kind::HuyaAccount, "yyuid=1; udb_passdata=x", false),
+            packet(lan::Kind::DouyinAccount, "sessionid=x", false),
+        ]);
+        assert_eq!(pending_label(&v2_queue).unwrap().kind_label, "斗鱼账号");
+        let _ = take_next(&mut v2_queue);
+        assert_eq!(pending_label(&v2_queue).unwrap().kind_label, "虎牙账号");
+        let _ = take_next(&mut v2_queue);
+        assert_eq!(pending_label(&v2_queue).unwrap().kind_label, "抖音账号");
+        assert!(matches!(
+            incoming(&db, take_next(&mut v2_queue).unwrap().0, None),
+            Err(LiveError::Malformed)
+        ));
+
+        assert_eq!(
+            req.send_site_account(&peer, "unknown".into()),
+            Err(LiveError::InvalidInput)
+        );
+        assert_eq!(
+            req.send_site_account(&peer, "douyu".into()),
+            Err(LiveError::NotFound)
+        );
+        let lan_acct = LanAccount {
+            site: "douyu".into(),
+            source_ip: "192.168.1.8".into(),
+            cookie: Mutex::new(Some(b"acf_uid=1; acf_auth=x".to_vec())),
+        };
+        assert_eq!(lan_acct.site(), "douyu");
+        assert_eq!(lan_acct.source_ip(), "192.168.1.8");
+        assert!(matches!(
+            cancelled.verify_lan_account(&lan_acct),
+            Err(LiveError::Cancelled)
+        ));
+        assert!(lan_acct.cookie.lock().unwrap().is_some());
     }
 }

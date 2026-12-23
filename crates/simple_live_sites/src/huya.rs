@@ -5,6 +5,7 @@ mod template;
 mod tests;
 use crate::{
     Category, Interaction, LiveSite, Page, Quality, Room, SiteError, SiteResult, Source,
+    account::AccountSession,
     fields::{array, number, page_id, positive, required, text},
     http,
 };
@@ -34,6 +35,22 @@ const PARENTS: [(&str, &str); 4] = [("1", "网游"), ("2", "单机"), ("8", "娱
 
 #[derive(Clone, Copy, Default)]
 pub struct Huya;
+
+/// 携带虎牙登录会话的站点适配器，仅在用户登录后使用。
+#[derive(Clone)]
+pub struct HuyaAuth(AccountSession);
+
+impl Huya {
+    pub fn with_session(session: AccountSession) -> HuyaAuth {
+        HuyaAuth(session)
+    }
+}
+
+impl HuyaAuth {
+    fn cookie_header(&self) -> Option<reqwest::header::HeaderValue> {
+        self.0.header_value().ok()
+    }
+}
 
 fn image(value: &Value) -> String {
     crate::fields::image(value, ".msstatic.com").unwrap_or_default()
@@ -232,11 +249,15 @@ fn variable(document: &str, marker: &str) -> SiteResult<Value> {
     )
 }
 
-fn page(id: &str, cancel: &AtomicBool) -> SiteResult<String> {
+fn page(
+    id: &str,
+    cookie: Option<reqwest::header::HeaderValue>,
+    cancel: &AtomicBool,
+) -> SiteResult<String> {
     if id.len() > 40 {
         return Err(SiteError::InvalidInput);
     }
-    http::html(WEB, id, cancel)
+    http::html_with_cookie(WEB, id, cookie, cancel)
 }
 
 fn live(value: &Value) -> SiteResult<bool> {
@@ -303,7 +324,7 @@ fn streaming(doc: &str, data: &Value, id: u64) -> SiteResult<Value> {
 /// 供弹幕连接独立调用，仅返回公开的 yyid、频道和子频道，避免暴露接口响应与播放地址。
 pub fn huya_channel(room: &str, cancel: &AtomicBool) -> SiteResult<[u64; 3]> {
     let id = positive(room)?;
-    let doc = page(room, cancel)?;
+    let doc = page(room, None, cancel)?;
     let profile = variable(&doc, "var TT_PROFILE_INFO")?;
     if required(&profile["profileRoom"])? != id {
         return Err(SiteError::NotFound);
@@ -327,7 +348,11 @@ fn channel(profile: &Value, stream: &Value) -> Option<[u64; 3]> {
         })
 }
 
-fn load(room: &Room, cancel: &AtomicBool) -> SiteResult<Value> {
+fn load(
+    room: &Room,
+    cookie: Option<reqwest::header::HeaderValue>,
+    cancel: &AtomicBool,
+) -> SiteResult<Value> {
     http::check(cancel)?;
     if room.site != SITE {
         return Err(SiteError::InvalidInput);
@@ -336,7 +361,7 @@ fn load(room: &Room, cancel: &AtomicBool) -> SiteResult<Value> {
         return Err(SiteError::Offline);
     }
     let id = positive(&room.id)?;
-    let doc = page(&room.id, cancel)?;
+    let doc = page(&room.id, cookie, cancel)?;
     streaming(&doc, &variable(&doc, "var TT_ROOM_DATA")?, id)
 }
 
@@ -368,7 +393,7 @@ impl LiveSite for Huya {
         cancel: &AtomicBool,
     ) -> SiteResult<(crate::Playback, Option<Interaction>)> {
         let id = id.trim();
-        let doc = page(id, cancel)?;
+        let doc = page(id, None, cancel)?;
         http::check(cancel)?;
         initial(&doc, id)
     }
@@ -403,7 +428,7 @@ impl LiveSite for Huya {
     }
     fn room_detail(&self, id: &str, cancel: &AtomicBool) -> SiteResult<Room> {
         let id = id.trim();
-        let doc = page(id, cancel)?;
+        let doc = page(id, None, cancel)?;
         detail(
             &variable(&doc, "var TT_ROOM_DATA")?,
             &variable(&doc, "var TT_PROFILE_INFO")?,
@@ -411,7 +436,7 @@ impl LiveSite for Huya {
         )
     }
     fn qualities(&self, room: &Room, cancel: &AtomicBool) -> SiteResult<Vec<Quality>> {
-        playback::qualities(&load(room, cancel)?)
+        playback::qualities(&load(room, None, cancel)?)
     }
     fn streams(
         &self,
@@ -419,6 +444,75 @@ impl LiveSite for Huya {
         quality: &Quality,
         cancel: &AtomicBool,
     ) -> SiteResult<Vec<Source>> {
-        playback::sources(&load(room, cancel)?, quality)
+        playback::sources(&load(room, None, cancel)?, quality)
+    }
+}
+
+impl LiveSite for HuyaAuth {
+    fn id(&self) -> &'static str {
+        SITE
+    }
+    fn start_playback(&self, id: &str, cancel: &AtomicBool) -> SiteResult<crate::Playback> {
+        self.start_with_interaction(id, cancel)
+            .map(|(playback, _)| playback)
+    }
+    fn start_with_interaction(
+        &self,
+        id: &str,
+        cancel: &AtomicBool,
+    ) -> SiteResult<(crate::Playback, Option<Interaction>)> {
+        self.0.check_active()?;
+        let id = id.trim();
+        let doc = page(id, self.cookie_header(), cancel)?;
+        http::check(cancel)?;
+        initial(&doc, id)
+    }
+    fn categories(&self, cancel: &AtomicBool) -> SiteResult<Vec<Category>> {
+        self.0.check_active()?;
+        Huya.categories(cancel)
+    }
+    fn category_rooms(
+        &self,
+        category: &Category,
+        page: u32,
+        cancel: &AtomicBool,
+    ) -> SiteResult<Page> {
+        self.0.check_active()?;
+        Huya.category_rooms(category, page, cancel)
+    }
+    fn recommend(&self, page: u32, cancel: &AtomicBool) -> SiteResult<Page> {
+        self.0.check_active()?;
+        Huya.recommend(page, cancel)
+    }
+    fn search(&self, keyword: &str, page: u32, cancel: &AtomicBool) -> SiteResult<Page> {
+        self.0.check_active()?;
+        Huya.search(keyword, page, cancel)
+    }
+    fn search_anchors(&self, keyword: &str, page: u32, cancel: &AtomicBool) -> SiteResult<Page> {
+        self.0.check_active()?;
+        Huya.search_anchors(keyword, page, cancel)
+    }
+    fn room_detail(&self, id: &str, cancel: &AtomicBool) -> SiteResult<Room> {
+        self.0.check_active()?;
+        let id = id.trim();
+        let doc = page(id, self.cookie_header(), cancel)?;
+        detail(
+            &variable(&doc, "var TT_ROOM_DATA")?,
+            &variable(&doc, "var TT_PROFILE_INFO")?,
+            id,
+        )
+    }
+    fn qualities(&self, room: &Room, cancel: &AtomicBool) -> SiteResult<Vec<Quality>> {
+        self.0.check_active()?;
+        playback::qualities(&load(room, self.cookie_header(), cancel)?)
+    }
+    fn streams(
+        &self,
+        room: &Room,
+        quality: &Quality,
+        cancel: &AtomicBool,
+    ) -> SiteResult<Vec<Source>> {
+        self.0.check_active()?;
+        playback::sources(&load(room, self.cookie_header(), cancel)?, quality)
     }
 }

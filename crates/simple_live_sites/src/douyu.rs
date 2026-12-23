@@ -1,9 +1,9 @@
 //! 斗鱼公开目录和直播。房间详情与取流分离，列表、关注状态都不请求播放参数。
 mod browser;
-pub mod cookie;
 mod playback;
 use crate::{
     Category, LiveSite, Page, Playback, Quality, Room, RoomEntry, SiteError, SiteResult, Source,
+    account::AccountSession,
     fields::{array, number, page_id, positive, required, text},
     http,
 };
@@ -20,6 +20,39 @@ const SEARCH: &str = "https://www.douyu.com/japi/search/api/searchShow";
 
 #[derive(Clone, Copy, Default)]
 pub struct Douyu;
+
+/// 携带斗鱼登录会话的站点适配器，仅在用户登录后使用。
+#[derive(Clone)]
+pub struct DouyuAuth(AccountSession);
+
+impl Douyu {
+    pub fn with_session(session: AccountSession) -> DouyuAuth {
+        DouyuAuth(session)
+    }
+}
+
+fn open_room_with(
+    session: Option<&AccountSession>,
+    id: &str,
+    cancel: &AtomicBool,
+) -> SiteResult<RoomEntry> {
+    let id = id.trim();
+    let response = fetch(id, cancel)?;
+    let entry = open_response(&response, id)?;
+    drop(response);
+    http::check(cancel)?;
+    match entry {
+        // 仅公开直播且详情没有直链时，才向斗鱼本身请求当前身份可播放的档位。
+        RoomEntry::Preview(room) => {
+            match playback::web_selection(&room, None, true, session, cancel) {
+                Ok(selection) => Ok(RoomEntry::Playable(selection.start(room), None)),
+                Err(SiteError::VerificationRequired) => Ok(RoomEntry::Preview(room)),
+                Err(error) => Err(error),
+            }
+        }
+        playable => Ok(playable),
+    }
+}
 
 fn status(code: &Value) -> SiteResult<()> {
     let code = code.as_i64().or_else(|| code.as_str()?.parse().ok());
@@ -419,24 +452,11 @@ impl LiveSite for Douyu {
     }
 
     fn open_room(&self, id: &str, cancel: &AtomicBool) -> SiteResult<RoomEntry> {
-        let id = id.trim();
-        let response = fetch(id, cancel)?;
-        let entry = open_response(&response, id)?;
-        drop(response);
-        http::check(cancel)?;
-        match entry {
-            // 仅公开直播且详情没有直链时，才向斗鱼本身请求当前访客可播放的档位。
-            RoomEntry::Preview(room) => match playback::web_selection(&room, None, true, cancel) {
-                Ok(selection) => Ok(RoomEntry::Playable(selection.start(room), None)),
-                Err(SiteError::VerificationRequired) => Ok(RoomEntry::Preview(room)),
-                Err(error) => Err(error),
-            },
-            playable => Ok(playable),
-        }
+        open_room_with(None, id, cancel)
     }
 
     fn qualities(&self, room: &Room, cancel: &AtomicBool) -> SiteResult<Vec<Quality>> {
-        Ok(playback::load(room, None, cancel)?.qualities)
+        Ok(playback::load(room, None, None, cancel)?.qualities)
     }
 
     fn streams(
@@ -448,7 +468,76 @@ impl LiveSite for Douyu {
         if quality.id.parse::<u32>().is_err() {
             return Err(SiteError::InvalidInput);
         }
-        Ok(playback::load(room, Some(&quality.id), cancel)?.sources)
+        Ok(playback::load(room, Some(&quality.id), None, cancel)?.sources)
+    }
+}
+
+impl LiveSite for DouyuAuth {
+    fn id(&self) -> &'static str {
+        SITE
+    }
+    fn categories(&self, cancel: &AtomicBool) -> SiteResult<Vec<Category>> {
+        self.0.check_active()?;
+        Douyu.categories(cancel)
+    }
+    fn category_rooms(
+        &self,
+        category: &Category,
+        page: u32,
+        cancel: &AtomicBool,
+    ) -> SiteResult<Page> {
+        self.0.check_active()?;
+        Douyu.category_rooms(category, page, cancel)
+    }
+    fn recommend(&self, page: u32, cancel: &AtomicBool) -> SiteResult<Page> {
+        self.0.check_active()?;
+        Douyu.recommend(page, cancel)
+    }
+    fn search(&self, keyword: &str, page: u32, cancel: &AtomicBool) -> SiteResult<Page> {
+        self.0.check_active()?;
+        Douyu.search(keyword, page, cancel)
+    }
+    fn search_anchors(&self, keyword: &str, page: u32, cancel: &AtomicBool) -> SiteResult<Page> {
+        self.0.check_active()?;
+        Douyu.search_anchors(keyword, page, cancel)
+    }
+    fn room_detail(&self, id: &str, cancel: &AtomicBool) -> SiteResult<Room> {
+        self.0.check_active()?;
+        Douyu.room_detail(id, cancel)
+    }
+    fn live_status(&self, id: &str, cancel: &AtomicBool) -> SiteResult<bool> {
+        self.0.check_active()?;
+        Douyu.live_status(id, cancel)
+    }
+    fn follow_status(&self, id: &str, cancel: &AtomicBool) -> SiteResult<(bool, Option<i64>)> {
+        self.0.check_active()?;
+        Douyu.follow_status(id, cancel)
+    }
+    fn start_playback(&self, id: &str, cancel: &AtomicBool) -> SiteResult<Playback> {
+        match self.open_room(id, cancel)? {
+            RoomEntry::Playable(playback, _) => Ok(playback),
+            RoomEntry::Preview(_) => Err(SiteError::VerificationRequired),
+        }
+    }
+    fn open_room(&self, id: &str, cancel: &AtomicBool) -> SiteResult<RoomEntry> {
+        self.0.check_active()?;
+        open_room_with(Some(&self.0), id, cancel)
+    }
+    fn qualities(&self, room: &Room, cancel: &AtomicBool) -> SiteResult<Vec<Quality>> {
+        self.0.check_active()?;
+        Ok(playback::load(room, None, Some(&self.0), cancel)?.qualities)
+    }
+    fn streams(
+        &self,
+        room: &Room,
+        quality: &Quality,
+        cancel: &AtomicBool,
+    ) -> SiteResult<Vec<Source>> {
+        self.0.check_active()?;
+        if quality.id.parse::<u32>().is_err() {
+            return Err(SiteError::InvalidInput);
+        }
+        Ok(playback::load(room, Some(&quality.id), Some(&self.0), cancel)?.sources)
     }
 }
 

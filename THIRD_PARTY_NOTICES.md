@@ -7,6 +7,7 @@ Simple Live 桌面版和 Android 版沿用 [dart_simple_live 的图标设计](ht
 ## 桌面版组件
 
 - 界面使用 [GPUI](https://github.com/zed-industries/gpui)。Windows 版对 D3D11 合成层做了小幅修改，见 [修改说明](vendor/gpui_renderer_d3d11/NOTICE.txt) 和 [Apache-2.0 许可](vendor/gpui_renderer_d3d11/LICENSE-APACHE)。
+- 桌面端网页登录助手使用 [wry](https://github.com/tauri-apps/wry)（选用 Apache-2.0 或 MIT）和 [tao](https://github.com/tauri-apps/tao)（Apache-2.0）复用系统原生 WebView2、WKWebView 或 WebKitGTK，不打包 Chromium。
 - 播放器动态链接 [FFmpeg](https://ffmpeg.org/)。发行版使用 LGPL-2.1-or-later 构建，随包附上构建脚本与许可，匹配的源码归档与安装包在同一 Release 提供。
 - Linux 的 [FFmpeg 构建脚本](tools/build-ffmpeg-linux.sh) 使用同一份上游源码，并启用 libswscale、NVDEC 和 VA-API。构建使用系统的 [nv-codec-headers](https://github.com/FFmpeg/nv-codec-headers) 和 [libva](https://github.com/intel/libva) 开发文件。显卡驱动由系统提供。
 - Linux 窗口通过 GPUI 的 wgpu 后端绘制，音频通过 [libpulse-binding](https://crates.io/crates/libpulse-binding) 连接系统 PulseAudio 服务，系统密钥环通过 [oo7](https://crates.io/crates/oo7) 访问。便携包的许可位于 `licenses/`，Debian 安装包的许可位于 `/usr/share/doc/simple-live-desktop/licenses/`。FFmpeg 对应源码附件为 `ffmpeg-linux-source.tar.gz`。

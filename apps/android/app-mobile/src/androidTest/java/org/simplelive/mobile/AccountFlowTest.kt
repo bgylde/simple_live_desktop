@@ -18,8 +18,8 @@ import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.simplelive.bridge.DouyinCredentials
-import uniffi.simple_live_ffi.biliSignedIn
+import org.simplelive.bridge.AccountStore
+import uniffi.simple_live_ffi.AccountStateKind
 
 /** 仅在专用空白模拟器显式指定 isolatedMobile 时启用。账号页不截屏，不输出控件及网页内容。 */
 @RunWith(AndroidJUnit4::class)
@@ -28,11 +28,10 @@ class AccountFlowTest {
     private val app get() = inst.targetContext.applicationContext as MobileApp
     private val ui = MobileUi()
     private lateinit var host: ComponentActivity
-    private val visitorFile get() = app.noBackupFilesDir.resolve("simple_live_douyin_visitor_v1")
 
     @Before fun setup() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("isolatedMobile") == "true")
-        assumeTrue(!app.noBackupFilesDir.resolve("simple_live_bili_v1").exists() && !visitorFile.exists())
+        assumeTrue(AccountStore.SITES.none { AccountStore.hasSavedFile(app, it) })
     }
 
     private fun open(compact: Boolean = false) {
@@ -44,7 +43,7 @@ class AccountFlowTest {
         ui.waitFor("登录")
         inst.runOnMainSync {
             assertTrue(host.window.attributes.flags and FLAG_SECURE != 0)
-            assertFalse(biliSignedIn())
+            assertEquals(AccountStateKind.LOGGED_OUT, AccountStore.snapshot("bilibili").state)
         }
     }
 
@@ -56,12 +55,12 @@ class AccountFlowTest {
         ui.tap("Cookie 登录")
         ui.input("synthetic=not-a-session")
         ui.tap("验证并登录")
-        val feedback = ui.bounds("无法核验账号，请检查登录信息")
+        val feedback = ui.bounds("Cookie 缺少必需字段或格式有误")
         assertTrue(feedback.bottom <= ui.bounds("登录").top)
-        assertFalse(biliSignedIn())
+        assertEquals(AccountStateKind.LOGGED_OUT, AccountStore.snapshot("bilibili").state)
     }
 
-    @Test fun guestStaysSignedOutAfterCancelInvalidInputAndEmptyRestore() {
+    @Test fun guestStaysSignedOutAfterCancelAndInvalidInput() {
         open()
         ui.tap("登录")
         ui.waitFor("网页登录")
@@ -74,40 +73,44 @@ class AccountFlowTest {
         assertFalse(ui.enabled("验证并登录"))
         ui.input("synthetic=not-a-session")
         ui.tap("验证并登录")
-        ui.waitFor("无法核验账号，请检查登录信息")
-        assertFalse(biliSignedIn())
-        ui.tap("恢复登录")
-        ui.waitFor("本机未保存登录信息")
-        assertFalse(biliSignedIn())
+        ui.waitFor("Cookie 缺少必需字段或格式有误")
+        assertEquals(AccountStateKind.LOGGED_OUT, AccountStore.snapshot("bilibili").state)
     }
 
-    @Test fun visitorRejectsExtraFieldsAndClearsEncryptedValue() {
+    @Test fun douyinVisitorSavesEncryptedAndSignsOutInOneStep() {
         open()
         val fixture = "synthetic%7Cmobile-visitor"
+        val file = app.noBackupFilesDir.resolve("simple_live_acct_v2_douyin")
         try {
             ui.scrollTo("抖音")
             ui.tap("抖音")
+            ui.tap("Cookie 登录")
             ui.input("ttwid=synthetic; unexpected=field")
-            ui.tap("加密保存并使用")
-            ui.waitFor("请输入单个有效的 ttwid")
-            assertFalse(visitorFile.exists())
+            ui.tap("验证并登录")
+            ui.waitFor("Cookie 缺少必需字段或格式有误")
+            assertFalse(file.exists())
+
             ui.scrollTo("抖音")
             ui.tap("抖音")
+            ui.tap("Cookie 登录")
             ui.input("ttwid=$fixture")
-            ui.tap("加密保存并使用")
-            ui.waitFor("已自定义 ttwid")
-            assertEquals(DouyinCredentials.Status.CUSTOM, DouyinCredentials.status(app))
-            assertFalse(visitorFile.readBytes().decodeToString().contains(fixture))
-            ui.tap("清除自定义 ttwid")
+            ui.tap("验证并登录")
+            ui.waitFor("自定义访客 ttwid")
+            assertEquals(AccountStateKind.AUTHENTICATED, AccountStore.snapshot("douyin").state)
+            assertTrue(file.isFile)
+            assertFalse(file.readBytes().decodeToString().contains(fixture))
+
+            ui.scrollTo("退出登录")
+            ui.tap("退出登录")
             ui.tap("取消")
-            ui.waitFor("已自定义 ttwid")
-            ui.tap("清除自定义 ttwid")
-            ui.tap("确定")
-            ui.waitFor("使用默认访客")
-            assertFalse(visitorFile.exists())
-            assertEquals(DouyinCredentials.Status.DEFAULT, DouyinCredentials.status(app))
+            ui.waitFor("自定义访客 ttwid")
+            ui.tap("退出登录")
+            ui.tap("退出登录")
+            ui.waitFor("未登录")
+            assertFalse(file.exists())
+            assertEquals(AccountStateKind.LOGGED_OUT, AccountStore.snapshot("douyin").state)
         } finally {
-            if (visitorFile.exists()) DouyinCredentials.clear(app)
+            if (file.exists()) AccountStore.clearForTest(app, "douyin")
         }
     }
 
@@ -116,7 +119,6 @@ class AccountFlowTest {
         open()
         ui.tap("登录")
         ui.tap("网页登录")
-        // 只检查宿主的加载状态，不读网页内容、表单或 Cookie。
         fun findWebView(view: View): WebView? {
             if (view is WebView) return view
             if (view is ViewGroup) for (i in 0 until view.childCount) {
@@ -141,7 +143,7 @@ class AccountFlowTest {
         ui.waitFor("未检测到登录结果，请先在网页中完成验证")
         ui.tap("返回")
         ui.waitFor("登录")
-        assertFalse(biliSignedIn())
+        assertEquals(AccountStateKind.LOGGED_OUT, AccountStore.snapshot("bilibili").state)
     }
 
     @Test fun qrSignInCanBeCancelledBeforeApproval() {
@@ -154,7 +156,7 @@ class AccountFlowTest {
         ui.tap("取消")
         ui.waitFor("登录")
         SystemClock.sleep(3300)
-        assertFalse(biliSignedIn())
+        assertEquals(AccountStateKind.LOGGED_OUT, AccountStore.snapshot("bilibili").state)
         assertFalse(ui.has("哔哩哔哩扫码登录"))
     }
 }

@@ -167,7 +167,18 @@ impl Events {
 impl Chat {
     /// 只接受房间详情返回的实际 B 站房间号。成功表示工作线程已启动。
     pub fn connect(room_id: &str) -> Result<Self, Error> {
-        Self::start(client::Target::Bilibili(room_number(room_id)?))
+        Self::start(client::Target::Bilibili(room_number(room_id)?, None))
+    }
+
+    /// 携带已验证的 B 站账号信息连接弹幕，失效时自动回退匿名握手。
+    pub fn bilibili_auth(
+        room_id: &str,
+        auth: &simple_live_sites::BiliChatAuth,
+    ) -> Result<Self, Error> {
+        Self::start(client::Target::Bilibili(
+            room_number(room_id)?,
+            Some(auth.clone()),
+        ))
     }
 
     /// 访客方式订阅虎牙房间。参数为站点层返回的数字 profileRoom。

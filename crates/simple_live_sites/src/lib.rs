@@ -11,13 +11,32 @@ mod huya;
 mod quality;
 pub mod share;
 
+pub use account::{
+    AccountError, AccountHub, AccountProfile, AccountSession, AccountState, BiliChatAuth,
+    LoginPoll, QrLogin, SealedAccountStore, SiteId, WebLoginSpec,
+};
 pub use douyin::{DirectoryCover, Douyin, DouyinChat, DouyinGuest};
-pub use douyu::Douyu;
-pub use douyu::cookie as douyu_cookie;
-pub use huya::{Huya, huya_channel};
+pub use douyu::{Douyu, DouyuAuth};
+pub use huya::{Huya, HuyaAuth, huya_channel};
 pub use quality::lower_playback_quality;
 
-use std::{fmt, sync::atomic::AtomicBool};
+use std::{fmt, sync::Arc, sync::atomic::AtomicBool};
+
+/// 按站点和可选已登录会话构造统一站点适配器。
+pub fn authenticated_site(site: SiteId, session: Option<AccountSession>) -> Arc<dyn LiveSite> {
+    match (site, session) {
+        (SiteId::Bilibili, Some(s)) if s.site() == SiteId::Bilibili => Arc::new(s),
+        (SiteId::Bilibili, _) => Arc::new(Bilibili),
+        (SiteId::Douyu, Some(s)) if s.site() == SiteId::Douyu => Arc::new(Douyu::with_session(s)),
+        (SiteId::Douyu, _) => Arc::new(Douyu),
+        (SiteId::Huya, Some(s)) if s.site() == SiteId::Huya => Arc::new(Huya::with_session(s)),
+        (SiteId::Huya, _) => Arc::new(Huya),
+        (SiteId::Douyin, Some(s)) if s.site() == SiteId::Douyin => {
+            Arc::new(Douyin::with_session(s))
+        }
+        (SiteId::Douyin, _) => Arc::new(Douyin::GUEST),
+    }
+}
 
 /// 只用于线路排序。实际格式、位深和硬件支持由解封装器与解码器核验。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -101,6 +120,7 @@ pub struct Playback {
 
 /// 随进房响应传递的互动参数，只保留在当前会话，不写入房间元数据或历史。
 pub enum Interaction {
+    Bilibili(BiliChatAuth),
     Douyin(DouyinChat),
     DouyinFetch(DouyinGuest),
     Huya([u64; 3]),

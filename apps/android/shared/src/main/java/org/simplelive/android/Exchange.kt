@@ -1,5 +1,6 @@
 package org.simplelive.android
 
+import org.simplelive.bridge.AccountStore
 import org.simplelive.bridge.RequestSlot
 import org.simplelive.bridge.Library
 
@@ -15,6 +16,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import uniffi.simple_live_ffi.Collection as Kind
 import uniffi.simple_live_ffi.ImportSummary
+import uniffi.simple_live_ffi.LanAccount
 import uniffi.simple_live_ffi.LanBiliAccount
 import uniffi.simple_live_ffi.LanPeer
 import uniffi.simple_live_ffi.LanReceiver
@@ -522,6 +524,76 @@ internal class Exchange(
                     }
             ) {
                 if (!accepted) login.close()
+            }
+            dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.requestFocus()
+        }
+    }
+
+    /** 收到任意平台的局域网账号后先核验，再由用户确认切换并自动加密保存。 */
+    internal fun confirmSiteAccount(account: LanAccount, onAccepted: () -> Unit = {}) {
+        if (host.isFinishing || host.isDestroyed) {
+            account.close()
+            return
+        }
+        val site = runCatching { account.site() }.getOrDefault("")
+        val siteName = when (site) {
+            "bilibili" -> "哔哩哔哩"
+            "douyu" -> "斗鱼"
+            "huya" -> "虎牙"
+            "douyin" -> "抖音"
+            else -> site
+        }
+        val source = runCatching { account.sourceIp() }.getOrDefault("")
+        val epoch = ++generation
+        val checking = show(
+            AlertDialog.Builder(host).setTitle("收到${siteName}账号")
+                .setMessage("正在核验来自 $source 的账号…")
+                .setNegativeButton("取消") { _, _ -> request.cancel() }
+        ) {
+            if (epoch == generation) request.cancel()
+            account.close()
+        }
+        checking.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        request.run(
+            work = { req -> req.verifyLanAccount(account) },
+            failed = { error ->
+                if (epoch != generation) return@run
+                checking.dismiss()
+                host.notice(
+                    if (error is LiveException.Expired) "账号凭据已失效或已处理"
+                    else "无法核验收到的${siteName}账号"
+                )
+            },
+            discard = { it.close() },
+            release = { account.close() },
+        ) { pendingAccount ->
+            if (epoch != generation || host.isFinishing || host.isDestroyed) {
+                pendingAccount.close()
+                return@run
+            }
+            val name = pendingAccount.displayName().ifBlank { "${siteName}用户" }
+            var accepted = false
+            val dialog = show(
+                AlertDialog.Builder(host).setTitle("切换${siteName}账号？")
+                    .setMessage("收到来自 $source 的${siteName}账号：$name\n\n确认切换为当前登录账号并自动加密保存到本机？")
+                    .setNegativeButton("取消", null)
+                    .setPositiveButton("确认切换") { _, _ ->
+                        accepted = true
+                        request.run(
+                            work = { AccountStore.acceptLanAccount(host, pendingAccount) },
+                            failed = {
+                                pendingAccount.close()
+                                host.notice("切换或保存账号失败，请重试")
+                            },
+                            release = { pendingAccount.close() },
+                        ) {
+                            host.notice("已切换并保存${siteName}账号")
+                            onAccepted()
+                        }
+                    }
+            ) {
+                if (!accepted) pendingAccount.close()
             }
             dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
             dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.requestFocus()

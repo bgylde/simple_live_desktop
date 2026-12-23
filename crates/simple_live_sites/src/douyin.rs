@@ -44,10 +44,25 @@ pub(super) fn quality_rank(id: &str) -> Option<u64> {
 #[derive(Clone, Default)]
 pub struct Douyin {
     ttwid: Option<HeaderValue>,
+    session: Option<crate::account::AccountSession>,
 }
 
 impl Douyin {
-    pub const GUEST: Self = Self { ttwid: None };
+    pub const GUEST: Self = Self {
+        ttwid: None,
+        session: None,
+    };
+
+    /// 使用统一账号会话（完整登录态或访客 ttwid）。
+    pub fn with_session(session: crate::account::AccountSession) -> Self {
+        let ttwid = session
+            .field("ttwid")
+            .and_then(|v| guest::visitor_cookie(v.as_str()));
+        Self {
+            ttwid,
+            session: Some(session),
+        }
+    }
 
     /// 仅显式配置的当前访客使用。访客标识只发往本站直播间及其同源互动接口。
     pub fn with_ttwid(input: Vec<u8>) -> SiteResult<Self> {
@@ -60,7 +75,24 @@ impl Douyin {
         let cookie = guest::visitor_cookie(value).ok_or(SiteError::InvalidInput)?;
         Ok(Self {
             ttwid: Some(cookie),
+            session: None,
         })
+    }
+
+    fn request_cookie(&self) -> Option<HeaderValue> {
+        if let Some(session) = &self.session
+            && !session.is_visitor_only()
+            && let Ok(header) = session.header_value()
+        {
+            return Some(header);
+        }
+        self.ttwid.clone()
+    }
+
+    fn is_logged_in(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|s| s.is_active() && !s.is_visitor_only())
     }
 }
 
@@ -145,7 +177,7 @@ fn check_page_access(doc: &str) -> SiteResult<()> {
 
 /// 页面有多个分块，初始 roomStore 可能是空壳。仅解出带目标字段的 JSON 字符串，
 /// 再用流式反序列化读取该字段。不把脚本后缀或 HTML 当作可执行内容。
-fn embedded(doc: &str, field: &str) -> SiteResult<Value> {
+pub(crate) fn embedded(doc: &str, field: &str) -> SiteResult<Value> {
     check_page_access(doc)?;
     let marker = format!("\"{field}\"");
     let mut empty = false;
@@ -946,19 +978,20 @@ fn with_interaction(info: &Value) -> SiteResult<(Playback, Option<DouyinChat>, V
 
 fn guest_playback(
     id: &str,
-    visitor: Option<&HeaderValue>,
+    cookie_header: Option<&HeaderValue>,
+    allow_logged_in: bool,
     cancel: &AtomicBool,
 ) -> SiteResult<(Playback, Option<Interaction>, Vec<Source>)> {
     let id = web_id(id, cancel)?;
-    let (doc, cookie) = guest::page(&id, cancel, visitor)?;
+    let (doc, cookie) = guest::page(&id, cancel, cookie_header)?;
     let mut info = room_info(&doc, positive(&id)?)?;
     if number(&info["room"]["status"]) == Some(2) {
         resolve_streams(&doc, &mut info)?;
     }
     let (session, chat, additional) = with_interaction(&info)?;
-    let chat = chat
-        .map(Interaction::Douyin)
-        .or_else(|| DouyinGuest::from_page(&doc, &info, cookie?).map(Interaction::DouyinFetch));
+    let chat = chat.map(Interaction::Douyin).or_else(|| {
+        DouyinGuest::from_page(&doc, &info, cookie?, allow_logged_in).map(Interaction::DouyinFetch)
+    });
     http::check(cancel)?;
     Ok((session, chat, additional))
 }
@@ -1033,7 +1066,8 @@ impl LiveSite for Douyin {
         if keyword.is_empty() || keyword.len() > 384 || keyword.chars().any(char::is_control) {
             return Err(SiteError::InvalidInput);
         }
-        let bytes = http::bytes(
+        let cookie = self.is_logged_in().then(|| self.request_cookie()).flatten();
+        let bytes = http::bytes_with_cookie(
             SEARCH,
             &[
                 ("device_platform", "webapp"),
@@ -1047,6 +1081,7 @@ impl LiveSite for Douyin {
                 ("count", &SEARCH_SIZE.to_string()),
             ],
             "https://www.douyin.com/",
+            cookie,
             cancel,
         )?;
         let result = listing(&response(&bytes)?, page, true)?;
@@ -1055,18 +1090,18 @@ impl LiveSite for Douyin {
     }
 
     fn room_detail(&self, id: &str, cancel: &AtomicBool) -> SiteResult<Room> {
-        metadata(&lookup(id, cancel, false, self.ttwid.as_ref())?, false)
+        let cookie = self.request_cookie();
+        metadata(&lookup(id, cancel, false, cookie.as_ref())?, false)
     }
 
     fn live_status(&self, id: &str, cancel: &AtomicBool) -> SiteResult<bool> {
-        live_state(
-            &lookup(id, cancel, false, self.ttwid.as_ref())?["room"],
-            false,
-        )
+        let cookie = self.request_cookie();
+        live_state(&lookup(id, cancel, false, cookie.as_ref())?["room"], false)
     }
 
     fn start_playback(&self, id: &str, cancel: &AtomicBool) -> SiteResult<Playback> {
-        let session = initial(&lookup(id, cancel, true, self.ttwid.as_ref())?)?;
+        let cookie = self.request_cookie();
+        let session = initial(&lookup(id, cancel, true, cookie.as_ref())?)?;
         http::check(cancel)?;
         Ok(session)
     }
@@ -1076,16 +1111,21 @@ impl LiveSite for Douyin {
         id: &str,
         cancel: &AtomicBool,
     ) -> SiteResult<(Playback, Option<Interaction>)> {
-        guest_playback(id, self.ttwid.as_ref(), cancel).map(|(session, chat, _)| (session, chat))
+        let cookie = self.request_cookie();
+        guest_playback(id, cookie.as_ref(), self.is_logged_in(), cancel)
+            .map(|(session, chat, _)| (session, chat))
     }
 
     fn open_ticket(&self, id: &str, cancel: &AtomicBool) -> SiteResult<(RoomEntry, Vec<Source>)> {
-        let (session, chat, additional) = guest_playback(id, self.ttwid.as_ref(), cancel)?;
+        let cookie = self.request_cookie();
+        let (session, chat, additional) =
+            guest_playback(id, cookie.as_ref(), self.is_logged_in(), cancel)?;
         Ok((RoomEntry::Playable(session, chat), additional))
     }
 
     fn qualities(&self, room: &Room, cancel: &AtomicBool) -> SiteResult<Vec<Quality>> {
-        Ok(playback(room, cancel, self.ttwid.as_ref())?
+        let cookie = self.request_cookie();
+        Ok(playback(room, cancel, cookie.as_ref())?
             .into_iter()
             .map(|(q, _)| q)
             .collect())
@@ -1097,7 +1137,8 @@ impl LiveSite for Douyin {
         quality: &Quality,
         cancel: &AtomicBool,
     ) -> SiteResult<Vec<Source>> {
-        playback(room, cancel, self.ttwid.as_ref())?
+        let cookie = self.request_cookie();
+        playback(room, cancel, cookie.as_ref())?
             .into_iter()
             .find(|(q, _)| q.id == quality.id)
             .map(|(_, lines)| lines)

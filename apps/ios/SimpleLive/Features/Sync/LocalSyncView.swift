@@ -19,9 +19,7 @@ public struct LocalSyncView: View {
     @State private var showInfoSheet = false
     @State private var showScanner = false
     @State private var previewSummary: ImportSummary?
-    @State private var pendingBiliAccount: LanBiliAccount?
-    @State private var pendingBiliLogin: BiliLogin?
-    @State private var pendingBiliSource = ""
+    @State private var pendingAccount: PendingLanAccount?
     @State private var autoConnected = false
 
     public init(app: AppContainer, initialAddress: String? = nil) {
@@ -157,24 +155,30 @@ public struct LocalSyncView: View {
                 previewSummary = nil
             }
         }
-        .alert("切换哔哩哔哩账号？", isPresented: Binding(
-            get: { pendingBiliLogin != nil },
-            set: { if !$0 { pendingBiliLogin = nil } }
-        )) {
-            Button("取消", role: .cancel) { pendingBiliLogin = nil }
+        .alert(
+            "切换\(pendingSiteName)账号？",
+            isPresented: Binding(
+                get: { pendingAccount != nil },
+                set: { if !$0 { pendingAccount = nil } }
+            )
+        ) {
+            Button("取消", role: .cancel) { pendingAccount = nil }
             Button("确认切换") {
-                if let login = pendingBiliLogin {
-                    do {
-                        try login.accept()
-                        app.notice("已切换哔哩哔哩账号")
-                    } catch {
-                        app.notice("切换账号失败，请重试")
+                if let pending = pendingAccount {
+                    pendingAccount = nil
+                    let siteName = PlatformInfo.info(for: pending.site())?.name ?? pending.site()
+                    Task {
+                        do {
+                            _ = try await app.accounts.acceptLanAccount(pending)
+                            app.notice("已切换并保存\(siteName)账号")
+                        } catch {
+                            app.notice("切换或保存账号失败，请重试")
+                        }
                     }
-                    pendingBiliLogin = nil
                 }
             }
         } message: {
-            Text("收到来自 \(pendingBiliSource) 的哔哩哔哩账号：\(pendingBiliLogin?.displayName() ?? "哔哩哔哩用户")\n\n确认切换为当前登录账号？默认仅本次会话有效。")
+            Text("收到来自 \(pendingAccount?.sourceIp() ?? "") 的\(pendingSiteName)账号：\(pendingAccount?.displayName() ?? "用户")\n\n确认切换为当前登录账号并自动加密保存到本机钥匙串？")
         }
         .onAppear {
             startReceiver()
@@ -249,23 +253,27 @@ public struct LocalSyncView: View {
         pending = try? receiver.peekPending()
     }
 
+    private var pendingSiteName: String {
+        guard let site = pendingAccount?.site() else { return "" }
+        return PlatformInfo.info(for: site)?.name ?? site
+    }
+
     private func receiveNext() {
         guard let receiver else { return }
         Task {
             do {
                 let incoming = try await app.library.withLibrary { db in
-                    try receiver.receiveNext(library: db)
+                    try receiver.receiveNextV2(library: db)
                 }
                 pollOnce()
                 switch incoming {
                 case .list(let summary):
                     previewSummary = summary
-                case .biliAccount(let account):
-                    pendingBiliSource = account.sourceIp()
-                    let login = try await connectSlot.run { req in
-                        try req.verifyLanBiliAccount(account: account)
+                case .account(let account):
+                    let verified = try await connectSlot.run { req in
+                        try req.verifyLanAccount(account: account)
                     }
-                    pendingBiliLogin = login
+                    pendingAccount = verified
                 case .none:
                     break
                 }

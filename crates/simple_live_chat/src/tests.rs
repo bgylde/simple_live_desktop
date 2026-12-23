@@ -35,10 +35,20 @@ fn douyu_requires_verified_host_transport_on_ohos() {
 }
 
 #[test]
+fn authenticated_bili_registration_carries_uid_and_buvid() {
+    let auth = super::protocol::Wire::Current.registration(99, 12345, "tok", "buv3");
+    let body: serde_json::Value = serde_json::from_slice(&auth[16..]).unwrap();
+    assert_eq!(body["uid"], 12345);
+    assert_eq!(body["roomid"], 99);
+    assert_eq!(body["buvid"], "buv3");
+    assert_eq!(body["key"], "tok");
+}
+
+#[test]
 fn anonymous_bili_frames_match_the_announced_format() {
     use super::protocol::Wire;
     for (wire, version, requested) in [(Wire::Current, 1_u16, 3), (Wire::Uwp, 0, 2)] {
-        let auth = wire.registration(7, "demo", "sample");
+        let auth = wire.registration(7, 0, "demo", "sample");
         let pulse = Decoder::new(wire).pulse();
         for (bytes, op) in [(&auth, 7_u32), (&pulse, 2)] {
             assert_eq!(&bytes[..4], &(bytes.len() as u32).to_be_bytes());

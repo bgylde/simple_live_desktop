@@ -1,7 +1,6 @@
 use super::*;
 use simple_live_store::PlayerDefaults;
 mod cards;
-mod douyu_cookie;
 mod editor;
 mod keywords;
 mod migration;
@@ -10,7 +9,6 @@ use crate::actions::Action;
 use gpui::{ClickEvent, Div, Role, Stateful, anchored, deferred, div};
 use simple_live_fluent::{combo_face, indicator, toggle};
 pub(crate) use writer::Writer;
-pub(crate) const DOUYU_RESUME: &str = "douyu_resume_login";
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Field {
@@ -190,7 +188,6 @@ pub(super) enum Row {
     NewWindow,
     Muted,
     Account,
-    DouyuCookie,
     Danmaku,
     SuperChat,
     FontSize,
@@ -216,7 +213,6 @@ const ROWS: &[Row] = &[
     Row::Combo(Field::Decoder),
     Row::Muted,
     Row::Account,
-    Row::DouyuCookie,
     Row::Danmaku,
     Row::SuperChat,
     Row::FontSize,
@@ -229,20 +225,16 @@ const ROWS: &[Row] = &[
     Row::Report,
 ];
 
-fn rows(
-    hide_account: bool,
-    douyu: douyu_cookie::State,
-) -> impl DoubleEndedIterator<Item = Row> + Clone {
+fn rows(hide_account: bool) -> impl DoubleEndedIterator<Item = Row> + Clone {
     ROWS.iter()
         .copied()
         .filter(|&r| cfg!(windows) || !matches!(r, Row::Import | Row::Report))
         .filter(move |&r| !hide_account || r != Row::Account)
-        .filter(move |&r| douyu != douyu_cookie::State::Disabled || r != Row::DouyuCookie)
 }
 
 impl Home {
     fn settings_rows(&self) -> impl DoubleEndedIterator<Item = Row> + Clone + use<> {
-        rows(self.hide_account(), self.form.douyu)
+        rows(self.hide_account())
     }
 }
 
@@ -265,8 +257,7 @@ impl Row {
             }
             Self::Combo(Field::Decoder) => ("视频解码器", "播放失败可尝试修改此选项"),
             Self::Muted => ("默认静音", ""),
-            Self::Account => ("账号", ""),
-            Self::DouyuCookie => ("斗鱼 Cookie", ""),
+            Self::Account => ("账号管理", ""),
             Self::Danmaku => ("弹幕", "默认开启弹幕"),
             Self::SuperChat => ("保留醒目留言", "开启后不自动清理到期醒目留言"),
             Self::FontSize => ("互动文字大小", "互动聊天字体大小"),
@@ -304,7 +295,6 @@ pub(super) enum Command {
     Step(Row, i32),
     Commit,
     Remove(String),
-    ForgetDouyuCookie,
     Project,
     Releases,
 }
@@ -315,8 +305,6 @@ pub(super) struct Form {
     revision: u64,
     waiting_for_save: bool,
     show_log: bool,
-    douyu: douyu_cookie::State,
-    douyu_clear_focused: bool,
     start: std::time::Instant,
     events: std::collections::VecDeque<(u64, &'static str)>,
     scroll: gpui::ScrollHandle,
@@ -326,18 +314,12 @@ pub(super) struct Form {
     editor: Option<(Row, search::Search)>,
 }
 impl Form {
-    pub(super) fn new(player: PlayerDefaults, writer: Writer, normal_profile: bool) -> Self {
+    pub(super) fn new(player: PlayerDefaults, writer: Writer) -> Self {
         Self {
             player,
             writer,
             waiting_for_save: false,
             show_log: false,
-            douyu: if normal_profile {
-                douyu_cookie::State::Empty
-            } else {
-                douyu_cookie::State::Disabled
-            },
-            douyu_clear_focused: false,
             events: Default::default(),
             start: std::time::Instant::now(),
             revision: 0,
@@ -349,7 +331,7 @@ impl Form {
         }
     }
     pub(super) fn for_room(&self) -> Self {
-        Self::new(PlayerDefaults::default(), self.writer.clone(), false)
+        Self::new(PlayerDefaults::default(), self.writer.clone())
     }
 
     pub(super) fn record(&mut self, event: &'static str) {
