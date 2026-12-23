@@ -3,23 +3,20 @@ package org.simplelive.android
 import org.simplelive.bridge.AccountStore
 import org.simplelive.bridge.RequestSlot
 import org.simplelive.bridge.Library
+import org.simplelive.bridge.WebDavStore
 
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.net.Uri
 import android.os.CancellationSignal
-import android.os.Handler
-import android.os.Looper
 import android.view.WindowManager
-import android.widget.EditText
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import uniffi.simple_live_ffi.Collection as Kind
 import uniffi.simple_live_ffi.ImportSummary
 import uniffi.simple_live_ffi.LanAccount
 import uniffi.simple_live_ffi.LanBiliAccount
-import uniffi.simple_live_ffi.LanPeer
-import uniffi.simple_live_ffi.LanReceiver
+import uniffi.simple_live_ffi.LanWebDavConfig
 import uniffi.simple_live_ffi.LiveException
 import uniffi.simple_live_ffi.LiveLibrary
 import uniffi.simple_live_ffi.ZipImport
@@ -29,12 +26,9 @@ internal class Exchange(
     private val host: ComponentActivity,
     private val library: Library,
     private val onChanged: (Kind?) -> Unit = {},
-    private val showCode: ((String) -> Unit)? = null,
+    private val onWebDavUpdated: () -> Unit = {},
 ) {
-    private var receiver: LanReceiver? = null
-    private var receiving: AlertDialog? = null
     private val request = RequestSlot()
-    private val handler = Handler(Looper.getMainLooper())
     private val lists = linkedMapOf(Kind.FAVORITES to "关注", Kind.HISTORY to "历史",
         Kind.KEYWORDS to "屏蔽词", Kind.TAGS to "分组")
     private var importing: Kind? = null
@@ -109,26 +103,7 @@ internal class Exchange(
         }
     }
 
-    fun menu() = menu(null)
-
-    fun menu(parent: (() -> Unit)?) {
-        stop()
-        val menu = pick("同步与导入", listOf("开启局域网接收与发现", "手动输入地址发送", "从 JSON 文件导入", "从 ZIP 备份导入", "撤销上次列表更改")) {
-            when (it) {
-                0 -> receive()
-                1 -> select(::manual)
-                2 -> importJson()
-                3 -> importZip()
-                4 -> confirmUndo()
-            }
-        }
-        menu.restoreParentOnCancel(parent) {
-            if (pending !== menu) false else {
-                stop()
-                true
-            }
-        }
-    }
+    fun menu() = localMenu(null, null)
 
     fun localMenu(parent: (() -> Unit)?, openSync: (() -> Unit)? = null) {
         stop()
@@ -136,9 +111,9 @@ internal class Exchange(
             if (openSync != null) add("打开「同步」页面")
             add("从 JSON 文件导入")
             add("从 ZIP 备份导入")
-            add("撤销上次列表更改")
+            add("撤销上次同步或导入")
         }
-        val menu = pick("局域网同步与导入", labels) { index ->
+        val menu = pick("同步与导入", labels) { index ->
             val adjusted = if (openSync != null) index else index + 1
             when (adjusted) {
                 0 -> openSync?.invoke()
@@ -210,17 +185,30 @@ internal class Exchange(
             host.notice(if (it is LiveException.InvalidInput) "ZIP 备份超过 32 MiB" else "无法读取 ZIP，请检查备份格式和大小")
         }, { it.first.close() }) { (archive, choices) ->
             if (token != generation || !loading.isShowing) return@run archive.close()
-            val options = choices.map { lists.getValue(it) }.toTypedArray()
+            val options = (listOf("一键合并全部（推荐，可一次撤销）") + choices.map { "仅预览${lists.getValue(it)}" }).toTypedArray()
             var selected = false
-            val dialog = AlertDialog.Builder(host).setTitle("选择一份列表 · 跳过账号和设置")
+            val dialog = AlertDialog.Builder(host).setTitle("ZIP 备份 · 跳过账号和设置")
                 .setNegativeButton("取消", null)
                 .setItems(options) { _, index ->
                     selected = true
-                    library.run({ db -> archive.use { it.preview(db, choices[index]) } }, {
-                        archive.close()
-                        if (token == generation) host.notice("所选列表格式无效，未写入")
-                    }, { it.plan.close() }) {
-                        if (token == generation) preview(it, fromZip = true) else it.plan.close()
+                    if (index == 0) {
+                        library.run({ db -> archive.use { it.applyAll(db, false) } }, {
+                            archive.close()
+                            if (token == generation) host.notice("ZIP 合并失败，未写入")
+                        }) { report ->
+                            if (token == generation) {
+                                if (report.localChanged) onChanged(null)
+                                host.notice(report.summary)
+                            }
+                        }
+                    } else {
+                        val choice = choices[index - 1]
+                        library.run({ db -> archive.use { it.preview(db, choice) } }, {
+                            archive.close()
+                            if (token == generation) host.notice("所选列表格式无效，未写入")
+                        }, { it.plan.close() }) {
+                            if (token == generation) preview(it, fromZip = true) else it.plan.close()
+                        }
                     }
                 }
             show(dialog) { if (!selected) archive.close() }
@@ -246,176 +234,6 @@ internal class Exchange(
 
     private fun select(action: (Kind) -> Unit) {
         pick("选择列表", lists.values.toList()) { action(lists.keys.elementAt(it)) }
-    }
-
-    /** 扫码只填入已确认的地址，后续仍核对设备并单独确认要发送的列表。 */
-    fun sendListTo(address: String) {
-        stop()
-        select { kind -> connect(kind, address) }
-    }
-
-    private fun manual(kind: Kind) {
-        val input = EditText(host).apply { hint = "局域网 IPv4 地址"; isSingleLine = true }
-        show(AlertDialog.Builder(host).setTitle("连接接收设备").setView(input)
-            .setNegativeButton("取消", null).setPositiveButton("连接") { _, _ ->
-                connect(kind, input.text.toString().trim())
-            })
-    }
-
-    private fun devices(session: LanReceiver, kind: Kind) {
-        val peers = session.devices()
-        var chosen: LanPeer? = null
-        val dialog = AlertDialog.Builder(host).setTitle("选择接收设备")
-            .setNegativeButton("返回", null)
-            .setNeutralButton("刷新发现") { _, _ ->
-                session.refresh()
-                host.notice("正在重新发现，请稍后再选设备")
-            }
-            .setPositiveButton("输入地址") { _, _ -> manual(kind) }
-        if (peers.isEmpty()) {
-            dialog.setMessage("暂未发现设备。请让对方开启接收，确认在同一局域网，或直接输入地址。")
-        } else {
-            dialog.setItems(peers.map { it.label() }.toTypedArray()) { _, index ->
-                chosen = peers[index]
-                connect(kind, discovered = chosen)
-            }
-        }
-        show(dialog) { peers.filterNot { it === chosen }.forEach { it.close() } }
-    }
-
-    private fun progress(message: String) = show(AlertDialog.Builder(host).setMessage(message)
-        .setOnCancelListener { request.cancel() }
-        .setNegativeButton("取消") { _, _ -> request.cancel() })
-
-    private fun connect(kind: Kind, address: String = "", discovered: LanPeer? = null) {
-        val connecting = progress("正在核对接收设备…")
-        request.run(
-            { if (discovered == null) it.peer(address) else it.verifyPeer(discovered) },
-            {
-                connecting.dismiss()
-                host.notice(if (it is LiveException.Expired) "设备已变化，请刷新后重选" else "连接失败，请核对地址和接收状态")
-            },
-            { it.close() },
-            { discovered?.close() }
-        ) { peer ->
-            if (connecting.isShowing) confirmSend(kind, peer) else peer.close()
-        }
-    }
-
-    private fun confirmSend(kind: Kind, peer: LanPeer) {
-        var accepted = false
-        val epoch = generation
-        val dialog = AlertDialog.Builder(host).setTitle("发送${lists[kind]}？")
-            .setMessage("${peer.label()}\n\n将以明文发送此列表，请在可信网络中核对地址。旧版可能直接合并数据。")
-            .setNegativeButton("取消", null)
-            .setPositiveButton("发送") { _, _ ->
-                accepted = true
-                val sending = progress("正在发送${lists[kind]}…")
-                library.run({ it }, {
-                    sending.dismiss()
-                    peer.close()
-                    host.notice(it.publicMessage())
-                }, { peer.close() }) { db ->
-                    if (generation != epoch || !sending.isShowing) return@run peer.close()
-                    request.run({ it.sendList(peer, db, kind) }, {
-                        sending.dismiss()
-                        host.notice(when (it) {
-                            is LiveException.Expired -> "设备已变化，未发送"
-                            is LiveException.Unsupported -> "旧版电视端不支持单独接收分组"
-                            is LiveException.InvalidInput -> "列表为空或格式不兼容，未发送"
-                            else -> "发送未完成，请检查两端状态"
-                        })
-                    }, release = { peer.close() }) {
-                        sending.dismiss()
-                        host.notice("对方已接收，请在接收端核对结果")
-                    }
-                }
-            }
-        show(dialog) { if (!accepted) peer.close() }.getButton(AlertDialog.BUTTON_NEGATIVE).requestFocus()
-    }
-
-    fun receive() {
-        if (host.isFinishing || host.isDestroyed || receiving != null) return
-        val epoch = ++generation
-        val dialog = AlertDialog.Builder(host).setTitle("局域网接收与发现")
-            .setMessage("正在开启，请只在可信网络使用")
-            .apply {
-                showCode?.let { display ->
-                    setView(android.widget.Button(host).apply {
-                        text = "显示本机二维码"
-                        setOnClickListener {
-                            val status = receiver?.status()
-                            if (status?.receiving == true && status.addresses.isNotEmpty()) {
-                                display(status.addresses.joinToString(";"))
-                            } else host.notice("暂时没有可用的接收地址")
-                        }
-                    })
-                }
-            }
-            .setNegativeButton("停止", null)
-            .setNeutralButton("选择设备发送", null)
-            .setPositiveButton("预览下一份", null)
-            .setOnDismissListener { if (epoch == generation) stop() }.show()
-        receiving = dialog
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = false
-        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).isEnabled = false
-        request.run({
-            if (epoch != generation) throw LiveException.Cancelled()
-            val listener = LanReceiver()
-            if (epoch != generation) {
-                listener.close()
-                throw LiveException.Cancelled()
-            }
-            listener
-        }, {
-            if (epoch == generation) {
-                stop()
-                host.notice("无法开启收发，请检查网络和端口")
-            }
-        }, { it.close() }) {
-            if (epoch != generation) return@run it.close()
-            val session = it
-            receiver = session
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { next(session) }
-            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).apply {
-                isEnabled = true
-                setOnClickListener { select { kind -> devices(session, kind) } }
-            }
-            poll()
-        }
-    }
-
-    private fun poll() {
-        val session = receiver ?: return
-        val dialog = receiving ?: return
-        val status = session.status()
-        val ip = status.addresses.joinToString("　").ifBlank { "未找到局域网 IPv4 地址" }
-        val receivingText = if (status.receiving) "本机　$ip" else "接收端口不可用，只能发送"
-        val devicesText = if (status.discovering) "已发现 ${status.devices} 台设备" else "自动发现不可用，请手动输入地址"
-        dialog.setMessage("$receivingText\n$devicesText　待预览 ${status.pending} 份\n\n" +
-            "请在可信局域网内使用。明文传输，逐份确认后写入。\n停止或进入后台会关闭监听，丢弃待确认数据。")
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = !reading && status.pending > 0
-        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).isEnabled = !reading
-        handler.postDelayed(::poll, 1000)
-    }
-
-    private fun next(session: LanReceiver) {
-        if (reading || session !== receiver) return
-        reading = true
-        receiving?.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = false
-        receiving?.getButton(AlertDialog.BUTTON_NEUTRAL)?.isEnabled = false
-        library.run({ session.receive(it) }, {
-            if (receiver === session) {
-                reading = false
-                host.notice("本份数据无法预览，已跳过。请检查来源格式后重发。")
-            }
-        }, { it?.plan?.close() }) { summary ->
-            if (session !== receiver) summary?.plan?.close()
-            else {
-                reading = false
-                if (summary != null) preview(summary)
-            }
-        }
     }
 
     internal fun preview(summary: ImportSummary, fromZip: Boolean = false) {
@@ -600,19 +418,59 @@ internal class Exchange(
         }
     }
 
+    /** 收到局域网推送的 WebDAV 配置后，经 1 次确认直接加密保存到本机。 */
+    internal fun confirmWebDavConfig(config: LanWebDavConfig) {
+        if (host.isFinishing || host.isDestroyed) {
+            config.close()
+            return
+        }
+        val source = runCatching { config.sourceIp() }.getOrDefault("")
+        val url = runCatching { config.url() }.getOrDefault("")
+        val user = runCatching { config.username() }.getOrDefault("")
+        val plain = runCatching { config.isPlainHttp() }.getOrDefault(false)
+        val note = buildString {
+            appendLine("来自 $source 的 WebDAV 配置：")
+            appendLine("地址：$url")
+            appendLine("用户名：${user.ifBlank { "匿名" }}")
+            if (plain) appendLine("提示：内网 HTTP 明文传输，仅建议在可信局域网内使用。")
+            append("确认保存并加密存储在当前设备？")
+        }
+        var accepted = false
+        val dialog = show(
+            AlertDialog.Builder(host)
+                .setTitle("接收 WebDAV 配置？")
+                .setMessage(note)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("确认并保存") { _, _ ->
+                    accepted = true
+                    val secret = runCatching { config.takePassword() }.getOrNull()
+                    try {
+                        if (secret == null) {
+                            host.notice("配置凭据已失效")
+                        } else if (WebDavStore.save(host, url, user, secret)) {
+                            onWebDavUpdated()
+                            host.notice("已接收并加密保存 WebDAV 配置")
+                        } else {
+                            host.notice("保存 WebDAV 配置失败")
+                        }
+                    } finally {
+                        secret?.fill(0)
+                        config.close()
+                    }
+                }
+        ) {
+            if (!accepted) config.close()
+        }
+        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.requestFocus()
+    }
+
     fun stop() {
         generation++
-        // 文件选择器也会触发 onStop。保留等待返回的列表类型，只取消已经开始的读取。
         document?.cancel()
         document = null
-        handler.removeCallbacksAndMessages(null)
         request.cancel()
-        receiver?.stop()
-        receiver?.close()
-        receiver = null
         reading = false
-        receiving?.dismiss()
-        receiving = null
         review.close()
         pending?.dismiss()
         pending = null

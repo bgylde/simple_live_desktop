@@ -28,6 +28,7 @@ pub(super) enum Operation {
     ApplyConfig,
     ExportZip,
     ImportZip,
+    ImportZipAll(bool),
     Restore(List),
     Merge(bool),
     Overlay,
@@ -82,6 +83,7 @@ pub(super) fn snapshot(s: &Store) -> Result<Backup, &'static str> {
         tags: Some(s.export_tags().map_err(|_| err)?),
         history: Some(s.export_list(List::History).map_err(|_| err)?),
         keywords: Some(s.export_list(List::Keywords).map_err(|_| err)?),
+        sync_meta: None,
         has_other_files: false,
     })
 }
@@ -144,6 +146,15 @@ impl Job {
             ImportZip => {
                 let Some(path) = path else { return cancelled };
                 Response::Archive(Arc::new(load_zip(&path)?))
+            }
+            ImportZipAll(overlay) => {
+                let archive = self.archive.ok_or(inspect)?;
+                let zip_bytes = archive.encode()?;
+                let mut s = lock()?;
+                let report = simple_live_sync::engine::local::import_zip_bundle(
+                    &mut s, &zip_bytes, overlay,
+                )?;
+                Response::Done(report.summary_text())
             }
             Restore(list) => {
                 let archive = self.archive.ok_or(inspect)?;
@@ -384,7 +395,7 @@ impl Home {
                 if op == ApplyConfig {
                     h.importing = false;
                 }
-                let changed = matches!(op, Merge(_) | Overlay | Undo)
+                let changed = matches!(op, Merge(_) | Overlay | ImportZipAll(_) | Undo)
                     && matches!(response, Ok(Response::Done(_)));
                 if let Ok(Response::Applied(mut prefs)) = response {
                     prefs.site = h.prefs.site;
@@ -414,6 +425,9 @@ impl Home {
                 }
                 if changed && h.page.library() {
                     h.refresh(cx);
+                }
+                if changed && matches!(op, Merge(_) | Overlay | ImportZipAll(_)) {
+                    h.schedule_auto_sync(cx);
                 }
                 cx.notify();
             });

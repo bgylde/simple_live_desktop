@@ -234,8 +234,10 @@ fn main() -> anyhow::Result<()> {
                         cx,
                     );
                     home.account = account;
+                    home.remote.init_webdav(normal_profile.then(|| dir.clone()));
                     if normal_profile {
                         home.restore_accounts(cx);
+                        home.startup_webdav_sync(cx);
                     }
                     home.schedule_update_check(cx);
                     home

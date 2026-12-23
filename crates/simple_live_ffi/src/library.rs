@@ -65,9 +65,13 @@ fn storage<T>(_: T) -> LiveError {
 }
 
 #[derive(uniffi::Object)]
-pub struct LiveLibrary(Mutex<Store>);
+pub struct LiveLibrary(Arc<Mutex<Store>>);
 
 impl LiveLibrary {
+    pub(super) fn store_arc(&self) -> &Arc<Mutex<Store>> {
+        &self.0
+    }
+
     pub(super) fn db(&self) -> Result<MutexGuard<'_, Store>, LiveError> {
         self.0.lock().map_err(storage)
     }
@@ -144,6 +148,22 @@ impl ZipImport {
         .collect();
         *state = ZipState::Ready(backup);
         Ok(lists)
+    }
+
+    /// 一键合并（或覆盖）ZIP 中的全部列表，单事务写入并生成单一撤销点。
+    pub fn apply_all(
+        &self,
+        library: &LiveLibrary,
+        overlay: bool,
+    ) -> Result<crate::webdav::SyncReportFfi, LiveError> {
+        let mut state = self.0.lock().map_err(storage)?;
+        let ZipState::Ready(backup) = &*state else {
+            return Err(LiveError::Expired);
+        };
+        let bytes = backup.encode().map_err(|_| LiveError::Malformed)?;
+        *state = ZipState::Closed;
+        drop(state);
+        library.import_zip_all(bytes, overlay)
     }
 
     /// ZIP 只预览本次明确选择的单表，不自动附带其他表。
@@ -264,7 +284,7 @@ impl LiveLibrary {
     #[uniffi::constructor]
     pub fn new(path: String) -> Result<Arc<Self>, LiveError> {
         let store = Store::open(path).map_err(storage)?;
-        Ok(Arc::new(Self(Mutex::new(store))))
+        Ok(Arc::new(Self(Arc::new(Mutex::new(store)))))
     }
 
     pub fn rooms(&self, history: bool, page: i32) -> Result<RoomPage, LiveError> {
@@ -510,7 +530,8 @@ fn incoming(
         lan::Kind::BiliAccount
         | lan::Kind::DouyuAccount
         | lan::Kind::HuyaAccount
-        | lan::Kind::DouyinAccount => return Err(LiveError::Malformed),
+        | lan::Kind::DouyinAccount
+        | lan::Kind::WebDavConfig => return Err(LiveError::Malformed),
     };
     let mut summary = if let Some(tags) = tags {
         let plan = library
@@ -606,6 +627,82 @@ pub enum LanIncomingV2 {
     Account { account: Arc<LanAccount> },
 }
 
+#[derive(Clone, Copy, uniffi::Enum)]
+pub enum LanSyncModeFfi {
+    Bidirectional,
+    PushMerge,
+    PushOverlay,
+}
+
+#[derive(Clone, uniffi::Record)]
+pub struct LanSyncedEventFfi {
+    pub source_ip: String,
+    pub device_name: String,
+    pub report: crate::webdav::SyncReportFfi,
+}
+
+#[derive(Clone, uniffi::Record)]
+pub struct LanApprovalInfoFfi {
+    pub source_ip: String,
+    pub device_name: String,
+    pub mode: LanSyncModeFfi,
+    pub scope: crate::webdav::SyncScopeFfi,
+}
+
+#[derive(uniffi::Object)]
+pub struct LanWebDavConfig {
+    source_ip: String,
+    url: String,
+    username: String,
+    is_plain_http: bool,
+    password: Mutex<Option<Vec<u8>>>,
+}
+
+impl Drop for LanWebDavConfig {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.password.lock()
+            && let Some(bytes) = guard.as_mut()
+        {
+            bytes.fill(0);
+        }
+    }
+}
+
+#[uniffi::export]
+impl LanWebDavConfig {
+    pub fn source_ip(&self) -> String {
+        self.source_ip.clone()
+    }
+
+    pub fn url(&self) -> String {
+        self.url.clone()
+    }
+
+    pub fn username(&self) -> String {
+        self.username.clone()
+    }
+
+    pub fn is_plain_http(&self) -> bool {
+        self.is_plain_http
+    }
+
+    /// 一次性取出密码字节供宿主加密保存，随后内部缓冲清零。
+    pub fn take_password(&self) -> Result<Vec<u8>, LiveError> {
+        self.password
+            .lock()
+            .map_err(storage)?
+            .take()
+            .ok_or(LiveError::Expired)
+    }
+}
+
+#[derive(uniffi::Enum)]
+pub enum LanIncomingV3 {
+    List { summary: ImportSummary },
+    Account { account: Arc<LanAccount> },
+    WebDavConfig { config: Arc<LanWebDavConfig> },
+}
+
 #[derive(uniffi::Object)]
 pub struct LanPeer(lan::Device);
 
@@ -646,6 +743,10 @@ impl LanPeer {
             address: self.0.address.to_string(),
             version: clean_peer_text(&self.0.version, 24),
         }
+    }
+
+    pub fn supports_v2(&self) -> bool {
+        self.0.supports_v2()
     }
 }
 
@@ -688,6 +789,7 @@ fn pending_label(queue: &VecDeque<lan::Incoming>) -> Option<LanPendingInfo> {
         lan::Kind::DouyuAccount => "斗鱼账号",
         lan::Kind::HuyaAccount => "虎牙账号",
         lan::Kind::DouyinAccount => "抖音账号",
+        lan::Kind::WebDavConfig => "WebDAV 配置",
     };
     Some(LanPendingInfo {
         source_ip: front.source.to_string(),
@@ -709,6 +811,31 @@ pub fn start_lan_receiver(
         platform,
         version,
     })
+    .map_err(|_| LiveError::Network)?;
+    Ok(Arc::new(LanReceiver(Mutex::new(Some(Receiver {
+        session,
+        queue: VecDeque::new(),
+    })))))
+}
+
+/// 启动绑定本地数据库的 V2 局域网双向同步会话。
+#[uniffi::export]
+pub fn start_lan_receiver_v2(
+    library: Arc<LiveLibrary>,
+    name: String,
+    platform: String,
+    version: String,
+    ask_before_write: bool,
+) -> Result<Arc<LanReceiver>, LiveError> {
+    let session = lan::Session::start_with_store(
+        lan::Profile {
+            name,
+            platform,
+            version,
+        },
+        Arc::clone(library.store_arc()),
+        Arc::new(std::sync::atomic::AtomicBool::new(ask_before_write)),
+    )
     .map_err(|_| LiveError::Network)?;
     Ok(Arc::new(LanReceiver(Mutex::new(Some(Receiver {
         session,
@@ -813,6 +940,57 @@ impl SiteRequest {
         let session = crate::login::hub_session(site_id).ok_or(LiveError::NotFound)?;
         let cookie = session.sync_cookie().map_err(LiveError::from)?;
         lan::send_account(&peer.0, kind, &cookie, &self.cancel).map_err(network)
+    }
+
+    /// 发起局域网 V2 双向/批量同步；对端为旧版时自动降级为顺序 V1 推送。
+    #[allow(clippy::too_many_arguments)]
+    pub fn lan_sync_v2(
+        &self,
+        peer: &LanPeer,
+        library: &LiveLibrary,
+        scope: crate::webdav::SyncScopeFfi,
+        mode: LanSyncModeFfi,
+        local_name: String,
+        local_platform: String,
+        local_version: String,
+    ) -> Result<crate::webdav::SyncReportFfi, LiveError> {
+        if peer.0.version.is_empty() {
+            return Err(LiveError::Expired);
+        }
+        let lan_mode = match mode {
+            LanSyncModeFfi::Bidirectional => lan::LanSyncMode::Bidirectional,
+            LanSyncModeFfi::PushMerge => lan::LanSyncMode::PushMerge,
+            LanSyncModeFfi::PushOverlay => lan::LanSyncMode::PushOverlay,
+        };
+        let profile = lan::Profile {
+            name: local_name,
+            platform: local_platform,
+            version: local_version,
+        };
+        let report = lan::exchange_v2(
+            &peer.0,
+            library.store_arc(),
+            scope.into(),
+            lan_mode,
+            &profile,
+            &self.cancel,
+        )
+        .map_err(network)?;
+        Ok(report.into())
+    }
+
+    /// 推送 WebDAV 配置至对端（接收端需用户 1 次确认后加密保存）。
+    pub fn send_webdav_config(
+        &self,
+        peer: &LanPeer,
+        url: String,
+        username: String,
+        password: Vec<u8>,
+    ) -> Result<(), LiveError> {
+        if peer.0.version.is_empty() {
+            return Err(LiveError::Expired);
+        }
+        lan::send_webdav_config(&peer.0, &url, &username, &password, &self.cancel).map_err(network)
     }
 
     /// 核验收到的局域网哔哩哔哩账号，仅返回待用户确认的临时登录句柄。
@@ -996,6 +1174,100 @@ impl LanReceiver {
             }));
         }
         incoming(&library, item, tags).map(|summary| Some(LanIncomingV2::List { summary }))
+    }
+
+    pub fn set_ask_before_write(&self, ask: bool) -> Result<(), LiveError> {
+        let guard = self.0.lock().map_err(storage)?;
+        guard
+            .as_ref()
+            .ok_or(LiveError::Cancelled)?
+            .session
+            .set_ask_before_write(ask);
+        Ok(())
+    }
+
+    pub fn poll_synced_events(&self) -> Result<Vec<LanSyncedEventFfi>, LiveError> {
+        let guard = self.0.lock().map_err(storage)?;
+        let session = &guard.as_ref().ok_or(LiveError::Cancelled)?.session;
+        Ok(session
+            .poll_synced_events()
+            .into_iter()
+            .map(|ev| LanSyncedEventFfi {
+                source_ip: ev.source.to_string(),
+                device_name: ev.device_name,
+                report: ev.report.into(),
+            })
+            .collect())
+    }
+
+    pub fn peek_approval(&self) -> Result<Option<LanApprovalInfoFfi>, LiveError> {
+        let guard = self.0.lock().map_err(storage)?;
+        let session = &guard.as_ref().ok_or(LiveError::Cancelled)?.session;
+        Ok(session.peek_approval().map(|info| LanApprovalInfoFfi {
+            source_ip: info.source.to_string(),
+            device_name: info.device_name,
+            mode: match info.mode {
+                lan::LanSyncMode::Bidirectional => LanSyncModeFfi::Bidirectional,
+                lan::LanSyncMode::PushMerge => LanSyncModeFfi::PushMerge,
+                lan::LanSyncMode::PushOverlay => LanSyncModeFfi::PushOverlay,
+            },
+            scope: crate::webdav::SyncScopeFfi {
+                favorites: info.scope.favorites,
+                history: info.scope.history,
+                keywords: info.scope.keywords,
+            },
+        }))
+    }
+
+    pub fn respond_approval(&self, allow: bool) -> Result<bool, LiveError> {
+        let guard = self.0.lock().map_err(storage)?;
+        let session = &guard.as_ref().ok_or(LiveError::Cancelled)?.session;
+        Ok(session.respond_approval(allow))
+    }
+
+    pub fn receive_next_v3(
+        &self,
+        library: Arc<LiveLibrary>,
+    ) -> Result<Option<LanIncomingV3>, LiveError> {
+        let next = {
+            let mut guard = self.0.lock().map_err(storage)?;
+            let receiver = guard.as_mut().ok_or(LiveError::Cancelled)?;
+            receiver.collect();
+            take_next(&mut receiver.queue)
+        };
+        let Some((item, tags)) = next else {
+            return Ok(None);
+        };
+        if item.kind == lan::Kind::WebDavConfig {
+            let cfg = lan::extract_webdav_config(&item.data).ok_or(LiveError::Malformed)?;
+            let is_plain_http = cfg.is_plain_http();
+            let mut bytes = Vec::with_capacity(cfg.password.len());
+            bytes.extend_from_slice(&cfg.password);
+            return Ok(Some(LanIncomingV3::WebDavConfig {
+                config: Arc::new(LanWebDavConfig {
+                    source_ip: item.source.to_string(),
+                    url: cfg.url,
+                    username: cfg.username,
+                    is_plain_http,
+                    password: Mutex::new(Some(bytes)),
+                }),
+            }));
+        }
+        if item.kind.is_account() {
+            let site = item.kind.account_site().ok_or(LiveError::Malformed)?;
+            let cookie =
+                lan::extract_account_cookie(item.kind, &item.data).ok_or(LiveError::Malformed)?;
+            let mut bytes = Vec::with_capacity(cookie.len());
+            bytes.extend_from_slice(&cookie);
+            return Ok(Some(LanIncomingV3::Account {
+                account: Arc::new(LanAccount {
+                    site: site.to_owned(),
+                    source_ip: item.source.to_string(),
+                    cookie: Mutex::new(Some(bytes)),
+                }),
+            }));
+        }
+        incoming(&library, item, tags).map(|summary| Some(LanIncomingV3::List { summary }))
     }
 }
 
@@ -1413,6 +1685,8 @@ mod tests {
             platform: "tv".into(),
             address: Ipv4Addr::LOCALHOST,
             version: String::new(),
+            protocol: 1,
+            capabilities: vec![],
         };
         let mut reply = seen.clone();
         reply.version = "1".into();
@@ -1508,6 +1782,8 @@ mod tests {
             platform: "TV".into(),
             address: Ipv4Addr::new(192, 168, 1, 8),
             version: "1.0.2".into(),
+            protocol: 2,
+            capabilities: vec!["bidirectional".into()],
         };
         let peer = LanPeer(raw_device);
         let info = peer.info();

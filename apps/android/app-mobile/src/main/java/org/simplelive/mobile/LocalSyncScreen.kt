@@ -2,6 +2,7 @@ package org.simplelive.mobile
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Context
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -35,17 +36,22 @@ import org.simplelive.android.Exchange
 import org.simplelive.android.publicMessage
 import org.simplelive.bridge.AccountStore
 import org.simplelive.bridge.RequestSlot
+import org.simplelive.bridge.WebDavStore
 import uniffi.simple_live_ffi.AccountStateKind
-import uniffi.simple_live_ffi.Collection as Kind
+import uniffi.simple_live_ffi.LanApprovalInfoFfi
 import uniffi.simple_live_ffi.LanDeviceInfo
-import uniffi.simple_live_ffi.LanIncomingV2
+import uniffi.simple_live_ffi.LanIncomingV3
 import uniffi.simple_live_ffi.LanPeer
 import uniffi.simple_live_ffi.LanPendingInfo
 import uniffi.simple_live_ffi.LanReceiver
 import uniffi.simple_live_ffi.LanStatus
+import uniffi.simple_live_ffi.LanSyncModeFfi
 import uniffi.simple_live_ffi.LiveException
-import uniffi.simple_live_ffi.SiteRequest
-import uniffi.simple_live_ffi.startLanReceiver
+import uniffi.simple_live_ffi.SyncScopeFfi
+import uniffi.simple_live_ffi.startLanReceiverV2
+
+private const val LAN_PREFS = "simple_live_lan_prefs"
+private const val KEY_ASK_BEFORE_WRITE = "ask_before_write"
 
 private fun platformIcon(platform: String): ImageVector = when (platform.lowercase()) {
     "android" -> Icons.Outlined.PhoneAndroid
@@ -55,16 +61,19 @@ private fun platformIcon(platform: String): ImageVector = when (platform.lowerca
     else -> Icons.Outlined.Devices
 }
 
-/** 局域网同步会话：进入页面启动监听与发现，离开或退到后台立即释放端口和已发现句柄。 */
+/** 局域网 V2 双向同步会话：进页即开，离页或退后台立即释放端口。 */
 private class LocalLanController(private val app: MobileApp) {
     private val slot = RequestSlot()
     private val connectSlot = RequestSlot()
     private val main = Handler(Looper.getMainLooper())
+    private val prefs = app.getSharedPreferences(LAN_PREFS, Context.MODE_PRIVATE)
     private var receiver: LanReceiver? = null
     private var active = false
     private var reading = false
     private var generation = 0
 
+    var askBeforeWrite by mutableStateOf(prefs.getBoolean(KEY_ASK_BEFORE_WRITE, false))
+        private set
     var status by mutableStateOf<LanStatus?>(null)
         private set
     var startError by mutableStateOf<String?>(null)
@@ -74,6 +83,10 @@ private class LocalLanController(private val app: MobileApp) {
     private var deviceHandles: List<LanPeer> = emptyList()
     var pending by mutableStateOf<LanPendingInfo?>(null)
         private set
+    var approval by mutableStateOf<LanApprovalInfoFfi?>(null)
+        private set
+    var syncedBanner by mutableStateOf<Pair<String, Boolean>?>(null)
+        private set
     var connecting by mutableStateOf(false)
         private set
 
@@ -81,7 +94,27 @@ private class LocalLanController(private val app: MobileApp) {
         override fun run() {
             if (!active) return
             poll()
-            main.postDelayed(this, 500L)
+            main.postDelayed(this, 450L)
+        }
+    }
+
+    fun toggleAskBeforeWrite(ask: Boolean) {
+        askBeforeWrite = ask
+        prefs.edit().putBoolean(KEY_ASK_BEFORE_WRITE, ask).apply()
+        runCatching { receiver?.setAskBeforeWrite(ask) }
+    }
+
+    fun respondApproval(allow: Boolean) {
+        runCatching { receiver?.respondApproval(allow) }
+        approval = null
+        app.notice(if (allow) "已允许此次局域网同步" else "已拒绝此次同步")
+    }
+
+    fun undoLast() {
+        app.library.run({ it.undo() }, { app.notice(it.publicMessage()) }) { count ->
+            syncedBanner = null
+            if (count > 0) LibraryUpdates.revision++
+            app.notice(if (count > 0) "已撤销并还原 $count 项" else "没有可撤销的更改")
         }
     }
 
@@ -90,36 +123,42 @@ private class LocalLanController(private val app: MobileApp) {
         active = true
         startError = null
         val epoch = ++generation
+        val ask = askBeforeWrite
         val model = Build.MODEL.orEmpty().ifBlank { "Simple Live Android" }
-        slot.run(
-            work = {
-                if (epoch != generation) throw LiveException.Cancelled()
-                val created = startLanReceiver(model, "android", BuildConfig.VERSION_NAME)
-                if (epoch != generation) {
+        app.library.run({ it }, {
+            if (epoch == generation) startError = "数据库暂不可用"
+        }) { db ->
+            if (epoch != generation || !active) return@run
+            slot.run(
+                work = {
+                    if (epoch != generation) throw LiveException.Cancelled()
+                    val created = startLanReceiverV2(db, model, "android", BuildConfig.VERSION_NAME, ask)
+                    if (epoch != generation) {
+                        created.stop()
+                        created.close()
+                        throw LiveException.Cancelled()
+                    }
+                    created
+                },
+                failed = {
+                    if (epoch == generation) {
+                        startError = "无法启动 HTTP/UDP 服务，请检查网络权限和端口占用"
+                    }
+                },
+                discard = {
+                    it.stop()
+                    it.close()
+                },
+            ) { created ->
+                if (epoch != generation || !active) {
                     created.stop()
                     created.close()
-                    throw LiveException.Cancelled()
+                    return@run
                 }
-                created
-            },
-            failed = {
-                if (epoch == generation) {
-                    startError = "无法启动 HTTP/UDP 服务，请检查网络权限和端口占用"
-                }
-            },
-            discard = {
-                it.stop()
-                it.close()
-            },
-        ) { created ->
-            if (epoch != generation || !active) {
-                created.stop()
-                created.close()
-                return@run
+                receiver = created
+                poll()
+                main.postDelayed(pollTask, 450L)
             }
-            receiver = created
-            poll()
-            main.postDelayed(pollTask, 500L)
         }
     }
 
@@ -138,6 +177,7 @@ private class LocalLanController(private val app: MobileApp) {
         deviceHandles = emptyList()
         devices = emptyList()
         pending = null
+        approval = null
         status = null
     }
 
@@ -149,6 +189,12 @@ private class LocalLanController(private val app: MobileApp) {
         deviceHandles = nextHandles
         devices = nextHandles.map { it.info() }
         pending = runCatching { session.peekPending() }.getOrNull()
+        approval = runCatching { session.peekApproval() }.getOrNull()
+        val events = runCatching { session.pollSyncedEvents() }.getOrDefault(emptyList())
+        events.lastOrNull()?.let { ev ->
+            if (ev.report.localChanged) LibraryUpdates.revision++
+            syncedBanner = "已与 ${ev.deviceName} 同步：${ev.report.summary}" to ev.report.localChanged
+        }
     }
 
     fun refresh() {
@@ -163,7 +209,7 @@ private class LocalLanController(private val app: MobileApp) {
         reading = true
         val epoch = generation
         app.library.run(
-            work = { db -> session.receiveNextV2(db) },
+            work = { db -> session.receiveNextV3(db) },
             failed = {
                 if (epoch == generation) {
                     reading = false
@@ -173,24 +219,27 @@ private class LocalLanController(private val app: MobileApp) {
             },
             discard = { incoming ->
                 when (incoming) {
-                    is LanIncomingV2.List -> incoming.summary.plan.close()
-                    is LanIncomingV2.Account -> incoming.account.close()
+                    is LanIncomingV3.List -> incoming.summary.plan.close()
+                    is LanIncomingV3.Account -> incoming.account.close()
+                    is LanIncomingV3.WebDavConfig -> incoming.config.close()
                     null -> Unit
                 }
             },
         ) { incoming ->
             if (epoch != generation || !active || receiver !== session) {
                 when (incoming) {
-                    is LanIncomingV2.List -> incoming.summary.plan.close()
-                    is LanIncomingV2.Account -> incoming.account.close()
+                    is LanIncomingV3.List -> incoming.summary.plan.close()
+                    is LanIncomingV3.Account -> incoming.account.close()
+                    is LanIncomingV3.WebDavConfig -> incoming.config.close()
                     null -> Unit
                 }
                 return@run
             }
             reading = false
             when (incoming) {
-                is LanIncomingV2.List -> exchange.preview(incoming.summary)
-                is LanIncomingV2.Account -> exchange.confirmSiteAccount(incoming.account)
+                is LanIncomingV3.List -> exchange.preview(incoming.summary)
+                is LanIncomingV3.Account -> exchange.confirmSiteAccount(incoming.account)
+                is LanIncomingV3.WebDavConfig -> exchange.confirmWebDavConfig(incoming.config)
                 null -> Unit
             }
             poll()
@@ -244,7 +293,6 @@ private class LocalLanController(private val app: MobileApp) {
     }
 }
 
-/** 对齐 dart_simple_live 的 LocalSyncPage。 */
 @Composable
 internal fun LocalSyncScreen(
     app: MobileApp,
@@ -294,11 +342,11 @@ internal fun LocalSyncScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
-            Text("局域网数据同步", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+            Text("局域网双向同步", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
             TextButton(onClick = { showInfo = true }) {
                 Icon(Icons.Outlined.QrCode, null, Modifier.size(18.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("信息")
+                Text("二维码")
             }
         }
         if (controller.connecting) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -307,25 +355,69 @@ internal fun LocalSyncScreen(
                 .padding(start = 12.dp, end = 12.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            controller.syncedBanner?.let { (text, canUndo) ->
+                OptionGroup("同步结果") {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(text, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                        if (canUndo) {
+                            TextButton(onClick = { controller.undoLast() }) { Text("撤销") }
+                        }
+                    }
+                }
+            }
+
+            controller.approval?.let { req ->
+                val desc = if (req.mode == LanSyncModeFfi.PUSH_OVERLAY) {
+                    "请求用其数据覆盖本机对应列表"
+                } else {
+                    "请求与本机双向同步"
+                }
+                OptionGroup("同步请求") {
+                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("来自 ${req.deviceName}（${req.sourceIp}）$desc", style = MaterialTheme.typography.titleSmall)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = { controller.respondApproval(true) }) { Text("允许并同步") }
+                            OutlinedButton(onClick = { controller.respondApproval(false) }) { Text("拒绝") }
+                        }
+                    }
+                }
+            }
+
             controller.pending?.let { item ->
-                OptionGroup("收到同步数据") {
+                OptionGroup("待确认数据") {
                     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             "来自 ${item.sourceIp} 的${item.kindLabel}（共 ${item.count} 份待处理）",
                             style = MaterialTheme.typography.titleSmall,
                         )
-                        if (item.overlay) {
-                            Text(
-                                "对方建议覆盖原列表，请在预览中确认合并或覆盖。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(onClick = { controller.receiveNext(exchange) }) { Text("查看并确认") }
                             OutlinedButton(onClick = { controller.ignoreNext() }) { Text("忽略") }
                         }
                     }
+                }
+            }
+
+            OptionGroup("接收设置") {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("写入前先询问", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "关闭时，双向无损同步将自动生效并支持撤销",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = controller.askBeforeWrite,
+                        onCheckedChange = controller::toggleAskBeforeWrite,
+                    )
                 }
             }
 
@@ -337,7 +429,7 @@ internal fun LocalSyncScreen(
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                         label = { Text("客户端地址") },
-                        placeholder = { Text("请输入地址或扫码自动填写") },
+                        placeholder = { Text("请输入 IP 或扫码自动连接") },
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Uri,
                             imeAction = ImeAction.Done,
@@ -405,7 +497,7 @@ internal fun LocalSyncScreen(
             }
 
             Text(
-                "如果无法扫描到设备，请手动输入地址\n局域网传输使用明文 HTTP，仅在可信网络中使用",
+                "离开此页面自动停止监听。覆盖、账号与 WebDAV 配置仍需确认。",
                 Modifier.fillMaxWidth().padding(top = 4.dp),
                 textAlign = TextAlign.Center,
                 style = MaterialTheme.typography.bodySmall,
@@ -445,14 +537,14 @@ private fun LocalInfoDialog(
                         textAlign = TextAlign.Center,
                     )
                     Text(
-                        "请使用其他 Simple Live 客户端扫描上方二维码\n建立连接后可选择需要同步的数据",
+                        "其他设备扫码后可一键双向同步",
                         textAlign = TextAlign.Center,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 } else {
                     Text(
-                        startError ?: "HTTP 服务未启动或未检测到局域网 IPv4 地址，请检查网络后重试",
+                        startError ?: "HTTP 服务未启动或未检测到局域网 IPv4 地址",
                         textAlign = TextAlign.Center,
                     )
                 }
@@ -471,12 +563,6 @@ private fun LocalInfoDialog(
     )
 }
 
-private enum class SyncAction(val label: String) {
-    FOLLOW("关注列表"),
-    HISTORY("观看记录"),
-    WORDS("弹幕屏蔽词"),
-}
-
 private val ACCOUNT_SYNC_ITEMS = listOf(
     "bilibili" to "哔哩哔哩账号",
     "douyu" to "斗鱼账号",
@@ -484,7 +570,6 @@ private val ACCOUNT_SYNC_ITEMS = listOf(
     "douyin" to "抖音账号",
 )
 
-/** 对齐 dart_simple_live 的 SyncDevicePage。 */
 @Composable
 internal fun SyncDeviceScreen(
     app: MobileApp,
@@ -492,10 +577,18 @@ internal fun SyncDeviceScreen(
     back: () -> Unit,
 ) {
     val info = remember(peer) { peer.info() }
+    val supportsV2 = remember(peer) { peer.supportsV2() }
+    val davCfg = remember(app) { WebDavStore.load(app) }
     val request = remember { RequestSlot() }
     var busy by remember { mutableStateOf(false) }
-    var pendingOverlay by remember { mutableStateOf<SyncAction?>(null) }
+    var syncFav by remember { mutableStateOf(true) }
+    var syncHist by remember { mutableStateOf(true) }
+    var syncKw by remember { mutableStateOf(true) }
+    var showMore by remember { mutableStateOf(false) }
+    var confirmOverlay by remember { mutableStateOf(false) }
+    var confirmDavPush by remember { mutableStateOf(false) }
     var confirmAccount by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var lastResult by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
     val host = LocalActivity.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
 
@@ -513,36 +606,63 @@ internal fun SyncDeviceScreen(
         }
     }
 
-    fun sendList(action: SyncAction, overlay: Boolean) {
-        pendingOverlay = null
+    fun runSync(mode: LanSyncModeFfi) {
+        confirmOverlay = false
+        if (!syncFav && !syncHist && !syncKw) {
+            app.notice("请至少选择一项数据")
+            return
+        }
         if (busy) return
         busy = true
+        val model = Build.MODEL.orEmpty().ifBlank { "Simple Live Android" }
+        val scope = SyncScopeFfi(syncFav, syncHist, syncKw)
         app.library.run({ it }, { error ->
             busy = false
             app.notice(error.publicMessage())
         }) { db ->
             request.run(
-                work = { req: SiteRequest ->
-                    when (action) {
-                        SyncAction.FOLLOW -> req.sendFollowAndTags(peer, db, overlay)
-                        SyncAction.HISTORY -> req.sendListWithOverlay(peer, db, Kind.HISTORY, overlay)
-                        SyncAction.WORDS -> req.sendListWithOverlay(peer, db, Kind.KEYWORDS, overlay)
-                    }
+                work = { req ->
+                    req.lanSyncV2(peer, db, scope, mode, model, "android", BuildConfig.VERSION_NAME)
                 },
                 failed = { error ->
                     busy = false
                     app.notice(
                         when (error) {
-                            is LiveException.InvalidInput -> "本机列表为空，未发送"
+                            is LiveException.InvalidInput -> "没有可同步的数据"
                             is LiveException.Expired -> "设备已变化，请返回重连"
                             else -> "同步失败，请检查对方接收状态"
                         }
                     )
                 },
-            ) {
+            ) { report ->
                 busy = false
-                app.notice("已发送${action.label}，请在对方设备核对结果")
+                if (report.localChanged) LibraryUpdates.revision++
+                lastResult = report.summary to report.localChanged
+                app.notice(report.summary)
             }
+        }
+    }
+
+    fun pushDavConfig() {
+        confirmDavPush = false
+        if (busy) return
+        busy = true
+        request.run(
+            work = { req ->
+                val secret = WebDavStore.loadPassword(app) ?: throw LiveException.Storage()
+                try {
+                    req.sendWebdavConfig(peer, davCfg.url, davCfg.username, secret)
+                } finally {
+                    secret.fill(0)
+                }
+            },
+            failed = {
+                busy = false
+                app.notice("推送 WebDAV 配置失败")
+            },
+        ) {
+            busy = false
+            app.notice("已推送 WebDAV 配置，请在对方设备确认保存")
         }
     }
 
@@ -577,58 +697,114 @@ internal fun SyncDeviceScreen(
                 leadingContent = { Icon(platformIcon(info.platform), null) },
                 headlineContent = { Text(info.name) },
                 supportingContent = {
-                    val ver = if (info.version.isNotEmpty()) "   v${info.version}" else ""
-                    Text("${info.platform.uppercase()}   ${info.address}$ver")
+                    val ver = if (info.version.isNotEmpty()) "  v${info.version}" else ""
+                    val modeTag = if (supportsV2) " · 支持双向同步" else " · 旧版兼容"
+                    Text("${info.platform.uppercase()}  ${info.address}$ver$modeTag")
                 },
                 colors = ListItemDefaults.colors(containerColor = Color.Transparent),
             )
         }
-        OptionGroup("同步至对方设备") {
-            MenuLink(Icons.Outlined.FavoriteBorder, "同步关注列表", enabled = !busy) {
-                pendingOverlay = SyncAction.FOLLOW
+
+        lastResult?.let { (text, canUndo) ->
+            OptionGroup("同步结果") {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(text, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    if (canUndo) {
+                        TextButton(onClick = {
+                            app.library.run({ it.undo() }, { app.notice(it.publicMessage()) }) { count ->
+                                lastResult = null
+                                if (count > 0) LibraryUpdates.revision++
+                                app.notice(if (count > 0) "已还原 $count 项" else "没有可撤销的更改")
+                            }
+                        }) { Text("撤销") }
+                    }
+                }
             }
-            HorizontalDivider()
-            MenuLink(Icons.Outlined.History, "同步观看记录", enabled = !busy) {
-                pendingOverlay = SyncAction.HISTORY
+        }
+
+        OptionGroup("同步内容") {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = syncFav, onCheckedChange = { syncFav = it })
+                    Text("关注与分组", Modifier.weight(1f))
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = syncHist, onCheckedChange = { syncHist = it })
+                    Text("观看历史", Modifier.weight(1f))
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = syncKw, onCheckedChange = { syncKw = it })
+                    Text("弹幕屏蔽词", Modifier.weight(1f))
+                }
+                Button(
+                    onClick = { runSync(LanSyncModeFfi.BIDIRECTIONAL) },
+                    enabled = !busy && (syncFav || syncHist || syncKw),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                ) {
+                    Text(if (supportsV2) "一键双向同步" else "同步至旧版设备")
+                }
+                TextButton(
+                    onClick = { showMore = !showMore },
+                    modifier = Modifier.align(Alignment.CenterHorizontally),
+                ) {
+                    Text(if (showMore) "收起更多操作" else "更多操作（覆盖 / 配置 / 账号）")
+                }
             }
-            HorizontalDivider()
-            MenuLink(Icons.Outlined.Block, "同步弹幕屏蔽词", enabled = !busy) {
-                pendingOverlay = SyncAction.WORDS
-            }
-            ACCOUNT_SYNC_ITEMS.forEach { (site, label) ->
-                HorizontalDivider()
-                MenuLink(Icons.Outlined.AccountCircle, "同步$label", enabled = !busy) {
-                    if (AccountStore.snapshot(site).state != AccountStateKind.AUTHENTICATED) {
-                        app.notice("未登录$label")
-                    } else {
-                        confirmAccount = site to label
+        }
+
+        if (showMore) {
+            OptionGroup("高级操作") {
+                MenuLink(Icons.Outlined.Upload, "用本机覆盖对方", enabled = !busy) {
+                    confirmOverlay = true
+                }
+                if (davCfg.configured) {
+                    HorizontalDivider()
+                    MenuLink(Icons.Outlined.CloudUpload, "推送本机 WebDAV 配置", davCfg.url, enabled = !busy) {
+                        confirmDavPush = true
+                    }
+                }
+                ACCOUNT_SYNC_ITEMS.forEach { (site, label) ->
+                    HorizontalDivider()
+                    MenuLink(Icons.Outlined.AccountCircle, "同步$label", enabled = !busy) {
+                        if (AccountStore.snapshot(site).state != AccountStateKind.AUTHENTICATED) {
+                            app.notice("未登录$label")
+                        } else {
+                            confirmAccount = site to label
+                        }
                     }
                 }
             }
         }
     }
 
-    pendingOverlay?.let { action ->
+    if (confirmOverlay) {
         AlertDialog(
-            onDismissRequest = { pendingOverlay = null },
-            title = { Text("数据覆盖") },
-            text = {
-                val hint = if (action == SyncAction.FOLLOW && info.platform == "tv") {
-                    "是否覆盖远端数据？（电视端不含独立标签）"
-                } else {
-                    "是否覆盖远端数据？"
-                }
-                Text(hint)
-            },
-            dismissButton = {
-                Row {
-                    TextButton(onClick = { pendingOverlay = null }) { Text("取消") }
-                    TextButton(onClick = { sendList(action, overlay = false) }) { Text("不覆盖") }
-                }
-            },
+            onDismissRequest = { confirmOverlay = false },
+            title = { Text("用本机覆盖对方？") },
+            text = { Text("将用本机勾选的数据覆盖 ${info.name} 上的对应列表。") },
+            dismissButton = { TextButton(onClick = { confirmOverlay = false }) { Text("取消") } },
             confirmButton = {
-                TextButton(onClick = { sendList(action, overlay = true) }) { Text("覆盖") }
+                TextButton(onClick = { runSync(LanSyncModeFfi.PUSH_OVERLAY) }) { Text("确认覆盖") }
             },
+        )
+    }
+
+    if (confirmDavPush) {
+        DisposableEffect(host) {
+            val protect = host != null && host.window.attributes.flags and FLAG_SECURE == 0
+            if (protect) host?.window?.addFlags(FLAG_SECURE)
+            onDispose { if (protect) host?.window?.clearFlags(FLAG_SECURE) }
+        }
+        AlertDialog(
+            properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
+            onDismissRequest = { confirmDavPush = false },
+            title = { Text("推送 WebDAV 配置？") },
+            text = { Text("将以明文 HTTP 把本机 WebDAV 地址与凭据发送至 ${info.address}，对方确认后将加密保存。") },
+            dismissButton = { TextButton(onClick = { confirmDavPush = false }) { Text("取消") } },
+            confirmButton = { TextButton(onClick = { pushDavConfig() }) { Text("确认推送") } },
         )
     }
 

@@ -12,6 +12,7 @@ import org.simplelive.android.Exchange
 import org.simplelive.android.WebDav
 
 import org.simplelive.bridge.Library
+import org.simplelive.bridge.WebDavAutoSync
 
 import android.app.AlertDialog
 import android.graphics.Color
@@ -35,6 +36,12 @@ import uniffi.simple_live_ffi.Collection as Kind
 
 class MainActivity : ComponentActivity() {
     private val library by lazy { Library(filesDir.resolve("library.db").path) { notice(it.publicMessage()) } }
+    internal val webDavAutoSync by lazy {
+        WebDavAutoSync(this, library) { _, localChanged ->
+            if (localChanged) libraryChanged(null)
+            syncPanel?.refreshDavCard()
+        }
+    }
     internal val account by lazy { Account(this, R.drawable.bilibili) }
     internal val updates by lazy { AppUpdates(this, tv = true, BuildConfig.VERSION_CODE.toLong()) }
     private val settings by lazy { Preferences(this, library) }
@@ -157,8 +164,16 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        sync = Exchange(this, library, ::libraryChanged)
-        dav = WebDav(this, library, onChanged = ::libraryChanged)
+        sync = Exchange(this, library, ::libraryChanged, onWebDavUpdated = { syncPanel?.refreshDavCard() })
+        dav = WebDav(
+            this,
+            library,
+            onUploaded = { syncPanel?.refreshDavCard() },
+            onChanged = { collection ->
+                libraryChanged(collection)
+                syncPanel?.refreshDavCard()
+            },
+        )
         settings.registerConfigPicker(this)
         migration = LegacyTvMigration(this, library, changed = ::libraryChanged)
         root = FrameLayout(this)
@@ -266,6 +281,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 updates.scheduleAutoCheck()
+                webDavAutoSync.syncOnStart()
             }
             navigate(Tab.HOME)
         }
@@ -824,12 +840,14 @@ class MainActivity : ComponentActivity() {
                     0 -> play(room)
                     1 -> directory.follow(room, !followed) {
                         if (!current()) return@follow
+                        webDavAutoSync.scheduleAfterChange()
                         notice(if (followed) "已取消关注" else "已关注")
                         // 写入期间可能已移到别的卡片或栏目，按回调时的焦点刷新。
                         libraryChanged(Kind.FAVORITES)
                     }
                     2 -> directory.forget(room) {
                         if (!current()) return@forget
+                        webDavAutoSync.scheduleAfterChange()
                         notice("已删除观看记录")
                         libraryChanged(Kind.HISTORY)
                     }
@@ -943,6 +961,7 @@ class MainActivity : ComponentActivity() {
         revision++
         directory.cancel()
         updates.cancel()
+        webDavAutoSync.stop()
         syncPanel?.stop()
         dialogs.close()
         searchDialog?.dismiss()

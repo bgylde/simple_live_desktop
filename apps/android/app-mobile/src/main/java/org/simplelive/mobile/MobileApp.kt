@@ -24,6 +24,7 @@ import org.simplelive.android.RoomLoad
 import org.simplelive.android.RoomRequests
 import org.simplelive.android.publicMessage
 import org.simplelive.bridge.Library
+import org.simplelive.bridge.WebDavAutoSync
 import org.simplelive.danmaku.ChatLine
 import org.simplelive.danmaku.DanmakuStyle
 import org.simplelive.danmaku.DanmakuView
@@ -44,8 +45,20 @@ class MobileApp : LiveApp() {
     internal val library by lazy {
         Library(filesDir.resolve("library.db").path) { notice(it.publicMessage()) }
     }
+    internal val webDavAutoSync by lazy {
+        WebDavAutoSync(this, library) { _, localChanged ->
+            if (localChanged) LibraryUpdates.revision++
+            notifyWebDavChanged()
+        }
+    }
+    internal var davRevision by mutableStateOf(0)
+        private set
     internal var session by mutableStateOf<RoomSession?>(null)
         private set
+
+    internal fun notifyWebDavChanged() {
+        davRevision++
+    }
 
     internal fun notice(text: String) = Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
 
@@ -329,7 +342,7 @@ internal class RoomSession(
         if (diagnostics) videoMetrics = state.diagnostics
         if (playing && !logged) room?.let { r ->
             logged = true
-            app.library.run({ it.watched(r) })
+            app.library.run({ it.watched(r) }) { app.webDavAutoSync.scheduleAfterChange() }
             if (options.autoListen && !background) enableListening(true)
         }
         if (phase == Phase.FAILED && refreshIfExpired()) return
@@ -476,6 +489,7 @@ internal class RoomSession(
             if (!closed) app.notice(it.publicMessage())
         }) {
             savingFollow = false
+            app.webDavAutoSync.scheduleAfterChange()
             if (!closed && room?.key == current.key) followed = add
         }
     }

@@ -279,6 +279,7 @@ internal class FollowFeed(
             load()
         }) { (updated, tags) ->
             saving = false
+            app.webDavAutoSync.scheduleAfterChange()
             snapshot = tags
             byMember = updated.associateBy { it.memberId }
             rooms = updated.sortedByDescending(::status)

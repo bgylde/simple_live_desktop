@@ -6,8 +6,10 @@ mod preview;
 mod tags;
 use anyhow::{Result, ensure};
 use chrono::{DateTime, Datelike, NaiveDateTime};
-pub(crate) use keywords::set_words;
 pub use keywords::{PREFERENCE_BYTES, PREFERENCES, read_keywords};
+pub(crate) use keywords::{
+    local as local_keywords, save_with_undo as save_keywords_with_undo, set_words,
+};
 pub use legacy_tv::{LegacyTvCounts, LegacyTvPreview};
 use preview::Breakdown;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -23,6 +25,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+pub(crate) use tags::snapshot as snapshot_tags;
 use tempfile::NamedTempFile;
 
 #[cfg(test)]
@@ -548,8 +551,13 @@ fn ensure_log(db: &Connection) -> Result<()> {
     }
     for (table, history) in [("favorites", 0), ("history", 1)] {
         for (event, row) in [("INSERT", "NEW"), ("UPDATE", "OLD"), ("DELETE", "OLD")] {
+            let clause = if table == "favorites" && event == "UPDATE" {
+                "UPDATE OF site, room_id, anchor, avatar, added_at, title, cover"
+            } else {
+                event
+            };
             db.execute_batch(&format!(
-                "CREATE TRIGGER IF NOT EXISTS exchange_{table}_{event} AFTER {event} ON {table}
+                "CREATE TRIGGER IF NOT EXISTS exchange_{table}_{event} AFTER {clause} ON {table}
                  BEGIN DELETE FROM exchange_undo
                  WHERE history={history} AND site={row}.site AND room_id={row}.room_id; END;"
             ))?;
@@ -558,11 +566,14 @@ fn ensure_log(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn reset_log(db: &Connection) -> Result<()> {
+pub(crate) fn reset_log(db: &Connection) -> Result<()> {
     ensure_log(db)?;
     keywords::ensure_log(db)?;
     db.execute("DELETE FROM exchange_undo", [])?;
     db.execute("DELETE FROM keyword_undo", [])?;
+    if db.table_exists(None, "sync_meta_undo")? {
+        db.execute("DELETE FROM sync_meta_undo", [])?;
+    }
     tags::clear_log(db)
 }
 
@@ -768,71 +779,85 @@ impl Store {
         Ok(written)
     }
 
-    /// 回退最近一次确认的交换。未参与交换、随后编辑、删除或重新添加的记录保持不变。
+    /// 回退最近一次确认的交换或双向同步。未参与交换、随后编辑、删除或重新添加的记录保持不变。
     pub fn undo_exchange(&mut self) -> Result<usize> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let present: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema
-             WHERE type='table' AND name='exchange_undo')",
-            [],
-            |r| r.get(0),
-        )?;
-        if !present {
-            return Ok(0);
+        let has_suppress = tx.table_exists(None, "sync_suppress")?;
+        if has_suppress {
+            crate::sync_state::set_suppressed(&tx, true)?;
         }
-        keywords::ensure_log(&tx)?;
-        // 旧 TV 一次确认可同时包含两张房间表和词表，三者必须在同一事务中撤销。
-        let restored_words = keywords::undo(&tx)?.unwrap_or(0);
-        let groups = tags::start_undo(&tx)?;
-        let expected: usize =
-            tx.query_row("SELECT count(*) FROM exchange_undo", [], |r| r.get(0))?;
-        let mut restored = 0;
-        for (table, history) in [("favorites", 0), ("history", 1)] {
-            restored += tx.execute(
-                &format!(
-                    "DELETE FROM {table} WHERE (site,room_id) IN
-                 (SELECT site,room_id FROM exchange_undo WHERE history={history} AND added=1)"
-                ),
+        let result: Result<usize> = (|| {
+            let present: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema
+                 WHERE type='table' AND name='exchange_undo')",
                 [],
+                |r| r.get(0),
             )?;
-            let time = if history == 1 {
-                ", watched_at=u.watched_at, imported_by=u.imported_by"
-            } else {
-                ", added_at=coalesce(u.added_at,target.added_at)"
-            };
-            restored += tx.execute(
-                &format!(
-                    "UPDATE {table} AS target SET anchor=u.anchor,avatar=u.avatar{time}
-                 FROM exchange_undo AS u WHERE u.history={history} AND u.added=0 AND u.seq IS NULL
-                 AND target.site=u.site AND target.room_id=u.room_id"
-                ),
-                [],
-            )?;
-            // 后续手动新增记录可能占用 seq，优先原位恢复，其余由 SQLite 分配新序号。
-            let extra = if history == 1 {
-                "watched_at,imported_by"
-            } else {
-                "added_at"
-            };
-            let available = format!("AND NOT EXISTS(SELECT 1 FROM {table} WHERE seq=u.seq)");
-            for (seq, filter) in [("u.seq", available.as_str()), ("NULL", "")] {
+            if !present {
+                return Ok(0);
+            }
+            keywords::ensure_log(&tx)?;
+            // 旧 TV 一次确认可同时包含两张房间表和词表，三者必须在同一事务中撤销。
+            let restored_words = keywords::undo(&tx)?.unwrap_or(0);
+            let groups = tags::start_undo(&tx)?;
+            let expected: usize =
+                tx.query_row("SELECT count(*) FROM exchange_undo", [], |r| r.get(0))?;
+            let mut restored = 0;
+            for (table, history) in [("favorites", 0), ("history", 1)] {
                 restored += tx.execute(
-                    &format!("INSERT INTO {table}(seq,site,room_id,title,anchor,avatar,cover,{extra})
-                        SELECT {seq},site,room_id,title,anchor,avatar,cover,{extra} FROM exchange_undo u
-                        WHERE u.history={history} AND u.seq IS NOT NULL {filter} ORDER BY u.seq"),
+                    &format!(
+                        "DELETE FROM {table} WHERE (site,room_id) IN
+                     (SELECT site,room_id FROM exchange_undo WHERE history={history} AND added=1)"
+                    ),
                     [],
                 )?;
+                let time = if history == 1 {
+                    ", watched_at=u.watched_at, imported_by=u.imported_by"
+                } else {
+                    ", added_at=coalesce(u.added_at,target.added_at)"
+                };
+                restored += tx.execute(
+                    &format!(
+                        "UPDATE {table} AS target SET anchor=u.anchor,avatar=u.avatar{time}
+                     FROM exchange_undo AS u WHERE u.history={history} AND u.added=0 AND u.seq IS NULL
+                     AND target.site=u.site AND target.room_id=u.room_id"
+                    ),
+                    [],
+                )?;
+                // 后续手动新增记录可能占用 seq，优先原位恢复，其余由 SQLite 分配新序号。
+                let extra = if history == 1 {
+                    "watched_at,imported_by"
+                } else {
+                    "added_at"
+                };
+                let available = format!("AND NOT EXISTS(SELECT 1 FROM {table} WHERE seq=u.seq)");
+                for (seq, filter) in [("u.seq", available.as_str()), ("NULL", "")] {
+                    restored += tx.execute(
+                        &format!("INSERT INTO {table}(seq,site,room_id,title,anchor,avatar,cover,{extra})
+                            SELECT {seq},site,room_id,title,anchor,avatar,cover,{extra} FROM exchange_undo u
+                            WHERE u.history={history} AND u.seq IS NOT NULL {filter} ORDER BY u.seq"),
+                        [],
+                    )?;
+                }
             }
+            ensure!(restored == expected, "撤销数据已改变，未写入");
+            tx.execute("DELETE FROM exchange_undo", [])?;
+            if let Some(tag_changes) = groups {
+                tags::undo(&tx)?;
+                restored += tag_changes;
+            }
+            if tx.table_exists(None, "sync_meta_undo")? {
+                crate::sync_state::restore_meta_undo(&tx)?;
+            }
+            Ok(restored + restored_words)
+        })();
+        if has_suppress {
+            let _ = crate::sync_state::set_suppressed(&tx, false);
         }
-        ensure!(restored == expected, "撤销数据已改变，未写入");
-        tx.execute("DELETE FROM exchange_undo", [])?;
-        if let Some(tag_changes) = groups {
-            tags::undo(&tx)?;
-            restored += tag_changes;
-        }
+        let total = result?;
         tx.commit()?;
-        Ok(restored + restored_words)
+        Ok(total)
     }
 }

@@ -83,6 +83,7 @@ impl Home {
         if self.form.waiting_for_save {
             return;
         }
+        self.schedule_auto_sync(cx);
         self.form.waiting_for_save = true;
         cx.spawn(async move |this, cx| {
             for delay in [40, 80, 160, 320, 640, 1280, 2560] {
@@ -133,7 +134,10 @@ impl Home {
             return;
         }
         let before = self.form.player.clone();
-        if self.queue_settings(Job::Change(before, after.clone()), cx) {
+        if self.queue_settings(Job::Change(before.clone(), after.clone()), cx) {
+            if before.keywords != after.keywords {
+                self.schedule_auto_sync(cx);
+            }
             self.form.player = after;
         }
         cx.notify();

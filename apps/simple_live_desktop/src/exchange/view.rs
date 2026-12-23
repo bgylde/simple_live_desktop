@@ -177,6 +177,12 @@ impl Home {
         }
         if let Some(archive) = &self.exchange.archive {
             let mut actions = group();
+            actions = actions.child(
+                button("一键合并全部", ImportZipAll(false))
+                    .bg(p.accent)
+                    .text_color(gpui::rgb(0xffffff))
+                    .border_color(p.accent),
+            );
             for (list, text) in RESTORE {
                 if archive.list(list).is_some() {
                     actions = actions.child(button(text, Restore(list)));
@@ -184,9 +190,9 @@ impl Home {
             }
             return body.child(
                 card()
-                    .child("选择要恢复的数据")
+                    .child("打开的 ZIP 备份")
                     .child(hint(
-                        "使用打开备份时的快照，逐类预览并确认。账号和设置不会被读取。",
+                        "推荐一键合并全部（单次事务，可一次撤销）；如需精细筛选可逐类预览。",
                     ))
                     .child(actions.child(button("关闭备份", Cancel))),
             );

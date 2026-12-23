@@ -98,6 +98,7 @@ public enum FFIWork {
 public actor LibraryActor {
     private let path: String
     private var handle: LiveLibrary?
+    private var onLocalMutation: (@Sendable () -> Void)?
 
     public init() {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -120,6 +121,14 @@ public actor LibraryActor {
         let opened = try LiveLibrary(path: path)
         handle = opened
         return opened
+    }
+
+    public func setMutationHandler(_ handler: (@Sendable () -> Void)?) {
+        onLocalMutation = handler
+    }
+
+    public func dbHandle() throws -> LiveLibrary {
+        try library()
     }
 
     public func withLibrary<T: Sendable>(_ operation: @Sendable (LiveLibrary) throws -> T) throws -> T {
@@ -159,6 +168,7 @@ public actor LibraryActor {
 
     public func saveTags(expected: Data, next: Data) throws {
         try library().saveFavoriteTags(expected: expected, data: next)
+        onLocalMutation?()
     }
 
     public func isFollowed(site: String, id: String) throws -> Bool {
@@ -167,18 +177,22 @@ public actor LibraryActor {
 
     public func setFollow(room: RoomInfo, enabled: Bool) throws {
         try library().follow(room: room, enabled: enabled)
+        onLocalMutation?()
     }
 
     public func recordWatch(room: RoomInfo) throws {
         try library().watched(room: room)
+        onLocalMutation?()
     }
 
     public func removeHistory(site: String, id: String) throws {
         try library().forget(site: site, id: id)
+        onLocalMutation?()
     }
 
     public func clearHistory() throws {
         try library().clearHistory()
+        onLocalMutation?()
     }
 
     public func keywords() throws -> [String] {
@@ -188,10 +202,95 @@ public actor LibraryActor {
     public func saveKeywords(_ words: [String]) throws {
         let data = try JSONSerialization.data(withJSONObject: words)
         try library().saveKeywords(data: data)
+        onLocalMutation?()
     }
 
     public func undo() throws -> Int32 {
         try library().undo()
+    }
+}
+
+@MainActor
+public final class WebDavAutoSync {
+    private let settings: AppSettings
+    private let library: LibraryActor
+    public var onSynced: ((String, Bool) -> Void)?
+    private var debounceTask: Task<Void, Never>?
+    private var inFlight = false
+
+    public init(settings: AppSettings, library: LibraryActor, onSynced: ((String, Bool) -> Void)? = nil) {
+        self.settings = settings
+        self.library = library
+        self.onSynced = onSynced
+    }
+
+    public func syncOnStart() {
+        guard settings.davConfigured && settings.davAutoOnStart else { return }
+        runNow()
+    }
+
+    public func scheduleAfterChange() {
+        guard settings.davConfigured && settings.davAutoOnChange else { return }
+        debounceTask?.cancel()
+        debounceTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 8_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.runNow()
+        }
+    }
+
+    public func stop() {
+        debounceTask?.cancel()
+        debounceTask = nil
+    }
+
+    private func runNow() {
+        guard settings.davConfigured && !inFlight else { return }
+        let url = settings.davUrl
+        let user = settings.davUsername
+        let hasPassword = settings.davHasPassword
+        inFlight = true
+        Task { @MainActor [weak self] in
+            defer { self?.inFlight = false }
+            guard let self else { return }
+            do {
+                let db = try await self.library.dbHandle()
+                let result = try await FFIWork.run { () -> DavSyncResultFfi? in
+                    var secret: Data
+                    if hasPassword {
+                        guard let loaded = WebDavCredentialStore.loadPassword() else { return nil }
+                        secret = loaded
+                    } else {
+                        secret = Data()
+                    }
+                    defer {
+                        if !secret.isEmpty {
+                            secret.resetBytes(in: 0..<secret.count)
+                        }
+                    }
+                    let req = SiteRequest()
+                    return try req.davSync(
+                        library: db,
+                        address: url,
+                        user: user,
+                        password: secret,
+                        mode: .bidirectional,
+                        allowReplaceLegacyExtras: false,
+                        singleCollection: nil
+                    )
+                }
+                if case .synced(let report) = result {
+                    self.settings.recordDavSync(
+                        summary: report.summary,
+                        remoteChanged: report.remoteChanged,
+                        localChanged: report.localChanged
+                    )
+                    self.onSynced?(report.summary, report.localChanged)
+                }
+            } catch {
+                // 后台自动同步静默失败，下次变更或手动同步再重试。
+            }
+        }
     }
 }
 

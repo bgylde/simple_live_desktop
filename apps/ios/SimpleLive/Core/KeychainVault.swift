@@ -181,6 +181,27 @@ public final class IOSAccountVault: AccountVault, @unchecked Sendable {
     }
 }
 
+public enum WebDavCredentialStore {
+    public static let serviceName = "com.simple-live.app.webdav.v2"
+    private static let accountName = "webdav_password"
+    private static let allowedRange = 1...4096
+
+    public static func loadPassword() -> Data? {
+        KeychainHelper.load(service: serviceName, account: accountName, allowedRange: allowedRange)
+    }
+
+    public static func savePassword(_ secret: Data) -> Bool {
+        if secret.isEmpty {
+            return clearPassword()
+        }
+        return KeychainHelper.store(service: serviceName, account: accountName, secret: secret, allowedRange: allowedRange)
+    }
+
+    public static func clearPassword() -> Bool {
+        KeychainHelper.remove(service: serviceName, account: accountName)
+    }
+}
+
 @MainActor
 @Observable
 public final class AccountStore {

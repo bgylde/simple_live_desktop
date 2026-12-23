@@ -25,6 +25,7 @@ import org.junit.runner.RunWith
 import org.simplelive.android.Exchange
 import org.simplelive.android.WebDav
 import org.simplelive.bridge.Library
+import org.simplelive.bridge.WebDavStore
 import uniffi.simple_live_ffi.Collection as Kind
 import uniffi.simple_live_ffi.LiveLibrary
 import uniffi.simple_live_ffi.RoomInfo
@@ -75,6 +76,7 @@ class LibraryRefreshDeviceTest {
 
     @Before fun open() {
         check(BuildConfig.DEBUG)
+        WebDavStore.clear(inst.targetContext)
         val app = inst.targetContext.applicationContext as Application
         val callback = object : Application.ActivityLifecycleCallbacks {
             override fun onActivityCreated(activity: Activity, state: Bundle?) {
@@ -112,6 +114,7 @@ class LibraryRefreshDeviceTest {
     }
 
     @After fun close() {
+        WebDavStore.clear(inst.targetContext)
         ui {
             if (::exchange.isInitialized) exchange.stop()
             if (::dav.isInitialized) dav.stop()

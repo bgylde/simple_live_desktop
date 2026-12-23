@@ -116,7 +116,7 @@ fn archive_tag_ownership_matches_local_preview_before_upload() {
             archive: true,
             account: Some(Zeroizing::new("synthetic".into())),
             body: None,
-            condition: Condition::Replace(HeaderValue::from_static("\"v1\"")),
+            condition: Condition::StrongEtag(HeaderValue::from_static("\"v1\"")),
         };
         let result =
             preview.upload_with(bytes, &AtomicBool::new(false), |_| Err(Error::Credential));
@@ -224,7 +224,10 @@ fn endpoint_and_credential_names_are_bound_to_https_origin() {
         credential_target("https://dav.example:8443/files/a.json").unwrap()
     );
     for url in [
-        "http://127.0.0.1/f.json",
+        "http://dav.example/f.json",
+        "http://8.8.8.8/f.json",
+        "http://169.254.1.1/f.json",
+        "http://0.0.0.0/f.json",
         "file:///f.json",
         "https://user:pass@dav.example/a",
         "https://@dav.example/a",
@@ -236,6 +239,17 @@ fn endpoint_and_credential_names_are_bound_to_https_origin() {
         "https://dav.example/folder/",
     ] {
         assert_eq!(credential_target(url), Err(Error::InvalidAddress));
+    }
+    for ok_lan in [
+        "http://192.168.1.10:5244/dav/simple_live_app/backup.zip",
+        "http://10.0.0.2/backup.zip",
+        "http://172.16.0.5:8080/a.json",
+        "http://127.0.0.1:8080/f.json",
+        "http://[::1]:8080/f.json",
+        "http://[fd00::1]:8080/f.json",
+    ] {
+        assert!(credential_target(ok_lan).is_ok(), "{ok_lan}");
+        assert!(is_plain_http(ok_lan), "{ok_lan}");
     }
 }
 
@@ -522,6 +536,7 @@ fn temporary_login_preserves_conditions_and_rejects_partial_credentials() {
         reply(200, "ETag: \"one\"\r\n", "[]"),
         reply(412, "", ""),
         reply(200, "ETag: W/\"two\"\r\n", "[]"),
+        reply(200, "", ""),
     ]);
     let login = || temporary("fixture".into(), b"fixture".to_vec()).unwrap();
     let mut preview = SessionPreview::read(url.clone(), login(), &cancel).unwrap();
@@ -531,12 +546,10 @@ fn temporary_login_preserves_conditions_and_rejects_partial_credentials() {
         preview.upload(b"[]".to_vec(), &cancel),
         Err(Error::Conflict)
     );
-    let readonly = SessionPreview::read(url, login(), &cancel).unwrap();
-    assert!(readonly.auth.is_none());
-    assert_eq!(
-        readonly.upload(b"[]".to_vec(), &cancel),
-        Err(Error::NoStrongEtag)
-    );
+    let weak = SessionPreview::read(url, login(), &cancel).unwrap();
+    assert!(weak.auth.is_some());
+    assert!(!weak.remote.has_strong_etag());
+    assert_eq!(weak.upload(b"[]".to_vec(), &cancel), Ok(()));
     let sent = worker.join().unwrap();
     assert!(
         sent.iter()
@@ -558,26 +571,39 @@ fn changed_account_cannot_apply_old_preview() {
 }
 
 #[test]
-fn weak_missing_and_ambiguous_tags_are_read_only() {
+fn weak_missing_and_last_modified_tags_support_layered_upload() {
     let headers = [
-        "",
-        "ETag: W/\"1\"\r\n",
-        "ETag: *\r\n",
-        "ETag: \"one\", \"two\"\r\n",
-        "ETag: \"one\"\r\nETag: \"two\"\r\n",
+        ("", false),
+        ("ETag: W/\"1\"\r\n", false),
+        (
+            "ETag: W/\"1\"\r\nLast-Modified: Wed, 01 Jan 2025 00:00:00 GMT\r\n",
+            false,
+        ),
+        ("ETag: *\r\n", false),
+        ("ETag: \"one\", \"two\"\r\n", false),
+        ("ETag: \"one\"\r\nETag: \"two\"\r\n", false),
+        ("ETag: \"strong\"\r\n", true),
     ];
-    let (url, worker) = server(headers.iter().map(|h| reply(200, h, "[]")).collect());
+    let mut replies = Vec::new();
+    for (h, _) in headers {
+        replies.push(reply(200, h, "[]"));
+        replies.push(reply(200, "", ""));
+    }
+    let (url, worker) = server(replies);
     let cancel = AtomicBool::new(false);
-    for _ in headers {
+    for (_, expect_strong) in headers {
         let doc = download(url.clone(), None, &cancel).unwrap();
         assert_eq!(doc.bytes().unwrap(), b"[]");
-        assert!(!doc.can_upload());
-        assert_eq!(
-            doc.upload(b"[]".to_vec(), &cancel),
-            Err(Error::NoStrongEtag)
-        );
+        assert!(doc.can_upload());
+        assert_eq!(doc.has_strong_etag(), expect_strong);
+        assert_eq!(doc.upload(b"[]".to_vec(), &cancel), Ok(()));
     }
-    assert_eq!(worker.join().unwrap().len(), headers.len());
+    let sent = worker.join().unwrap();
+    assert_eq!(sent.len(), headers.len() * 2);
+    // 带 Last-Modified 且无强 ETag 的请求应带上 If-Unmodified-Since。
+    assert!(sent[5].to_lowercase().contains("if-unmodified-since:"));
+    // 强 ETag 应带上 If-Match。
+    assert!(sent[13].to_lowercase().contains("if-match: \"strong\""));
 }
 
 #[test]

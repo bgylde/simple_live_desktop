@@ -187,7 +187,8 @@ impl Store {
         )? {
             value["keep_super_chat"] = json!(after.keep_super_chat);
         }
-        if changed(&before.keywords, &after.keywords, &fresh.keywords)? {
+        let kw_changed = changed(&before.keywords, &after.keywords, &fresh.keywords)?;
+        if kw_changed {
             set_words(&mut value, &after.keywords);
         }
         if changed(&before.danmaku, &after.danmaku, &fresh.danmaku)? {
@@ -197,6 +198,9 @@ impl Store {
         }
         if before != after {
             self.write_player_settings(&value)?;
+        }
+        if kw_changed {
+            crate::sync_state::record_keyword_diff(&tx, &fresh.keywords, &after.keywords)?;
         }
         let mut merged = PlayerDefaults::from_value(&value);
         if before.danmaku == after.danmaku {
@@ -231,9 +235,13 @@ impl Store {
         let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
         let (mut row, fresh) = self.current_player_settings()?;
         let mut conflict = false;
+        let mut saved_keywords: Option<Vec<String>> = None;
         if patch.contains_key("keywords") || patch.contains_key("keyword") {
             let words = incoming.keywords;
             if fresh.keywords == initial.keywords {
+                if words != fresh.keywords {
+                    saved_keywords = Some(words.clone());
+                }
                 set_words(&mut row, &words);
             } else {
                 conflict = words != initial.keywords && words != fresh.keywords;
@@ -266,6 +274,9 @@ impl Store {
             }
         }
         self.write_player_settings(&row)?;
+        if let Some(after_words) = saved_keywords {
+            crate::sync_state::record_keyword_diff(&tx, &fresh.keywords, &after_words)?;
+        }
         tx.commit()?;
         Ok(if conflict {
             PlayerSave::KeywordConflict

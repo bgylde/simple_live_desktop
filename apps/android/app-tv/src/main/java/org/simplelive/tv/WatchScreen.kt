@@ -441,7 +441,9 @@ internal class WatchScreen(
             }
             if (target != null && target.key != historyKey) {
                 historyKey = target.key
-                library.run({ it.watched(target) })
+                library.run({ it.watched(target) }) {
+                    (host as? MainActivity)?.webDavAutoSync?.scheduleAfterChange()
+                }
             }
             resize(event.videoAspect)
         }
@@ -544,6 +546,7 @@ internal class WatchScreen(
             }
         }) {
             if (closed) return@run
+            (host as? MainActivity)?.webDavAutoSync?.scheduleAfterChange()
             if (ticket === entry) {
                 showFollow(if (enable) FollowAction.REMOVE else FollowAction.FOLLOW)
                 if (!suspended && queued == null) host.notice(if (enable) "已关注" else "已取消关注")

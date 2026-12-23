@@ -4,8 +4,15 @@ use super::{
     library::{Collection, ImportSummary, LiveLibrary, archived},
 };
 use simple_live_exchange::FollowTag;
-use simple_live_store::{List, Store};
-use simple_live_sync::{backup::Backup, webdav};
+use simple_live_store::{List, Store, SyncScope};
+use simple_live_sync::{
+    backup::Backup,
+    engine::{
+        self, SyncReport,
+        webdav::{WebDavSyncMode, WebDavSyncOutcome},
+    },
+    webdav,
+};
 use std::sync::{Arc, Mutex};
 
 const READ_ONLY: &str = "远端没有强 ETag，只能下载。";
@@ -39,6 +46,7 @@ fn snapshot(store: &Store) -> Result<Backup, LiveError> {
         tags: Some(store.export_tags().map_err(|_| LiveError::Storage)?),
         history: export(List::History)?,
         keywords: export(List::Keywords)?,
+        sync_meta: None,
         has_other_files: false,
     })
 }
@@ -74,6 +82,177 @@ impl LiveLibrary {
     pub fn list_backup(&self) -> Result<Arc<ListBackup>, LiveError> {
         let data = snapshot(&*self.db()?)?;
         ListBackup::encode(data)
+    }
+
+    pub fn import_zip_all(&self, data: Vec<u8>, overlay: bool) -> Result<SyncReportFfi, LiveError> {
+        let mut db = self.db()?;
+        let report = engine::local::import_zip_bundle(&mut db, &data, overlay)
+            .map_err(|_| LiveError::Malformed)?;
+        Ok(report.into())
+    }
+
+    pub fn local_change_seq(&self) -> Result<u64, LiveError> {
+        self.db()?
+            .local_change_seq()
+            .map_err(|_| LiveError::Storage)
+    }
+
+    pub fn last_undo_summary(&self) -> Result<Option<String>, LiveError> {
+        Ok(self
+            .db()?
+            .last_undo_info()
+            .map_err(|_| LiveError::Storage)?
+            .map(|u| {
+                if u.summary.is_empty() {
+                    u.source
+                } else {
+                    format!("{}：{}", u.source, u.summary)
+                }
+            }))
+    }
+}
+
+#[derive(Clone, Copy, uniffi::Record)]
+pub struct SyncScopeFfi {
+    pub favorites: bool,
+    pub history: bool,
+    pub keywords: bool,
+}
+
+impl From<SyncScopeFfi> for SyncScope {
+    fn from(s: SyncScopeFfi) -> Self {
+        Self {
+            favorites: s.favorites,
+            history: s.history,
+            keywords: s.keywords,
+        }
+    }
+}
+
+#[derive(Clone, uniffi::Record)]
+pub struct SyncReportFfi {
+    pub local_added: i32,
+    pub local_updated: i32,
+    pub local_removed: i32,
+    pub remote_added: i32,
+    pub remote_updated: i32,
+    pub remote_removed: i32,
+    pub local_changed: bool,
+    pub remote_changed: bool,
+    pub summary: String,
+}
+
+impl From<SyncReport> for SyncReportFfi {
+    fn from(r: SyncReport) -> Self {
+        Self {
+            local_added: r.local_added as i32,
+            local_updated: r.local_updated as i32,
+            local_removed: r.local_removed as i32,
+            remote_added: r.remote_added as i32,
+            remote_updated: r.remote_updated as i32,
+            remote_removed: r.remote_removed as i32,
+            local_changed: r.local_changed,
+            remote_changed: r.remote_changed,
+            summary: r.summary_text(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, uniffi::Enum)]
+pub enum DavSyncModeFfi {
+    Bidirectional,
+    PushOverwrite,
+    PullOverwrite,
+}
+
+#[derive(Clone, uniffi::Enum)]
+pub enum DavSyncResultFfi {
+    Synced { report: SyncReportFfi },
+    NeedsLegacyExtraConfirm { note: String },
+}
+
+#[derive(Clone, uniffi::Record)]
+pub struct DavAddressInfo {
+    pub normalized_url: String,
+    pub is_plain_http: bool,
+    pub is_archive: bool,
+}
+
+#[uniffi::export]
+impl SiteRequest {
+    pub fn dav_validate_address(&self, input: String) -> Result<DavAddressInfo, LiveError> {
+        let normalized = webdav::address(&input).map_err(error)?;
+        Ok(DavAddressInfo {
+            is_plain_http: webdav::is_plain_http(&normalized),
+            is_archive: normalized.to_ascii_lowercase().ends_with(".zip"),
+            normalized_url: normalized,
+        })
+    }
+
+    pub fn dav_test_connection(
+        &self,
+        address: String,
+        user: String,
+        password: Vec<u8>,
+    ) -> Result<DavAddressInfo, LiveError> {
+        let normalized =
+            webdav::test_connection(&address, &user, &password, &self.cancel).map_err(error)?;
+        Ok(DavAddressInfo {
+            is_plain_http: webdav::is_plain_http(&normalized),
+            is_archive: normalized.to_ascii_lowercase().ends_with(".zip"),
+            normalized_url: normalized,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn dav_sync(
+        &self,
+        library: &LiveLibrary,
+        address: String,
+        user: String,
+        password: Vec<u8>,
+        mode: DavSyncModeFfi,
+        allow_replace_legacy_extras: bool,
+        single_collection: Option<Collection>,
+    ) -> Result<DavSyncResultFfi, LiveError> {
+        let sync_mode = match mode {
+            DavSyncModeFfi::Bidirectional => WebDavSyncMode::Bidirectional,
+            DavSyncModeFfi::PushOverwrite => WebDavSyncMode::PushOverwrite,
+            DavSyncModeFfi::PullOverwrite => WebDavSyncMode::PullOverwrite,
+        };
+        let list = single_collection.and_then(Collection::list);
+        let outcome = engine::webdav::sync_webdav(
+            library.store_arc(),
+            &address,
+            &user,
+            &password,
+            sync_mode,
+            allow_replace_legacy_extras,
+            list,
+            &self.cancel,
+        )
+        .map_err(error)?;
+        Ok(match outcome {
+            WebDavSyncOutcome::Synced(report) => DavSyncResultFfi::Synced {
+                report: report.into(),
+            },
+            WebDavSyncOutcome::NeedsLegacyExtraConfirm { note, .. } => {
+                DavSyncResultFfi::NeedsLegacyExtraConfirm { note }
+            }
+        })
+    }
+
+    pub fn dav_download_zip(
+        &self,
+        address: String,
+        user: String,
+        password: Vec<u8>,
+    ) -> Result<Arc<ListBackup>, LiveError> {
+        let bytes = engine::webdav::download_remote_zip(&address, &user, &password, &self.cancel)
+            .map_err(error)?;
+        Ok(Arc::new(ListBackup(Mutex::new(std::io::Cursor::new(
+            bytes,
+        )))))
     }
 }
 
@@ -744,5 +923,69 @@ mod tests {
             SiteRequest::new().dav_upload(&readonly),
             Err(LiveError::Expired)
         );
+    }
+
+    #[test]
+    fn v2_validate_zip_apply_all_and_receiver_v2_work() {
+        let req = SiteRequest::new();
+        let https = req
+            .dav_validate_address("https://dav.example/root/".into())
+            .unwrap();
+        assert_eq!(
+            https.normalized_url,
+            "https://dav.example/root/simple_live_app/backup.zip"
+        );
+        assert!(!https.is_plain_http && https.is_archive);
+        let lan = req
+            .dav_validate_address("http://192.168.1.5:5244/dav".into())
+            .unwrap();
+        assert!(lan.is_plain_http && lan.is_archive);
+        assert_eq!(
+            req.dav_validate_address("http://dav.example/".into()).err(),
+            Some(LiveError::InvalidInput)
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let src = LiveLibrary::new(dir.path().join("src.db").to_string_lossy().into()).unwrap();
+        let room = crate::contract_sample().room;
+        src.follow(room.clone(), true).unwrap();
+        src.watched(room).unwrap();
+        src.save_keywords(r#"["词A"]"#.as_bytes().to_vec()).unwrap();
+        let backup = src.list_backup().unwrap();
+        let mut zip_bytes = Vec::new();
+        loop {
+            let chunk = backup.read_chunk().unwrap();
+            if chunk.is_empty() {
+                break;
+            }
+            zip_bytes.extend_from_slice(&chunk);
+        }
+
+        let dst = LiveLibrary::new(dir.path().join("dst.db").to_string_lossy().into()).unwrap();
+        let imp = crate::library::ZipImport::new();
+        imp.append(zip_bytes).unwrap();
+        imp.finish().unwrap();
+        let report = imp.apply_all(&dst, false).unwrap();
+        assert!(report.local_changed);
+        assert_eq!(dst.rooms(false, 1).unwrap().rooms.len(), 1);
+        assert_eq!(dst.watch_history(1).unwrap().records.len(), 1);
+        assert_eq!(dst.keywords().unwrap(), ["词A"]);
+        assert!(dst.last_undo_summary().unwrap().is_some());
+        dst.undo().unwrap();
+        assert!(dst.rooms(false, 1).unwrap().rooms.is_empty());
+        assert!(dst.keywords().unwrap().is_empty());
+
+        let receiver = crate::library::start_lan_receiver_v2(
+            dst,
+            "Test".into(),
+            "windows".into(),
+            "1.1.0".into(),
+            false,
+        )
+        .unwrap();
+        assert!(receiver.poll_synced_events().unwrap().is_empty());
+        assert!(receiver.peek_approval().unwrap().is_none());
+        receiver.set_ask_before_write(true).unwrap();
+        receiver.stop();
     }
 }

@@ -45,13 +45,30 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        exchange = Exchange(this, app.library)
-        dav = WebDav(this, app.library, onUploaded = { app.recordDavTransfer(upload = true) }) {
-            if (it != null) app.recordDavTransfer(upload = false)
+        exchange = Exchange(
+            this,
+            app.library,
+            onChanged = { LibraryUpdates.revision++ },
+            onWebDavUpdated = { app.notifyWebDavChanged() },
+        )
+        dav = WebDav(
+            this,
+            app.library,
+            onUploaded = {
+                app.recordDavTransfer(upload = true)
+                app.notifyWebDavChanged()
+            },
+        ) {
+            app.recordDavTransfer(upload = false)
+            LibraryUpdates.revision++
+            app.notifyWebDavChanged()
         }
         val sample = if (BuildConfig.DEBUG) intent.getStringExtra("demo")?.takeIf { it == "flv" || it == "hls" } else null
         if (savedInstanceState == null) receiveShare(intent)
-        if (sample == null && savedInstanceState == null) app.updates.scheduleAutoCheck()
+        if (sample == null && savedInstanceState == null) {
+            app.updates.scheduleAutoCheck()
+            app.webDavAutoSync.syncOnStart()
+        }
         if (sample != null && app.session == null && savedInstanceState == null) {
             app.open(null, sample, muted = intent.getBooleanExtra("demoMuted", false))
         }
@@ -181,6 +198,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         if (isFinishing && !started) {
+            app.webDavAutoSync.stop()
             app.session?.takeUnless { it.listening }?.let { app.exit(it) }
         }
         super.onDestroy()

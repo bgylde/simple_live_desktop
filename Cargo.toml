@@ -77,7 +77,9 @@ uniffi = { version = "=0.30.0", default-features = false }
 zeroize = "1"
 anyhow = "1"
 aho-corasick = "1"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 raw-window-handle = "0.6"
+ring = "0.17"
 windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi"] }
 
 [profile.dev]

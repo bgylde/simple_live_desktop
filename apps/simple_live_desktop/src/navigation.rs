@@ -540,7 +540,7 @@ mod tests {
         let file = Action::Remote(remote::Command::Mode(remote::Mode::File));
         let room = Action::Remote(remote::Command::Mode(remote::Mode::Lan));
         let cancel = Action::Transfer(exchange::Operation::Cancel);
-        let upload = Action::Remote(remote::Command::Upload);
+        let upload = Action::Remote(remote::Command::DavSyncNow);
         n.begin_commands();
         for a in [&file, &room, &cancel] {
             n.record_command(a);

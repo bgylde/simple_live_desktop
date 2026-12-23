@@ -5,6 +5,7 @@
 mod exchange;
 mod import;
 mod player_defaults;
+mod sync_state;
 mod uwp_settings;
 pub use exchange::{
     LegacyTvCounts, LegacyTvPreview, PREFERENCE_BYTES, PREFERENCES, Preview, read_keywords,
@@ -12,6 +13,11 @@ pub use exchange::{
 pub use import::{ImportIssue, ImportReport, UwpSnapshotPreview};
 pub use player_defaults::{PlayerDefaults, PlayerSave};
 pub use simple_live_exchange::{List, MAX_KEYWORDS, valid_keyword};
+pub use sync_state::{
+    SYNC_BUNDLE_VERSION, SyncBundle, SyncFavorite, SyncHistory, SyncKeyword, SyncScope,
+    SyncStatusInfo, SyncTag, SyncTombstone, TOMBSTONE_MAX_AGE_MS, TOMBSTONE_MAX_COUNT, UndoInfo,
+    now_ms, parse_time_ms,
+};
 pub use uwp_settings::{UwpSettings, UwpSettingsPreview};
 
 use anyhow::{Context, Result, ensure};
@@ -180,6 +186,7 @@ impl Store {
         }
         tx.execute_batch(include_str!("favorite_version.sql"))?;
         exchange::migrate(&tx)?;
+        sync_state::migrate(&tx)?;
         tx.commit()?;
         Ok(Self {
             db,
@@ -362,7 +369,9 @@ impl Store {
     }
 
     pub fn clear_history(&self) -> Result<()> {
-        self.db.execute("DELETE FROM history", [])?;
+        let tx = self.db.unchecked_transaction()?;
+        sync_state::record_history_clear(&tx)?;
+        tx.commit()?;
         Ok(())
     }
 

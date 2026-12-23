@@ -6,14 +6,21 @@ mod server;
 #[cfg(test)]
 mod tests;
 
-pub use client::{connect, send, send_account, send_bili_account};
+use crate::engine::SyncReport;
+pub use client::{connect, exchange_v2, send, send_account, send_bili_account, send_webdav_config};
 use serde_json::Value;
 use simple_live_exchange::List;
 use simple_live_exchange::valid_tags;
+use simple_live_store::{Store, SyncScope};
 use std::{
+    collections::VecDeque,
     fmt,
     net::{Ipv4Addr, SocketAddrV4},
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::Duration,
 };
 use tokio::{
@@ -25,12 +32,16 @@ use zeroize::{Zeroize, Zeroizing};
 
 pub const HTTP_PORT: u16 = 23234;
 pub const UDP_PORT: u16 = 23235;
+pub const PROTOCOL_V2: u8 = 2;
 
 const TIMEOUT: Duration = Duration::from_secs(12);
+const EXCHANGE_V2_TIMEOUT: Duration = Duration::from_secs(30);
 const LIMIT: usize = 8 * 1024 * 1024;
+const EXCHANGE_V2_LIMIT: usize = 16 * 1024 * 1024;
 const ACCOUNT_LIMIT: usize = 16 * 1024;
+const WEBDAV_CONFIG_LIMIT: usize = 16 * 1024;
 const MAX_DEVICES: usize = 64;
-const MAX_PENDING: usize = 4;
+const MAX_PENDING: usize = 16;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Profile {
@@ -146,6 +157,9 @@ pub struct Device {
     pub platform: String,
     /// UDP 广播中没有版本号，连接后由 /info 提供。
     pub version: String,
+    /// 协议版本：旧端为 1，支持 /sync/v2/exchange 的新端为 2。
+    pub protocol: u8,
+    pub capabilities: Vec<String>,
 }
 
 impl Device {
@@ -163,6 +177,22 @@ impl Device {
         } else {
             String::new()
         };
+        let protocol = json["protocol"]
+            .as_u64()
+            .and_then(|v| u8::try_from(v).ok())
+            .filter(|&v| v >= 1)
+            .unwrap_or(1);
+        let capabilities = json["capabilities"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .filter(|s| s.len() <= 32)
+                    .map(str::to_owned)
+                    .take(16)
+                    .collect()
+            })
+            .unwrap_or_default();
         // 地址只信任报文来源或用户输入，不接受对端重定向到其他设备。
         Some(Self {
             address,
@@ -170,7 +200,53 @@ impl Device {
             name: text("name")?,
             platform: text("type")?,
             version,
+            protocol,
+            capabilities,
         })
+    }
+
+    pub fn supports_v2(&self) -> bool {
+        self.protocol >= PROTOCOL_V2 || self.capabilities.iter().any(|c| c == "bidirectional")
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LanSyncMode {
+    Bidirectional,
+    PushMerge,
+    PushOverlay,
+}
+
+#[derive(Clone, Debug)]
+pub struct LanSyncedEvent {
+    pub source: Ipv4Addr,
+    pub device_name: String,
+    pub report: SyncReport,
+}
+
+#[derive(Clone, Debug)]
+pub struct LanApprovalInfo {
+    pub source: Ipv4Addr,
+    pub device_name: String,
+    pub mode: LanSyncMode,
+    pub scope: SyncScope,
+}
+
+struct PendingApproval {
+    info: LanApprovalInfo,
+    respond: oneshot::Sender<bool>,
+}
+
+pub struct IncomingWebDavConfig {
+    pub url: String,
+    pub username: String,
+    pub password: Zeroizing<Vec<u8>>,
+}
+
+impl IncomingWebDavConfig {
+    pub fn is_plain_http(&self) -> bool {
+        crate::webdav::is_plain_http(&self.url)
     }
 }
 
@@ -184,6 +260,7 @@ pub enum Kind {
     DouyuAccount,
     HuyaAccount,
     DouyinAccount,
+    WebDavConfig,
 }
 
 impl Kind {
@@ -224,6 +301,7 @@ impl Kind {
             Self::DouyuAccount => "/sync/account/douyu",
             Self::HuyaAccount => "/sync/account/huya",
             Self::DouyinAccount => "/sync/account/douyin",
+            Self::WebDavConfig => "/sync/config/webdav",
         }
     }
 
@@ -236,9 +314,43 @@ impl Kind {
             Self::BiliAccount | Self::DouyuAccount | Self::HuyaAccount | Self::DouyinAccount => {
                 return extract_account_cookie(self, data).is_some();
             }
+            Self::WebDavConfig => return extract_webdav_config(data).is_some(),
         };
         crate::webdav::list_len(data, list).is_some()
     }
+}
+
+/// 从 `/sync/config/webdav` 请求体中提取并校验 WebDAV 地址和可选凭据。
+pub fn extract_webdav_config(data: &[u8]) -> Option<IncomingWebDavConfig> {
+    if data.is_empty() || data.len() > WEBDAV_CONFIG_LIMIT {
+        return None;
+    }
+    let parsed: Value = serde_json::from_slice(data).ok()?;
+    let obj = parsed.as_object()?;
+    let raw_url = obj.get("url")?.as_str()?.trim();
+    let url = crate::webdav::address(raw_url).ok()?;
+    let username = obj
+        .get("username")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let password = obj.get("password").and_then(Value::as_str).unwrap_or("");
+    if username.len() > 1024
+        || username.contains(':')
+        || username.chars().any(char::is_control)
+        || password.len() > 4096
+        || password.chars().any(char::is_control)
+    {
+        return None;
+    }
+    if (username.is_empty()) != password.is_empty() {
+        return None;
+    }
+    Some(IncomingWebDavConfig {
+        url,
+        username,
+        password: Zeroizing::new(password.as_bytes().to_vec()),
+    })
 }
 
 /// 从 `/sync/account/{site}` 请求体中提取并校验对应平台的最小 Cookie 字节。
@@ -296,6 +408,9 @@ pub struct Session {
     devices: Devices,
     refresh: Option<channel::Sender<()>>,
     inbox: Mutex<mpsc::Receiver<Incoming>>,
+    events: Arc<Mutex<VecDeque<LanSyncedEvent>>>,
+    approvals: Arc<Mutex<VecDeque<PendingApproval>>>,
+    ask_before_write: Arc<AtomicBool>,
     receiving: bool,
 }
 
@@ -305,7 +420,7 @@ impl Session {
         Self::start_with(Profile::default())
     }
 
-    /// 使用指定的设备身份启动局域网接收和发现。
+    /// 使用指定的设备身份启动局域网接收和发现（兼容模式，不自动写入数据库）。
     pub fn start_with(profile: Profile) -> Result<Self, Error> {
         let (addresses, broadcasts) = discovery::interfaces();
         Self::bind(
@@ -314,6 +429,27 @@ impl Session {
             addresses,
             broadcasts,
             profile.normalized(),
+            None,
+            Arc::new(AtomicBool::new(false)),
+        )
+    }
+
+    /// 使用设备身份与本地数据库启动 V2 局域网双向同步会话。
+    /// 非覆盖的双向/合并请求默认直接入库并返回摘要（支持撤销）；可随时切换 `ask_before_write`。
+    pub fn start_with_store(
+        profile: Profile,
+        store: Arc<Mutex<Store>>,
+        ask_before_write: Arc<AtomicBool>,
+    ) -> Result<Self, Error> {
+        let (addresses, broadcasts) = discovery::interfaces();
+        Self::bind(
+            SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, HTTP_PORT),
+            SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, UDP_PORT),
+            addresses,
+            broadcasts,
+            profile.normalized(),
+            Some(store),
+            ask_before_write,
         )
     }
 
@@ -323,6 +459,8 @@ impl Session {
         addresses: Vec<Ipv4Addr>,
         broadcasts: Vec<SocketAddrV4>,
         profile: Profile,
+        store: Option<Arc<Mutex<Store>>>,
+        ask_before_write: Arc<AtomicBool>,
     ) -> Result<Self, Error> {
         let id = format!("{:08x}", getrandom::u32().map_err(|_| Error::Unavailable)?);
         let runtime = Builder::new_current_thread()
@@ -344,6 +482,8 @@ impl Session {
         let (tx, rx) = mpsc::sync_channel(MAX_PENDING);
         let (stop, stopped) = oneshot::channel();
         let devices = Devices::default();
+        let events: Arc<Mutex<VecDeque<LanSyncedEvent>>> = Arc::default();
+        let approvals: Arc<Mutex<VecDeque<PendingApproval>>> = Arc::default();
         let refresh = socket.map(|socket| {
             let (tx, rx) = channel::channel(1);
             runtime.spawn(discovery::listen(
@@ -358,7 +498,16 @@ impl Session {
             tx
         });
         if let Some(listener) = listener {
-            runtime.spawn(server::listen(listener, id, profile, tx));
+            let state = server::ServerState {
+                id,
+                profile,
+                inbox: tx,
+                store,
+                ask_before_write: ask_before_write.clone(),
+                events: events.clone(),
+                approvals: approvals.clone(),
+            };
+            runtime.spawn(server::listen(listener, state));
         }
         std::thread::Builder::new()
             .name("simple-live-lan".into())
@@ -373,6 +522,9 @@ impl Session {
             addresses,
             receiving,
             inbox: Mutex::new(rx),
+            events,
+            approvals,
+            ask_before_write,
         };
         session.refresh();
         Ok(session)
@@ -403,5 +555,34 @@ impl Session {
 
     pub fn try_recv(&self) -> Option<Incoming> {
         self.inbox.lock().unwrap().try_recv().ok()
+    }
+
+    pub fn set_ask_before_write(&self, ask: bool) {
+        self.ask_before_write.store(ask, Ordering::Release);
+    }
+
+    pub fn ask_before_write(&self) -> bool {
+        self.ask_before_write.load(Ordering::Acquire)
+    }
+
+    pub fn poll_synced_events(&self) -> Vec<LanSyncedEvent> {
+        self.events.lock().unwrap().drain(..).collect()
+    }
+
+    pub fn peek_approval(&self) -> Option<LanApprovalInfo> {
+        self.approvals
+            .lock()
+            .unwrap()
+            .front()
+            .map(|a| a.info.clone())
+    }
+
+    pub fn respond_approval(&self, allow: bool) -> bool {
+        if let Some(pending) = self.approvals.lock().unwrap().pop_front() {
+            let _ = pending.respond.send(allow);
+            true
+        } else {
+            false
+        }
     }
 }

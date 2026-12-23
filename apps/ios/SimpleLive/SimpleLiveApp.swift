@@ -9,6 +9,7 @@ public final class AppContainer {
     public let diagnostics: PlaybackDiagnosticsLog
     public let updates: UpdateChecker
     public let accounts = AccountStore.shared
+    public let webDavAutoSync: WebDavAutoSync
 
     public var session: RoomSession?
     public var toastMessage: String?
@@ -18,15 +19,33 @@ public final class AppContainer {
 
     public init() {
         let settings = AppSettings()
+        let library = LibraryActor()
         self.settings = settings
-        self.library = LibraryActor()
+        self.library = library
         self.diagnostics = PlaybackDiagnosticsLog(settings: settings)
         self.updates = UpdateChecker(settings: settings)
         self.selectedTab = HomePageId(rawValue: settings.homeOrder.first ?? "recommend") ?? .recommend
         self.showDisclaimer = !settings.disclaimerRead
 
+        let autoSync = WebDavAutoSync(settings: settings, library: library)
+        self.webDavAutoSync = autoSync
+        autoSync.onSynced = { [weak self] _, localChanged in
+            if localChanged {
+                self?.markFollowChanged()
+            }
+        }
+
+        Task {
+            await library.setMutationHandler {
+                Task { @MainActor in
+                    autoSync.scheduleAfterChange()
+                }
+            }
+        }
+
         accounts.initialize()
         updates.checkIfEnabled()
+        autoSync.syncOnStart()
     }
 
     public func notice(_ message: String) {

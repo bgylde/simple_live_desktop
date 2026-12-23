@@ -9,6 +9,10 @@ public struct SyncHomeView: View {
     @State private var showLocalSync = false
     @State private var showWebDAV = false
     @State private var showUndoConfirm = false
+    @State private var davBusy = false
+    @State private var legacyConfirmNote: String?
+    @State private var lastSyncBanner: (text: String, canUndo: Bool)?
+    @State private var davSlot = RequestSlot()
 
     @State private var showZipExporter = false
     @State private var exportDocument: ZipExportDocument?
@@ -26,14 +30,30 @@ public struct SyncHomeView: View {
 
     public var body: some View {
         List {
+            if let banner = lastSyncBanner {
+                Section("同步结果") {
+                    HStack {
+                        Text(banner.text)
+                            .font(.subheadline)
+                        Spacer()
+                        if banner.canUndo {
+                            Button("撤销") {
+                                Task { await undoLastChange() }
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    }
+                }
+            }
+
             Section("局域网同步") {
                 NavigationLink {
                     LocalSyncView(app: app, initialAddress: scannedAddress)
                 } label: {
                     Label {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("局域网同步")
-                            Text("在局域网内同步关注、历史、屏蔽词与哔哩哔哩账号")
+                            Text("局域网双向同步")
+                            Text("一键双向同步关注、分组、历史、屏蔽词、WebDAV 配置与四平台账号")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -43,21 +63,67 @@ public struct SyncHomeView: View {
                 }
             }
 
-            Section("WebDAV") {
-                Button {
-                    showWebDAV = true
-                } label: {
-                    Label {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("连接并预览")
-                                .foregroundStyle(.primary)
-                            Text("上次上传　\(formatTime(app.settings.davLastSent))\n上次恢复　\(formatTime(app.settings.davLastRestored))")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+            Section("WebDAV 云同步") {
+                if !app.settings.davConfigured {
+                    Button {
+                        showWebDAV = true
+                    } label: {
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("配置 WebDAV")
+                                    .foregroundStyle(.primary)
+                                Text("支持 HTTPS 或内网 HTTP（如 http://192.168.1.10:5244），凭据保存在钥匙串")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } icon: {
+                            Image(systemName: "icloud")
                         }
-                    } icon: {
-                        Image(systemName: "icloud")
                     }
+                } else {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(app.settings.davUrl)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                        if app.settings.davIsPlainHttp {
+                            Text("内网 HTTP 明文传输，仅建议在可信局域网内使用")
+                                .font(.caption2)
+                                .foregroundStyle(.orange)
+                        }
+                        Text("上次同步：\(formatLastSync())")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        HStack(spacing: 10) {
+                            Button {
+                                runWebDavSync(allowLegacyExtras: false)
+                            } label: {
+                                HStack(spacing: 6) {
+                                    if davBusy { ProgressView().controlSize(.small) }
+                                    Text("立即双向同步")
+                                }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(davBusy)
+
+                            Button("配置与更多") {
+                                showWebDAV = true
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(davBusy)
+                        }
+                        .padding(.top, 2)
+                    }
+                    .padding(.vertical, 4)
+
+                    Toggle("启动时自动同步", isOn: Binding(
+                        get: { app.settings.davAutoOnStart },
+                        set: { app.settings.davAutoOnStart = $0 }
+                    ))
+                    Toggle("变更后自动同步", isOn: Binding(
+                        get: { app.settings.davAutoOnChange },
+                        set: { app.settings.davAutoOnChange = $0 }
+                    ))
                 }
             }
 
@@ -67,7 +133,7 @@ public struct SyncHomeView: View {
                         .foregroundStyle(.primary)
                 }
                 Button { showZipImporter = true } label: {
-                    Label("从 ZIP 恢复列表", systemImage: "doc.zipper")
+                    Label("导入 ZIP 备份（一键合并）", systemImage: "doc.zipper")
                         .foregroundStyle(.primary)
                 }
                 Button { showJsonTypePicker = true } label: {
@@ -75,7 +141,7 @@ public struct SyncHomeView: View {
                         .foregroundStyle(.primary)
                 }
                 Button { showUndoConfirm = true } label: {
-                    Label("撤销最近一次列表更改", systemImage: "arrow.uturn.backward")
+                    Label("撤销上次同步或导入", systemImage: "arrow.uturn.backward")
                         .foregroundStyle(.primary)
                 }
             }
@@ -137,9 +203,12 @@ public struct SyncHomeView: View {
             }
             Button("取消", role: .cancel) {}
         }
-        .confirmationDialog("选择要从 ZIP 预览的列表", isPresented: $showZipChoiceSheet) {
+        .confirmationDialog("ZIP 备份 · 跳过账号和设置", isPresented: $showZipChoiceSheet) {
+            Button("一键合并全部（推荐，可一次撤销）") {
+                applyZipAll()
+            }
             ForEach(zipChoices, id: \.self) { kind in
-                Button(kind.displayTitle) {
+                Button("仅预览\(kind.displayTitle)") {
                     previewZipList(kind)
                 }
             }
@@ -153,30 +222,115 @@ public struct SyncHomeView: View {
                 previewSummary = nil
             }
         }
-        .alert("撤销最近一次列表更改？", isPresented: $showUndoConfirm) {
-            Button("取消", role: .cancel) {}
-            Button("撤销") {
-                Task {
-                    do {
-                        let count = try await app.library.undo()
-                        if count > 0 { app.markFollowChanged() }
-                        app.notice(count == 0 ? "没有可恢复的记录" : "已还原 \(count) 项")
-                    } catch {
-                        app.notice(error.userFacingMessage)
-                    }
-                }
+        .alert("旧版备份含额外文件", isPresented: Binding(
+            get: { legacyConfirmNote != nil },
+            set: { if !$0 { legacyConfirmNote = nil } }
+        )) {
+            Button("取消", role: .cancel) { legacyConfirmNote = nil }
+            Button("继续并升级", role: .destructive) {
+                legacyConfirmNote = nil
+                runWebDavSync(allowLegacyExtras: true)
             }
         } message: {
-            Text("只撤销最近一次导入或屏蔽词保存。之后单独编辑过的记录会保留。")
+            Text(legacyConfirmNote ?? "")
         }
+        .alert("撤销上次同步或导入？", isPresented: $showUndoConfirm) {
+            Button("取消", role: .cancel) {}
+            Button("撤销") {
+                Task { await undoLastChange() }
+            }
+        } message: {
+            Text("恢复最近一次同步或列表导入前的本机状态。")
+        }
+        .onDisappear { davSlot.cancel() }
     }
 
-    private func formatTime(_ timestamp: Double) -> String {
-        guard timestamp > 0 else { return "暂无" }
+    private func formatLastSync() -> String {
+        guard app.settings.davLastSyncAt > 0 else { return "暂无" }
         let formatter = DateFormatter()
         formatter.dateStyle = .short
         formatter.timeStyle = .short
-        return formatter.string(from: Date(timeIntervalSince1970: timestamp))
+        let time = formatter.string(from: Date(timeIntervalSince1970: app.settings.davLastSyncAt))
+        let summary = app.settings.davLastSyncSummary
+        return summary.isEmpty ? time : "\(time) · \(summary)"
+    }
+
+    private func undoLastChange() async {
+        do {
+            let count = try await app.library.undo()
+            lastSyncBanner = nil
+            if count > 0 { app.markFollowChanged() }
+            app.notice(count == 0 ? "没有可恢复的记录" : "已还原 \(count) 项")
+        } catch {
+            app.notice(error.userFacingMessage)
+        }
+    }
+
+    private func runWebDavSync(allowLegacyExtras: Bool) {
+        guard app.settings.davConfigured && !davBusy else { return }
+        let url = app.settings.davUrl
+        let user = app.settings.davUsername
+        let hasPassword = app.settings.davHasPassword
+        davBusy = true
+        Task {
+            defer { davBusy = false }
+            do {
+                let db = try await app.library.dbHandle()
+                let result = try await davSlot.run { req -> DavSyncResultFfi in
+                    var secret: Data
+                    if hasPassword {
+                        guard let loaded = WebDavCredentialStore.loadPassword() else {
+                            throw LiveError.Storage
+                        }
+                        secret = loaded
+                    } else {
+                        secret = Data()
+                    }
+                    defer {
+                        if !secret.isEmpty {
+                            secret.resetBytes(in: 0..<secret.count)
+                        }
+                    }
+                    return try req.davSync(
+                        library: db,
+                        address: url,
+                        user: user,
+                        password: secret,
+                        mode: .bidirectional,
+                        allowReplaceLegacyExtras: allowLegacyExtras,
+                        singleCollection: nil
+                    )
+                }
+                switch result {
+                case .synced(let report):
+                    app.settings.recordDavSync(
+                        summary: report.summary,
+                        remoteChanged: report.remoteChanged,
+                        localChanged: report.localChanged
+                    )
+                    if report.localChanged { app.markFollowChanged() }
+                    lastSyncBanner = (report.summary, report.localChanged)
+                    app.notice(report.summary)
+                case .needsLegacyExtraConfirm(let note):
+                    legacyConfirmNote = note
+                }
+            } catch let error as LiveError {
+                app.notice(mapDavSyncError(error))
+            } catch {
+                app.notice("同步未完成，请检查网络和凭据")
+            }
+        }
+    }
+
+    private func mapDavSyncError(_ error: LiveError) -> String {
+        switch error {
+        case .InvalidInput: return "请检查 HTTPS 或内网 HTTP 地址配置"
+        case .Forbidden: return "服务拒绝访问或要求重定向，请核对地址与凭据"
+        case .Expired: return "远端版本冲突，请重试"
+        case .Malformed: return "备份格式不兼容或超过大小限制"
+        case .Storage: return "无法读取钥匙串密码，请重新配置 WebDAV"
+        default: return "同步未完成，请检查网络和凭据"
+        }
     }
 
     private func prepareZipExport() {
@@ -227,6 +381,23 @@ public struct SyncHomeView: View {
                 showZipChoiceSheet = true
             } catch {
                 app.notice("无法读取 ZIP，请检查备份格式和大小（上限 32 MiB）")
+            }
+        }
+    }
+
+    private func applyZipAll() {
+        guard let archive = zipImportHandle else { return }
+        zipImportHandle = nil
+        Task {
+            do {
+                let report = try await app.library.withLibrary { db in
+                    try archive.applyAll(library: db, overlay: false)
+                }
+                if report.localChanged { app.markFollowChanged() }
+                lastSyncBanner = (report.summary, report.localChanged)
+                app.notice(report.summary)
+            } catch {
+                app.notice("ZIP 合并失败，未写入")
             }
         }
     }

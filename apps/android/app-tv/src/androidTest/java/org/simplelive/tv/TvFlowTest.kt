@@ -212,9 +212,9 @@ class TvFlowTest {
         await("右方向键未进入播放偏好") { focusedSetting("显示弹幕") }
         key(KeyEvent.KEYCODE_DPAD_LEFT)
         await("左方向键未回到原分组") { focusedSetting("播放与弹幕") }
-        repeat(5) { key(KeyEvent.KEYCODE_DPAD_DOWN) }
-        await("无法选择备份") { focusedSetting("WebDAV 与备份") && visible("管理备份") }
         key(KeyEvent.KEYCODE_DPAD_DOWN)
+        await("无法选择同步与备份") { focusedSetting("同步与备份") && visible("前往同步栏目") }
+        repeat(3) { key(KeyEvent.KEYCODE_DPAD_DOWN) }
         await("无法选择旧版迁移") { focusedSetting("从旧版 TV 迁移") && visible("检查旧版数据") }
         key(KeyEvent.KEYCODE_MENU)
         await("关闭设置后未保留卡片焦点") {
@@ -245,10 +245,6 @@ class TvFlowTest {
             await("未回到 $row 所在行") { current() == null && focusedSetting(row) }
         }
         verify("账号", KeyEvent.KEYCODE_BACK) { activity.account.visibleDialog }
-        verify("局域网同步与导入", KeyEvent.KEYCODE_MENU) { activity.sync.visibleDialog }
-        verify("WebDAV 与备份", KeyEvent.KEYCODE_DPAD_CENTER) { activity.dav.visibleDialog }
-        verify("局域网同步与导入", KeyEvent.KEYCODE_DPAD_CENTER) { activity.sync.visibleDialog }
-        verify("WebDAV 与备份", KeyEvent.KEYCODE_BACK) { activity.dav.visibleDialog }
         verify("账号", KeyEvent.KEYCODE_MENU) { activity.account.visibleDialog }
         key(KeyEvent.KEYCODE_BACK)
         await("关闭设置未回到原频道") {

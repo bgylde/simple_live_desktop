@@ -62,6 +62,8 @@ fn discovery_sends_hello_uses_packet_source_deduplicates_and_stops() {
             version: "1.0.2".into(),
         }
         .normalized(),
+        None,
+        Arc::new(AtomicBool::new(false)),
     )
     .unwrap();
     assert!(session.receiving() && session.discovering());
@@ -108,12 +110,38 @@ fn each_port_can_be_used_independently_when_another_client_is_open() {
     let t = v4(tcp.local_addr().unwrap());
     let u = v4(udp.local_addr().unwrap());
     assert!(matches!(
-        Session::bind(t, u, vec![], vec![], Profile::default()),
+        Session::bind(
+            t,
+            u,
+            vec![],
+            vec![],
+            Profile::default(),
+            None,
+            Arc::new(AtomicBool::new(false))
+        ),
         Err(Error::Unavailable)
     ));
-    let receive = Session::bind(LOOPBACK, u, vec![], vec![], Profile::default()).unwrap();
+    let receive = Session::bind(
+        LOOPBACK,
+        u,
+        vec![],
+        vec![],
+        Profile::default(),
+        None,
+        Arc::new(AtomicBool::new(false)),
+    )
+    .unwrap();
     assert!(receive.receiving() && !receive.discovering());
-    let discover = Session::bind(t, LOOPBACK, vec![], vec![], Profile::default()).unwrap();
+    let discover = Session::bind(
+        t,
+        LOOPBACK,
+        vec![],
+        vec![],
+        Profile::default(),
+        None,
+        Arc::new(AtomicBool::new(false)),
+    )
+    .unwrap();
     assert!(!discover.receiving() && discover.discovering());
 }
 
@@ -125,12 +153,16 @@ async fn server_with_profile(profile: Profile) -> (SocketAddrV4, mpsc::Receiver<
     let listener = TcpListener::bind(LOOPBACK).await.unwrap();
     let address = v4(listener.local_addr().unwrap());
     let (tx, rx) = mpsc::sync_channel(MAX_PENDING);
-    tokio::spawn(server::listen(
-        listener,
-        "test-id".into(),
-        profile.normalized(),
-        tx,
-    ));
+    let state = server::ServerState {
+        id: "test-id".into(),
+        profile: profile.normalized(),
+        inbox: tx,
+        store: None,
+        ask_before_write: Arc::new(AtomicBool::new(false)),
+        events: Arc::default(),
+        approvals: Arc::default(),
+    };
+    tokio::spawn(server::listen(listener, state));
     (address, rx)
 }
 
@@ -175,6 +207,8 @@ async fn dart_sdk_http_interop() {
         platform: "android".into(),
         version: "1.0.0".into(),
         name: "测试设备".into(),
+        protocol: 1,
+        capabilities: vec![],
     };
     client::transmit(
         &device,
@@ -212,7 +246,9 @@ async fn http_round_trip_matches_flutter_arrays_and_keeps_overlay_pending() {
     assert_eq!(info["type"], "tv");
     assert_eq!(info["name"], "客厅电视 🌙");
     assert_eq!(info["version"], "1.2.3");
+    assert_eq!(info["protocol"], PROTOCOL_V2);
     let mut device = Device::parse(Ipv4Addr::LOCALHOST, &info, true).unwrap();
+    assert!(device.supports_v2());
     let stop = AtomicBool::new(false);
     let follow = json!([{"id":"douyu_123", "roomId":"123", "siteId":"douyu", "userName":"甲",
         "face":"", "tag":"收藏", "addTime":"2026-05-01 12:00:00.123456"}]);
@@ -318,4 +354,102 @@ async fn server_rejects_unknown_data_and_bounds_queue_before_acknowledging() {
     }
     assert_eq!(post("tag").body("[]").send().await.unwrap().status(), 503);
     assert_eq!(inbox.try_iter().count(), MAX_PENDING);
+}
+
+#[tokio::test]
+async fn lan_v2_exchange_merges_bidirectionally_and_validates_webdav_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let server_db = Arc::new(Mutex::new(
+        Store::open(dir.path().join("server.db")).unwrap(),
+    ));
+    let client_db = Mutex::new(Store::open(dir.path().join("client.db")).unwrap());
+    server_db
+        .lock()
+        .unwrap()
+        .set_favorite(
+            &simple_live_store::Room {
+                site: "huya".into(),
+                id: "101".into(),
+                anchor: "服务端关注".into(),
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+    client_db
+        .lock()
+        .unwrap()
+        .set_favorite(
+            &simple_live_store::Room {
+                site: "douyu".into(),
+                id: "202".into(),
+                anchor: "客户端关注".into(),
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+
+    let listener = TcpListener::bind(LOOPBACK).await.unwrap();
+    let addr = v4(listener.local_addr().unwrap());
+    let (tx, rx) = mpsc::sync_channel(MAX_PENDING);
+    let events = Arc::default();
+    let approvals = Arc::default();
+    let state = server::ServerState {
+        id: "srv-v2".into(),
+        profile: Profile::default().normalized(),
+        inbox: tx,
+        store: Some(server_db.clone()),
+        ask_before_write: Arc::new(AtomicBool::new(false)),
+        events: Arc::clone(&events),
+        approvals,
+    };
+    tokio::spawn(server::listen(listener, state));
+
+    // 校验 WebDAV 配置推送提取与校验
+    let valid_cfg = r#"{"url":"http://192.168.1.5:5244/dav/","username":"u","password":"p"}"#;
+    let extracted = extract_webdav_config(valid_cfg.as_bytes()).unwrap();
+    assert_eq!(
+        extracted.url,
+        "http://192.168.1.5:5244/dav/simple_live_app/backup.zip"
+    );
+    assert!(extracted.is_plain_http());
+    assert_eq!(extracted.username, "u");
+    assert_eq!(extracted.password.as_slice(), b"p");
+    // 拒绝公网 HTTP 与用户名密码不配对
+    assert!(
+        extract_webdav_config(br#"{"url":"http://example.com/","username":"","password":""}"#)
+            .is_none()
+    );
+    assert!(
+        extract_webdav_config(br#"{"url":"https://dav.example/","username":"u","password":""}"#)
+            .is_none()
+    );
+
+    // 通过 HTTP POST 测试 /sync/v2/exchange 真正写入服务端数据库
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let body = json!({
+        "version": 1,
+        "deviceId": "cli",
+        "deviceName": "测试手机",
+        "platform": "android",
+        "mode": "bidirectional",
+        "scope": SyncScope::ALL,
+        "bundle": client_db.lock().unwrap().export_sync_bundle().unwrap(),
+    });
+    let resp = http
+        .post(format!("http://{addr}/sync/v2/exchange"))
+        .body(body.to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    let reply: Value = serde_json::from_slice(&resp.bytes().await.unwrap()).unwrap();
+    assert_eq!(reply["status"], true);
+    let merged: simple_live_store::SyncBundle =
+        serde_json::from_value(reply["bundle"].clone()).unwrap();
+    assert_eq!(merged.favorites.len(), 2);
+    assert_eq!(server_db.lock().unwrap().favorites(0, 10).unwrap().len(), 2);
+    assert_eq!(events.lock().unwrap().len(), 1);
+    drop(rx);
 }

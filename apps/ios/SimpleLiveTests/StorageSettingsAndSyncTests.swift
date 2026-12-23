@@ -328,4 +328,105 @@ final class StorageSettingsAndSyncTests: XCTestCase {
             XCTAssertFalse(err.publicMessage.isEmpty)
         }
     }
+
+    func testUnifiedSyncV2WebDavValidationZipApplyAllAndLanV2Loopback() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let req = SiteRequest()
+        let httpsInfo = try req.davValidateAddress(input: "https://dav.example.com/root")
+        XCTAssertFalse(httpsInfo.isPlainHttp)
+        let privateInfo = try req.davValidateAddress(input: "http://192.168.1.20:5244/dav")
+        XCTAssertTrue(privateInfo.isPlainHttp)
+        XCTAssertThrowsError(try req.davValidateAddress(input: "http://dav.example.com/root"))
+
+        let srcDb = try LiveLibrary(path: dir.appendingPathComponent("v2-src.db").path)
+        let room = RoomInfo(site: "bilibili", id: "8888", title: "V2 Room", anchor: "V2 Anchor", cover: "", avatar: "", online: 1, live: true)
+        try srcDb.follow(room: room, enabled: true)
+        try srcDb.saveKeywords(data: Data("[\"V2屏蔽词\"]".utf8))
+        let backup = try srcDb.listBackup()
+        var zipData = Data()
+        while true {
+            let chunk = try backup.readChunk()
+            if chunk.isEmpty { break }
+            zipData.append(chunk)
+        }
+
+        let dstDb = try LiveLibrary(path: dir.appendingPathComponent("v2-dst.db").path)
+        let zip = ZipImport()
+        try zip.append(chunk: zipData)
+        _ = try zip.finish()
+        let zipReport = try zip.applyAll(library: dstDb, overlay: false)
+        XCTAssertTrue(zipReport.localChanged)
+        XCTAssertTrue(try dstDb.followed(site: "bilibili", id: "8888"))
+        XCTAssertEqual(try dstDb.keywords(), ["V2屏蔽词"])
+        let undone = try dstDb.undo()
+        XCTAssertGreaterThanOrEqual(undone, 1)
+
+        let peerDb = try LiveLibrary(path: dir.appendingPathComponent("v2-peer.db").path)
+        let receiver = try startLanReceiverV2(library: peerDb, name: "iOS V2 Test", platform: "ios", version: "1.1.0", askBeforeWrite: false)
+        defer { receiver.stop() }
+        let status = try receiver.status()
+        XCTAssertTrue(status.receiving)
+        if let addr = status.addresses.first {
+            let peer = try req.peer(address: addr)
+            XCTAssertTrue(peer.supportsV2())
+            let syncReport = try req.lanSyncV2(
+                peer: peer,
+                library: srcDb,
+                scope: SyncScopeFfi(favorites: true, history: true, keywords: true),
+                mode: .bidirectional,
+                localName: "iOS Sender",
+                localPlatform: "ios",
+                localVersion: "1.1.0"
+            )
+            XCTAssertTrue(syncReport.remoteChanged)
+            XCTAssertTrue(try peerDb.followed(site: "bilibili", id: "8888"))
+
+            try req.sendWebdavConfig(peer: peer, url: "http://192.168.1.20:5244", username: "demo", password: Data("secret".utf8))
+            let incoming = try receiver.receiveNextV3(library: peerDb)
+            if case .webDavConfig(let cfg) = incoming {
+                XCTAssertEqual(cfg.url(), "http://192.168.1.20:5244")
+                XCTAssertEqual(cfg.username(), "demo")
+                XCTAssertTrue(cfg.isPlainHttp())
+                let taken = try cfg.takePassword()
+                XCTAssertEqual(String(decoding: taken, as: UTF8.self), "secret")
+            } else {
+                XCTFail("Expected .webDavConfig incoming payload")
+            }
+        }
+    }
+
+    func testWebDavAndLanSettingsDefaultsAndPersistence() throws {
+        let suiteName = "com.simple-live.tests.syncv2.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let settings = AppSettings(defaults: defaults)
+        XCTAssertFalse(settings.davConfigured)
+        XCTAssertFalse(settings.davAutoOnStart)
+        XCTAssertFalse(settings.davAutoOnChange)
+        XCTAssertFalse(settings.lanAskBeforeWrite)
+
+        settings.saveDavConfig(url: "http://192.168.1.10:5244", username: "u", hasPassword: true)
+        settings.davAutoOnStart = true
+        settings.davAutoOnChange = true
+        settings.lanAskBeforeWrite = true
+        settings.recordDavSync(summary: "已同步", remoteChanged: true, localChanged: false)
+
+        let reloaded = AppSettings(defaults: defaults)
+        XCTAssertTrue(reloaded.davConfigured)
+        XCTAssertTrue(reloaded.davIsPlainHttp)
+        XCTAssertEqual(reloaded.davUsername, "u")
+        XCTAssertTrue(reloaded.davHasPassword)
+        XCTAssertTrue(reloaded.davAutoOnStart)
+        XCTAssertTrue(reloaded.davAutoOnChange)
+        XCTAssertTrue(reloaded.lanAskBeforeWrite)
+        XCTAssertEqual(reloaded.davLastSyncSummary, "已同步")
+
+        reloaded.clearDavConfig()
+        XCTAssertFalse(reloaded.davConfigured)
+        XCTAssertFalse(reloaded.davAutoOnStart)
+        XCTAssertFalse(reloaded.davAutoOnChange)
+    }
 }

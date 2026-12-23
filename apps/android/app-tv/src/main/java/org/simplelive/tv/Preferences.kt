@@ -244,6 +244,7 @@ internal class Preferences(
                 }) { ok ->
                     if (ok) {
                         if (regex) data.edit().putStringSet("patterns", values.toSet()).apply()
+                        else (host as? MainActivity)?.webDavAutoSync?.scheduleAfterChange()
                         changed()
                     } else host.notice("正则表达式无效或超出限制，保留原设置")
                 }

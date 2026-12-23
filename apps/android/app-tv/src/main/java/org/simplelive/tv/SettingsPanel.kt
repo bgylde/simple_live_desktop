@@ -29,11 +29,10 @@ internal class SettingsPanel(
             "全平台账号" to "支持哔哩哔哩、斗鱼、虎牙和抖音账号管理（哔哩哔哩支持扫码登录，全部平台支持 Cookie 登录）。",
             "自动保存与验证" to "登录后自动加密保存到本机，每次启动自动验证，退出登录将一步清空。",
         ), "管理账号") { host.account.show {} })
-        add(Section("局域网同步与导入", listOf(
-            "局域网同步" to "请切换至首页顶部的「同步」栏目扫码或查看本机地址，离开栏目即停止监听。",
-            "本地文件" to "从 JSON 列表或 ZIP 备份导入，确认预览后写入。",
-            "撤销更改" to "可撤销最近一次列表更改。",
-        ), "打开同步或导入") { host.sync.localMenu({}, openSync = { host.openSyncFromSettings() }) })
+        add(Section("同步与备份", listOf(
+            "统一同步" to "局域网双向同步、WebDAV 云同步与本地 ZIP 备份已统一收口到首页顶部「同步」栏目。",
+            "WebDAV 与自动同步" to "支持 HTTPS 与内网 HTTP，凭据加密保存，可一键双向同步或开启自动同步。",
+        ), "前往同步栏目") { host.openSyncFromSettings() })
         add(Section("遥控器帮助", listOf(
             "浏览直播间" to "方向键移动，按确认键观看，长按卡片管理关注和历史。",
             "观看直播" to "按确认键打开控制栏，长按确认键切换弹幕。",
@@ -45,10 +44,6 @@ internal class SettingsPanel(
             "开源许可" to "GPL-3.0-only，依赖与许可见项目的第三方声明。",
             "直播内容" to "直播内容由各站点提供，请遵守平台规则。",
         )))
-        add(Section("WebDAV 与备份", listOf(
-            "WebDAV" to "连接服务器，预览远端与本机的列表，再选择上传或恢复。",
-            "本地备份" to "将本机列表导出为 ZIP 文件，可在「局域网同步与导入」中恢复。",
-        ), "管理备份") { host.dav.menu {} })
         add(Section("从旧版 TV 迁移", listOf(
             "本机升级" to "检查旧版保留的关注、观看历史和屏蔽词。合并前可预览，保留原文件。",
             "更换设备" to "请通过局域网同步或导入备份转移列表。",

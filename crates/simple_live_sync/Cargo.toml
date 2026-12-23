@@ -8,6 +8,8 @@ publish.workspace = true
 
 [dependencies]
 simple_live_exchange = { workspace = true, features = ["serde_json"] }
+simple_live_store.workspace = true
+chrono.workspace = true
 getrandom.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
@@ -15,8 +17,11 @@ hyper-util.workspace = true
 if-addrs.workspace = true
 zip.workspace = true
 reqwest.workspace = true
+ring.workspace = true
 semver.workspace = true
+serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["raw_value"] }
+tempfile.workspace = true
 tokio = { workspace = true, features = ["sync", "macros", "io-util"] }
 url = "2"
 zeroize = "1"
@@ -30,7 +35,3 @@ security-framework = "=3.7.0"
 [target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dependencies]
 oo7.workspace = true
 smol.workspace = true
-
-[dev-dependencies]
-simple_live_store.workspace = true
-tempfile = "3"

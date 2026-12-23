@@ -212,6 +212,9 @@ impl Home {
                 } else if h.page.library() && (h.page == Page::History) == history {
                     h.refresh(cx);
                 }
+                if ok {
+                    h.schedule_auto_sync(cx);
+                }
                 cx.notify();
             });
         })

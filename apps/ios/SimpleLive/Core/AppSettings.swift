@@ -189,6 +189,39 @@ public final class AppSettings {
         didSet { defaults.set(davLastRestored, forKey: Keys.davLastRestored) }
     }
 
+    // Unified sync & WebDAV V2
+    public var davUrl: String {
+        didSet { defaults.set(davUrl, forKey: Keys.davUrl) }
+    }
+    public var davUsername: String {
+        didSet { defaults.set(davUsername, forKey: Keys.davUsername) }
+    }
+    public var davHasPassword: Bool {
+        didSet { defaults.set(davHasPassword, forKey: Keys.davHasPassword) }
+    }
+    public var davAutoOnStart: Bool {
+        didSet { defaults.set(davAutoOnStart, forKey: Keys.davAutoOnStart) }
+    }
+    public var davAutoOnChange: Bool {
+        didSet { defaults.set(davAutoOnChange, forKey: Keys.davAutoOnChange) }
+    }
+    public var davLastSyncAt: Double {
+        didSet { defaults.set(davLastSyncAt, forKey: Keys.davLastSyncAt) }
+    }
+    public var davLastSyncSummary: String {
+        didSet { defaults.set(davLastSyncSummary, forKey: Keys.davLastSyncSummary) }
+    }
+    public var lanAskBeforeWrite: Bool {
+        didSet { defaults.set(lanAskBeforeWrite, forKey: Keys.lanAskBeforeWrite) }
+    }
+
+    public var davConfigured: Bool {
+        !davUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+    public var davIsPlainHttp: Bool {
+        davUrl.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("http://")
+    }
+
     public var accentColor: Color {
         Color(argb: UInt32(truncatingIfNeeded: accentHex))
     }
@@ -251,6 +284,14 @@ public final class AppSettings {
         self.diagnosticsEnabled = defaults.bool(forKey: Keys.diagnosticsEnabled)
         self.davLastSent = defaults.double(forKey: Keys.davLastSent)
         self.davLastRestored = defaults.double(forKey: Keys.davLastRestored)
+        self.davUrl = defaults.string(forKey: Keys.davUrl) ?? ""
+        self.davUsername = defaults.string(forKey: Keys.davUsername) ?? ""
+        self.davHasPassword = defaults.bool(forKey: Keys.davHasPassword)
+        self.davAutoOnStart = defaults.bool(forKey: Keys.davAutoOnStart)
+        self.davAutoOnChange = defaults.bool(forKey: Keys.davAutoOnChange)
+        self.davLastSyncAt = defaults.double(forKey: Keys.davLastSyncAt)
+        self.davLastSyncSummary = defaults.string(forKey: Keys.davLastSyncSummary) ?? ""
+        self.lanAskBeforeWrite = defaults.bool(forKey: Keys.lanAskBeforeWrite)
     }
 
     public func resetProfile() {
@@ -286,6 +327,30 @@ public final class AppSettings {
         } else {
             davLastRestored = now
         }
+    }
+
+    public func saveDavConfig(url: String, username: String, hasPassword: Bool) {
+        davUrl = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        davUsername = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        davHasPassword = hasPassword
+    }
+
+    public func clearDavConfig() {
+        davUrl = ""
+        davUsername = ""
+        davHasPassword = false
+        davAutoOnStart = false
+        davAutoOnChange = false
+        davLastSyncAt = 0
+        davLastSyncSummary = ""
+    }
+
+    public func recordDavSync(summary: String, remoteChanged: Bool, localChanged: Bool) {
+        let now = Date().timeIntervalSince1970
+        davLastSyncAt = now
+        davLastSyncSummary = summary
+        if remoteChanged { davLastSent = now }
+        if localChanged { davLastRestored = now }
     }
 
     public static var automaticFollowWorkers: Int {
@@ -388,5 +453,13 @@ public final class AppSettings {
         static let diagnosticsEnabled = "diagnosticsEnabled"
         static let davLastSent = "davLastSent"
         static let davLastRestored = "davLastRestored"
+        static let davUrl = "davUrlV2"
+        static let davUsername = "davUsernameV2"
+        static let davHasPassword = "davHasPasswordV2"
+        static let davAutoOnStart = "davAutoOnStartV2"
+        static let davAutoOnChange = "davAutoOnChangeV2"
+        static let davLastSyncAt = "davLastSyncAtV2"
+        static let davLastSyncSummary = "davLastSyncSummaryV2"
+        static let lanAskBeforeWrite = "lanAskBeforeWriteV2"
     }
 }
