@@ -4432,7 +4432,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "player-audio"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "anyhow",
  "concurrent-queue",
@@ -4441,11 +4441,11 @@ dependencies = [
 
 [[package]]
 name = "player-core"
-version = "1.0.3"
+version = "1.0.4"
 
 [[package]]
 name = "player-ffmpeg"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "ffmpeg-sys-next",
  "player-core",
@@ -4456,7 +4456,7 @@ dependencies = [
 
 [[package]]
 name = "player-net"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "bytes",
  "reqwest",
@@ -4468,7 +4468,7 @@ dependencies = [
 
 [[package]]
 name = "player-renderer"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "anyhow",
  "player-core",
@@ -4479,7 +4479,7 @@ dependencies = [
 
 [[package]]
 name = "player-ui"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -5626,7 +5626,7 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
 name = "simple_live_chat"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "brotli-decompressor",
  "flate2",
@@ -5644,7 +5644,7 @@ dependencies = [
 
 [[package]]
 name = "simple_live_danmaku"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "aho-corasick",
  "simple_live_exchange",
@@ -5652,7 +5652,7 @@ dependencies = [
 
 [[package]]
 name = "simple_live_desktop"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "anyhow",
  "embed-resource",
@@ -5677,7 +5677,7 @@ dependencies = [
 
 [[package]]
 name = "simple_live_exchange"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -5685,7 +5685,7 @@ dependencies = [
 
 [[package]]
 name = "simple_live_fluent"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "gpui",
  "objc2-app-kit 0.3.2",
@@ -5697,7 +5697,7 @@ dependencies = [
 
 [[package]]
 name = "simple_live_sites"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -5717,7 +5717,7 @@ dependencies = [
 
 [[package]]
 name = "simple_live_store"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "anyhow",
  "chrono",
@@ -5731,7 +5731,7 @@ dependencies = [
 
 [[package]]
 name = "simple_live_sync"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "getrandom 0.4.4",
  "http-body-util",
