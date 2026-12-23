@@ -55,6 +55,15 @@ fn sample_manifest() -> Value {
                 "assets": {
                     "universal": ["simple_live-1.1.2-android-tv-universal.apk"]
                 }
+            },
+            "ios": {
+                "version": "1.1.5",
+                "versionCode": 5,
+                "tag": "1.1.5",
+                "notes": "修复折叠屏布局",
+                "assets": {
+                    "arm64": ["simple_live-1.1.5-ios.ipa"]
+                }
             }
         }
     })
@@ -507,4 +516,56 @@ async fn pinned_repository_identity_allows_verified_rename_only() {
     }
 
     assert!(simulate("other/unknown", vec![], target).await.is_none());
+}
+
+#[tokio::test]
+async fn ios_uses_version_code_and_validates_ipa_asset() {
+    let mut manifest = sample_manifest();
+    assert!(parse_manifest(&manifest, Target::Ios { version_code: 1 }).is_some());
+
+    manifest["platforms"]["ios"]["assets"]["arm64"] =
+        json!(["simple_live-1.1.5-android-universal.apk"]);
+    assert!(parse_manifest(&manifest, Target::Ios { version_code: 1 }).is_none());
+
+    let mut missing_code = sample_manifest();
+    missing_code["platforms"]["ios"]
+        .as_object_mut()
+        .unwrap()
+        .remove("versionCode");
+    assert!(parse_manifest(&missing_code, Target::Ios { version_code: 1 }).is_none());
+
+    let valid = sample_manifest().to_string();
+    let api_path = format!("api/{ORIGINAL}");
+    let raw_path = format!("raw/{ORIGINAL}/{MANIFEST_BRANCH}/{MANIFEST_FILE}");
+
+    let up_to_date = simulate(
+        ORIGINAL,
+        vec![
+            (&api_path, 200, identity(ORIGINAL)),
+            (&raw_path, 200, valid.clone()),
+        ],
+        Target::Ios { version_code: 5 },
+    )
+    .await;
+    assert_eq!(up_to_date, Some(UpdateCheck::UpToDate));
+
+    let available = simulate(
+        ORIGINAL,
+        vec![
+            (&api_path, 200, identity(ORIGINAL)),
+            (&raw_path, 200, valid),
+            (
+                &format!("api/{ORIGINAL}/releases/tags/1.1.5"),
+                200,
+                release_json("1.1.5", &["simple_live-1.1.5-ios.ipa"]),
+            ),
+        ],
+        Target::Ios { version_code: 4 },
+    )
+    .await;
+    assert!(matches!(
+        available,
+        Some(UpdateCheck::Available(ref info))
+            if info.version.to_string() == "1.1.5" && info.version_code == Some(5)
+    ));
 }

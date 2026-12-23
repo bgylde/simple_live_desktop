@@ -2,7 +2,7 @@
 
 从包含 `Cargo.toml` 的仓库根目录执行命令。工作区使用 [rustup](https://rustup.rs/) 和 [rust-toolchain.toml](../rust-toolchain.toml) 中的 Rust 版本。首次构建需要联网下载工具链、Cargo 依赖和 FFmpeg 源码。版本号由根目录的 `[workspace.package].version` 统一管理。
 
-[Android 手机与 TV](android.md) 共用独立的 Gradle 工程，由同一根工作区生成共享库。下文的安装与发布流程适用于桌面版。
+[Android 手机与 TV](android.md) 共用独立的 Gradle 工程，[iOS 应用](ios.md) 使用原生 SwiftUI 与 XcodeGen 工程，均由同一根工作区生成共享库。下文的安装与发布流程适用于桌面版。
 
 ## Windows x64
 

@@ -54,6 +54,9 @@ pub enum Target<'a> {
         version_code: u64,
         abis: &'a [&'a str],
     },
+    Ios {
+        version_code: u64,
+    },
 }
 
 struct Candidate {
@@ -114,6 +117,7 @@ fn platform_spec<'a>(target: Target<'a>) -> Option<(&'static str, Vec<&'a str>)>
             }
             Some((platform, candidates))
         }
+        Target::Ios { .. } => Some(("ios", vec!["arm64"])),
     }
 }
 
@@ -136,6 +140,7 @@ fn valid_asset_name(platform: &str, arch: &str, version: &Version, name: &str) -
         }
         ("android", abi) => name == format!("simple_live-{version}-android-{abi}.apk"),
         ("android-tv", abi) => name == format!("simple_live-{version}-android-tv-{abi}.apk"),
+        ("ios", "arm64") => name == format!("simple_live-{version}-ios.ipa"),
         _ => false,
     }
 }
@@ -153,7 +158,7 @@ fn parse_manifest(data: &Value, target: Target<'_>) -> Option<Candidate> {
     }
     let version_code = match target {
         Target::Desktop { .. } => None,
-        Target::Android { .. } => {
+        Target::Android { .. } | Target::Ios { .. } => {
             let code = record["versionCode"].as_u64()?;
             if code < 1 {
                 return None;
@@ -218,7 +223,9 @@ fn is_newer(candidate: &Candidate, target: Target<'_>) -> Option<bool> {
             let current = Version::parse(current).ok()?;
             Some(candidate.version.cmp_precedence(&current).is_gt())
         }
-        Target::Android { version_code, .. } => Some(candidate.version_code? > version_code),
+        Target::Android { version_code, .. } | Target::Ios { version_code } => {
+            Some(candidate.version_code? > version_code)
+        }
     }
 }
 
@@ -370,6 +377,10 @@ pub fn check_android(
             abis,
         },
     )
+}
+
+pub fn check_ios(repository: &str, version_code: u64) -> Option<UpdateCheck> {
+    run_check(repository, Target::Ios { version_code })
 }
 
 #[cfg(test)]

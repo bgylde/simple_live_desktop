@@ -41,6 +41,14 @@ pub fn check_app_update(tv: bool, version_code: u64, abis: Vec<String>) -> AppUp
     ))
 }
 
+#[uniffi::export]
+pub fn check_ios_update(version_code: u64) -> AppUpdateStatus {
+    from_check(updates::check_ios(
+        env!("CARGO_PKG_REPOSITORY"),
+        version_code,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

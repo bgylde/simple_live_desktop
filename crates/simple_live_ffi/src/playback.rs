@@ -375,7 +375,7 @@ impl StreamReader {
         let stream = stream.as_mut().ok_or(LiveError::InvalidInput)?;
         let mut bytes = vec![0; max_bytes.min(64 * 1024) as usize];
         *failure = None;
-        let result = if cfg!(target_os = "android") {
+        let result = if cfg!(any(target_os = "android", target_os = "ios")) {
             stream.read_batched(&mut bytes)
         } else {
             stream.read(&mut bytes)

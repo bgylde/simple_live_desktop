@@ -113,8 +113,8 @@ impl ChatReader {
         id: &str,
         interaction: Option<&Interaction>,
     ) -> Result<Arc<Self>, LiveError> {
-        // 绑定由宿主生成，导出接口保持一致。只在 Android 真正切换斗鱼的传输。
-        if cfg!(target_os = "android") && site == "douyu" {
+        // 绑定由宿主生成，导出接口保持一致。在 Android 和 iOS 上切换斗鱼的传输以走系统 TLS。
+        if cfg!(any(target_os = "android", target_os = "ios")) && site == "douyu" {
             let (chat, host) = Chat::douyu_host(id)?;
             return Ok(Self::new(chat, Some(Arc::new(AndroidDouyu(host)))));
         }
