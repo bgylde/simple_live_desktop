@@ -310,6 +310,8 @@ impl Playback {
             volume: self.options.volume.unwrap_or(60),
             playback: self,
             #[cfg(feature = "client")]
+            chat_polled_at: now,
+            #[cfg(feature = "client")]
             room: None,
         };
         // 定时结束不依赖可见性或 GPU 刷新，SSH 验收也可使用。
@@ -475,6 +477,8 @@ struct Player {
     silent: bool,
     muted: bool,
     volume: u8,
+    #[cfg(feature = "client")]
+    chat_polled_at: Instant,
     #[cfg(feature = "client")]
     room: Option<client::Room>,
 }
@@ -775,6 +779,8 @@ impl Player {
     }
 
     fn poll(&mut self, w: &mut Window, _cx: &mut Context<Self>) {
+        #[cfg(feature = "client")]
+        self.poll_chat(_cx);
         #[cfg(target_os = "linux")]
         if self
             .playback
