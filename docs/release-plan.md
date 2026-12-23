@@ -1,6 +1,6 @@
 # Simple Live 多平台发布与更新方案
 
-**方案已确定，待实施。** 当前发版仍按[构建指南](build.md#通过标签发布)执行。推送数字版本标签会触发三个桌面平台的公开发布，尚不能选择平台。
+**代码、工作流与发布工具已在本地实现，待完成上线准备。** 当前尚未配置 Android 正式签名 Secrets、尚未推送 `updates` 清单分支，也尚未发布包含新版检查逻辑的过渡版。发版入口与操作步骤见[构建指南](build.md#发布流程)。
 
 每次发版使用一个版本号、一个 Git 标签和一个 GitHub Release。维护者选择本次更新的平台，客户端只检查本平台已发布的版本。Release 正文提供全平台下载入口，附件只放本次构建的文件。
 
@@ -66,21 +66,21 @@
       "versionCode": 10103,
       "tag": "1.1.3",
       "notes": "修复 Android 播放问题",
-      "assets": { "arm64-v8a": ["simple_live-1.1.3-android-arm64-v8a.apk"] }
+      "assets": { "universal": ["simple_live-1.1.3-android-universal.apk"] }
     },
     "android-tv": {
       "version": "1.1.3",
       "versionCode": 10103,
       "tag": "1.1.3",
       "notes": "修复 Android TV 播放问题",
-      "assets": { "arm64-v8a": ["simple_live-1.1.3-android-tv-arm64-v8a.apk"] }
+      "assets": { "universal": ["simple_live-1.1.3-android-tv-universal.apk"] }
     }
   }
 }
 ```
 
 - `version` 是包内展示的版本，`tag` 保留实际标签写法，`assets` 按架构列出可安装或解压运行的文件。校验文件和源码归档留在对应 Release。
-- Android 手机和平板使用 `android`（`com.simple_live.app`），电视使用 `android-tv`（`com.simple_live.tv`）。两者分别维护[签名](android.md#本地正式签名)和递增的 [`versionCode`](https://developer.android.com/studio/publish/versioning)，`versionName` 对齐全局版本。示例中的版本码不限定计算公式。
+- Android 手机和平板使用 `android`（`com.simple_live.app`），电视使用 `android-tv`（`com.simple_live.tv`）。两者分别维护[签名](android.md#本地正式签名与-ci-发布)和递增的 [`versionCode`](https://developer.android.com/studio/publish/versioning)，`versionName` 对齐全局版本。示例中的版本码不限定计算公式。
 - iOS 和 HarmonyOS 待正式分发渠道确定后接入。通过应用商店分发时提供对应商店入口。尚无正式版本的平台不列入稳定版下载表。
 
 ## 客户端检查更新
@@ -117,11 +117,11 @@
 
 ## 旧版过渡与实施顺序
 
-已发布的桌面版 `1.0.1` 和 `1.0.2` 读取仓库级 `releases/latest`，无法判断是否有本机安装包。开发分支的[更新检查](../apps/simple_live_desktop/src/updates/release.rs)已按平台和架构筛选，但只看最近 8 条 Release。移动端连续发版后，低频更新的桌面平台可能超出查询范围。
+已发布的桌面版 `1.0.1` 和 `1.0.2` 读取仓库级 `releases/latest`，无法判断是否有本机安装包。此前开发分支仅按平台和架构筛选最近 8 条 Release；移动端连续发版后，低频更新的桌面平台可能超出查询范围。当前工作区已将校验逻辑收敛至 [simple_live_sync/src/updates.rs](../crates/simple_live_sync/src/updates.rs)，并由桌面端、[simple_live_ffi](../crates/simple_live_ffi/src/updates.rs) 与 Android 共用。
 
-1. 用已核实的正式版附件初始化清单，先实现读取清单的客户端和统一下载表。覆盖[现有更新检查测试](../apps/simple_live_desktop/src/updates/release/tests.rs)中的仓库身份、版本和附件校验。
-2. 先发布一次包含新版检查逻辑的 Windows、macOS、Linux 过渡版，并将它设为 Latest。如后续涉及仓库改名，需与更新地址及回退策略一并协调。
-3. 切换到按需发布。兼容期内局部发布使用 [`--latest=false`](https://cli.github.com/manual/gh_release_create)，让旧客户端优先找到过渡版。旧版的 jsDelivr 标签回退仍可能误报，因此每个发布页都要保留其他平台的下载入口。
+1. 用已核实的正式版附件初始化清单，先实现读取清单的客户端和统一下载表。覆盖[现有更新检查测试](../crates/simple_live_sync/src/updates/tests.rs)和[桌面映射测试](../apps/simple_live_desktop/src/updates/release/tests.rs)中的仓库身份、版本和附件校验。（本地已完成）
+2. 推送 `updates` 分支后，先发布一次包含新版检查逻辑的 Windows、macOS、Linux 过渡版，并将它设为 Latest。如后续涉及仓库改名，需与更新地址及回退策略一并协调。
+3. 切换到按需发布。兼容期内局部发布取消勾选 `mark_latest`（使用 [`--latest=false`](https://cli.github.com/manual/gh_release_create)），让旧客户端优先找到过渡版。旧版的 jsDelivr 标签回退仍可能误报，因此每个发布页都要保留其他平台的下载入口。
 4. Android 手机和平板、TV 分别完成正式签名和升级验证后接入。过渡期结束后恢复将最新正式发布设为 Latest，客户端继续以平台清单为准。
 
 ## 实施验收

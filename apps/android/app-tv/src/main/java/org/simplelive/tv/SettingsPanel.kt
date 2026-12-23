@@ -52,6 +52,20 @@ internal class SettingsPanel(
             "本机升级" to "检查旧版保留的关注、观看历史和屏蔽词。合并前可预览，保留原文件。",
             "更换设备" to "请通过局域网同步或导入备份转移列表。",
         ), "检查旧版数据") { host.migration.preview() })
+        add(Section("检查更新", listOf(
+            "当前版本" to "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+            "更新通道" to "仅检查 Android TV 正式版，不跨平台误报。",
+        ), "检查更新") {
+            val autoLabel = if (host.updates.state.autoCheck) "开" else "关"
+            dialogs.pick("检查更新", listOf("立即检查更新", "启动时自动检查：$autoLabel")) { index ->
+                if (index == 0) host.checkUpdates(manual = true)
+                else {
+                    val next = !host.updates.state.autoCheck
+                    host.updates.setAutoCheck(next)
+                    host.notice(if (next) "已开启启动时自动检查更新" else "已关闭启动时自动检查更新")
+                }
+            }
+        })
         fun sample(title: String, name: String) {
             add(Section("本地测试 · $title", listOf(
                 "本地样片" to "播放应用内置的 $title 样片，检查解码和画面输出。",

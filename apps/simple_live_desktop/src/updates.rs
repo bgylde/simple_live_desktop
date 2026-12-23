@@ -53,13 +53,10 @@ impl Updates {
                 self.prompt = Some(release);
                 status
             }
-            Some(Check::Published(_)) => "未发现更新".into(),
-            Some(Check::Manual { page, tag }) => {
+            Some(Check::Published(_)) | Some(Check::UpToDate) => "未发现更新".into(),
+            Some(Check::Manual { page }) => {
                 self.manual_page = Some(page);
-                match tag {
-                    Some(tag) => format!("镜像标签 {tag}，请到发布页核对安装包"),
-                    None => "检查失败，请到发布页手动下载".into(),
-                }
+                "无法确认更新，请到发布页手动核对".into()
             }
             None => "检查失败，请手动核对官方发布页".into(),
         });
@@ -125,7 +122,14 @@ impl Home {
         };
         cx.defer_in(window, move |_, w, cx| {
             let title = format!("发现 {APP_NAME} 新版本 {}", release.version);
-            let detail = format!("当前版本 {CURRENT}\n点击「更新」前往 GitHub 发布页下载。");
+            let detail = if release.notes.is_empty() {
+                format!("当前版本 {CURRENT}\n点击「更新」前往 GitHub 发布页下载。")
+            } else {
+                format!(
+                    "当前版本 {CURRENT}\n\n{}\n\n点击「更新」前往 GitHub 发布页下载。",
+                    release.notes
+                )
+            };
             let dialog = w.prompt(
                 PromptLevel::Info,
                 &title,

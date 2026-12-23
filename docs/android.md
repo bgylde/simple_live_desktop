@@ -13,7 +13,7 @@ Android 工程位于 [apps/android/](../apps/android/)，通过 UniFFI 复用根
 | `core-player` | Media3、MediaCodec（AVC/AAC FLV）与 Rust FLV + MediaCodec（AVC/HEVC）播放后端、缓冲档位、音频焦点与故障恢复 |
 | `core-danmaku` | 弹幕与聊天列表、刷新率调度、自适应节能绘制与斗鱼 WebSocket 传输 |
 
-版本号和版本码统一在 [gradle.properties](../apps/android/gradle.properties) 维护。新版应用标识与旧版 Flutter 应用独立安装，私有数据不会自动迁移。
+`versionName` 默认同步根目录 [Cargo.toml](../Cargo.toml) 的 `[workspace.package].version`（可通过 `-PsimpleLiveVersionName` 覆盖）；`app-mobile` 与 `app-tv` 在 [gradle.properties](../apps/android/gradle.properties) 分别维护递增的 `simpleLiveMobileVersionCode` 与 `simpleLiveTvVersionCode`。新版应用标识与旧版 Flutter 应用独立安装，私有数据不会自动迁移。
 
 ## 环境要求
 
@@ -50,7 +50,7 @@ python3 -X utf8 tools/android/verify.py --app app-mobile --variant release --abi
 
 Debug 包可通过 `--es demo flv`、`--es demo hls`（TV 另支持 `danmaku` 和 `channels`）进入本地合成演示；Release 包不包含任何媒体样片。
 
-## 本地正式签名
+## 本地正式签名与 CI 发布
 
 `app-tv` 与 `app-mobile` 使用独立签名密钥。未配置 `apps/android/signing/` 时，`assembleRelease` 输出未签名 APK；配置后 Gradle 从 `apps/android/signing/release.properties`（UTF-8，已被 Git 忽略）读取：
 
@@ -59,6 +59,11 @@ Debug 包可通过 `--es demo flv`、`--es demo hls`（TV 另支持 `danmaku` �
 - 共享口令 `storePassword`，或分别配置 `<模块名>.storePassword`、`<模块名>.keyPassword`
 
 密钥库路径相对于 `apps/android/signing/`。请限制本地文件权限并在仓库外安全备份，正式构建建议使用 `--no-daemon --no-configuration-cache`。
+
+CI 通过 [.github/workflows/build-android.yml](../.github/workflows/build-android.yml) 构建通用签名 APK（`simple_live-{version}-android-universal.apk`、`simple_live-{version}-android-tv-universal.apk`），并使用 `verify.py --require-signed --require-build-info` 拒绝未签名或调试包。运行前需在仓库 Actions Secrets 配置：
+
+- 手机和平板：`ANDROID_MOBILE_KEYSTORE_BASE64`、`ANDROID_MOBILE_KEYSTORE_PASSWORD`、`ANDROID_MOBILE_KEY_ALIAS`、`ANDROID_MOBILE_KEY_PASSWORD`
+- TV：`ANDROID_TV_KEYSTORE_BASE64`、`ANDROID_TV_KEYSTORE_PASSWORD`、`ANDROID_TV_KEY_ALIAS`、`ANDROID_TV_KEY_PASSWORD`
 
 ## 第三方声明与随包许可
 
@@ -74,3 +79,4 @@ Debug 包可通过 `--es demo flv`、`--es demo hls`（TV 另支持 `danmaku` �
 - **弹幕与聊天**：Rust 负责过滤与排版，Android 负责字体测量与 Canvas 绘制；刷新率默认「自动」（跟随屏幕），开启自适应节能后可在省电/低电量/发热时临时降低绘制负载。
 - **账号与同步**：TV 仅提供哔哩哔哩扫码登录，手机另支持网页/Cookie 登录和抖音 `ttwid` 配置；凭据默认仅保留内存，主动保存后经 Android Keystore 加密存放在 `noBackupFilesDir`。局域网接收仅在主动开启并停留页面期间监听；JSON、ZIP 与 WebDAV 均先预览再确认合并、覆盖或条件上传。
 - **数据安全**：播放直链、Cookie、同步口令不进入界面日志、历史记录或备份文件。核心业务契约版本（`core_api_version`）由 `simple_live_ffi` 管理，变更不兼容接口时需同步重建原生库与 Kotlin 绑定。
+- **更新检查**：手机与 TV 共用 `shared` 模块的 `AppUpdates`，经 `simple_live_ffi::check_app_update` 读取 `updates/stable.json` 并按各自 `versionCode` 校验对应平台的正式 Release 附件。

@@ -219,6 +219,13 @@ class VerifyProvenance(unittest.TestCase):
         multi = LOCK + b'[[package]]\nname="uniffi"\nversion="0.32.0"\n'
         self.assertIsNone(self.report(lock=multi)["apk"]["uniffi_version"])
 
+    def test_require_signed_rejects_unsigned_release_apk(self):
+        self.assertTrue(verify["ensure_signed"](Path("app-tv-release.apk"), False, True))
+        self.assertTrue(verify["ensure_signed"](Path("app-tv-debug.apk"), True, True))
+        self.assertFalse(verify["ensure_signed"](Path("app-tv-release-unsigned.apk"), False, False))
+        with self.assertRaises(ValueError):
+            verify["ensure_signed"](Path("app-tv-release-unsigned.apk"), False, True)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -10,8 +10,9 @@ android {
         applicationId = "com.simple_live.tv"
         minSdk = 23
         targetSdk = 36
-        versionCode = providers.gradleProperty("simpleLiveVersionCode").get().toInt()
-        versionName = providers.gradleProperty("simpleLiveVersionName").get()
+        versionCode = providers.gradleProperty("simpleLiveTvVersionCode")
+            .orElse(providers.gradleProperty("simpleLiveVersionCode")).get().toInt()
+        versionName = rootProject.extra["simpleLiveVersionName"] as String
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk.abiFilters.addAll(abis.split(","))
     }

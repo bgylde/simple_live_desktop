@@ -17,6 +17,7 @@ import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.core.view.updateLayoutParams
 import org.simplelive.android.AdaptiveOverlay
+import org.simplelive.android.AppUpdates
 import org.simplelive.android.followPlayback
 import org.simplelive.android.LiveApp
 import org.simplelive.android.RoomLoad
@@ -48,6 +49,7 @@ class MobileApp : LiveApp() {
     }
 
     internal val playbackLog by lazy { Diagnostics(this) }
+    internal val updates by lazy { AppUpdates(this, tv = false, BuildConfig.VERSION_CODE.toLong()) }
     internal val library by lazy {
         Library(filesDir.resolve("library.db").path) { notice(it.publicMessage()) }
     }

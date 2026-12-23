@@ -12,6 +12,7 @@ mod overlay;
 mod playback;
 #[cfg(test)]
 mod tests;
+mod updates;
 mod webdav;
 
 pub use chat::{ChatBatch, ChatItem, ChatReader};
@@ -24,6 +25,7 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
+pub use updates::{AppUpdateStatus, check_app_update};
 
 /// 各移动宿主共用的业务接口版本。对外契约发生不兼容变更时递增。
 #[uniffi::export]

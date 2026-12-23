@@ -1,158 +1,282 @@
-name: 发布桌面版
+name: 发布 Simple Live
 
 on:
-  push:
-    tags:
-      - '[0-9]+.[0-9]+.[0-9]+'
-      - 'v[0-9]+.[0-9]+.[0-9]+'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '发布版本号（正式版如 1.1.0，预发布如 1.1.0-beta.1）'
+        required: true
+        type: string
+      notes:
+        description: '本次更新说明（写入 Release 正文与更新清单）'
+        required: false
+        default: ''
+        type: string
+      prerelease:
+        description: '作为预发布版本发布（写入 beta.json）'
+        required: false
+        default: false
+        type: boolean
+      windows:
+        description: '构建 Windows x64'
+        required: false
+        default: false
+        type: boolean
+      macos:
+        description: '构建 macOS Apple Silicon'
+        required: false
+        default: false
+        type: boolean
+      linux:
+        description: '构建 Linux x64'
+        required: false
+        default: false
+        type: boolean
+      android:
+        description: '构建 Android 手机和平板（universal APK）'
+        required: false
+        default: false
+        type: boolean
+      android_tv:
+        description: '构建 Android TV（universal APK）'
+        required: false
+        default: false
+        type: boolean
+      mark_latest:
+        description: '正式发布时设为 GitHub Latest（过渡期内可取消勾选）'
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: read
 
-concurrency:
-  group: release-${{ github.ref }}
-  cancel-in-progress: false
-
 jobs:
-  build:
-    if: ${{ !github.event.deleted }}
-    name: 打包 ${{ matrix.platform }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: windows-x64
-            runner: windows-2025
-            output: target/windows-release/dist
-          - platform: macos-arm64
-            runner: macos-15
-            output: target/packages
-          - platform: linux-x64
-            runner: ubuntu-24.04
-            output: target/packages
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+  plan:
+    name: 确认发布范围
+    runs-on: ubuntu-24.04
+    outputs:
+      sha: ${{ steps.plan.outputs.sha }}
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+      channel: ${{ steps.plan.outputs.channel }}
+      manifest_file: ${{ steps.plan.outputs.manifest_file }}
+      prerelease: ${{ steps.plan.outputs.prerelease }}
+      mark_latest: ${{ steps.plan.outputs.mark_latest }}
+      platforms_csv: ${{ steps.plan.outputs.platforms_csv }}
+      windows: ${{ steps.plan.outputs.windows }}
+      macos: ${{ steps.plan.outputs.macos }}
+      linux: ${{ steps.plan.outputs.linux }}
+      android: ${{ steps.plan.outputs.android }}
+      android_tv: ${{ steps.plan.outputs.android_tv }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        with:
-          python-version: '3.13'
-      - name: 校验标签与工作区版本
-        shell: python
-        run: |
-          import os, tomllib
-          with open("Cargo.toml", "rb") as file:
-              version = tomllib.load(file)["workspace"]["package"]["version"]
-          tag = os.environ["GITHUB_REF_NAME"]
-          if tag not in (version, f"v{version}"):
-              raise SystemExit(f"{tag} 与 Cargo.toml 中的 v{version} 不一致")
-      - name: 准备 Rust 工具链和标准库许可
-        shell: bash
-        run: |
-          rustup show active-toolchain
-          rustup component add rust-docs
-          cargo fmt --all --check
-      - name: 准备 MinGW 编译环境
-        if: runner.os == 'Windows'
-        id: msys
-        uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2
-        with:
-          msystem: MINGW64
-          update: true
-          install: >-
-            mingw-w64-x86_64-gcc
-            mingw-w64-x86_64-binutils
-            mingw-w64-x86_64-winpthreads
-            bsdtar
-      - name: 编译并测试 Windows 客户端
-        if: runner.os == 'Windows'
-        shell: pwsh
+      - name: 校验发布参数与锁文件
+        id: plan
         env:
-          MSYS_ROOT: ${{ steps.msys.outputs.msys2-location }}
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          PRERELEASE: ${{ inputs.prerelease }}
+          MARK_LATEST: ${{ inputs.mark_latest }}
+          WIN: ${{ inputs.windows }}
+          MAC: ${{ inputs.macos }}
+          LIN: ${{ inputs.linux }}
+          AND: ${{ inputs.android }}
+          TV: ${{ inputs.android_tv }}
         run: |
-          $ErrorActionPreference = 'Stop'
-          cargo fetch --locked
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & ./tools/build-ffmpeg-minimal.ps1 -MsysRoot $env:MSYS_ROOT
-          & ./tools/prepare-windows.ps1
-          cargo test --workspace --release --locked --offline
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo build --release --locked --offline -p simple_live_desktop
-      - name: 制作 Windows 安装包与便携版
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $zip = Join-Path $env:RUNNER_TEMP 'inno.zip'
-          $dir = Join-Path $env:RUNNER_TEMP 'inno'
-          $url = 'https://api.nuget.org/v3-flatcontainer/tools.innosetup/6.7.3/tools.innosetup.6.7.3.nupkg'
-          Invoke-WebRequest -Uri $url -OutFile $zip -MaximumRetryCount 2
-          if ((Get-FileHash -LiteralPath $zip).Hash -ne 'F780898E402FF80612CC8D9FCB8C6E02932BD1CB4C900FFDAA31F9341CFB49F4') {
-            throw 'Inno Setup 下载校验失败'
-          }
-          Expand-Archive -LiteralPath $zip -DestinationPath $dir
-          & ./tools/package-windows.ps1 -OutputDir target/windows-release -IsccPath "$dir/tools/ISCC.exe"
-          python -I -B -X utf8 tools/check-uwp-settings.py --demo "target/windows-release/files/Simple Live CLI.exe"
-      - name: 编译、测试并验证 macOS 磁盘映像
-        if: runner.os == 'macOS'
-        run: |
-          test "$(uname -m)" = arm64
-          sh tools/release-macos.sh
-      - name: 准备 Linux 编译与桌面测试依赖
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config curl ca-certificates clang llvm libclang-dev nasm \
-            libssl-dev libva-dev libffmpeg-nvenc-dev libpulse-dev libfontconfig1-dev libfreetype-dev \
-            libwayland-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 \
-            libgl1-mesa-dri mesa-vulkan-drivers libvulkan1 fonts-noto-cjk \
-            desktop-file-utils patchelf dpkg binutils gzip xvfb xauth xdotool python3-xlib ffmpeg \
-            dbus libglib2.0-bin gnome-keyring libsecret-tools
-      - name: 编译、测试并验证 Linux 安装包与便携包
-        if: runner.os == 'Linux'
-        run: |
-          export LIBCLANG_PATH="$(llvm-config --libdir)"
-          export FFMPEG_DIR="$PWD/target/ffmpeg-linux"
-          sh tools/release-linux.sh
-          sh tools/check-linux-keyring.sh
-          xvfb-run -a -s '-noreset -screen 0 1600x900x24' /usr/bin/python3 -I -B tools/check-linux-player.py
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: packages-${{ matrix.platform }}
-          path: ${{ matrix.output }}/*
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 7
+          selected=()
+          [ "$WIN" = "true" ] && selected+=(windows)
+          [ "$MAC" = "true" ] && selected+=(macos)
+          [ "$LIN" = "true" ] && selected+=(linux)
+          [ "$AND" = "true" ] && selected+=(android)
+          [ "$TV" = "true" ] && selected+=(android-tv)
+          if [ "${#selected[@]}" -eq 0 ]; then
+            echo "请至少选择一个发布平台" >&2
+            exit 1
+          fi
+          platforms="$(IFS=,; echo "${selected[*]}")"
+          python3 -B -X utf8 tools/release.py self-test
+          python3 -B -X utf8 tools/release.py plan \
+            --version "$VERSION" \
+            --prerelease "$PRERELEASE" \
+            --mark-latest "$MARK_LATEST" \
+            --platforms "$platforms" \
+            --github-output "$GITHUB_OUTPUT"
+          echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          # 若标签已存在，必须指向同一提交，避免覆盖历史版本。
+          if tag_sha="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${VERSION}" --jq '.object.sha' 2>/dev/null)"; then
+            tag_type="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${VERSION}" --jq '.object.type')"
+            if [ "$tag_type" = "tag" ]; then
+              tag_sha="$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${tag_sha}" --jq '.object.sha')"
+            fi
+            if [ "$tag_sha" != "$GITHUB_SHA" ]; then
+              echo "标签 $VERSION 已指向其他提交 ($tag_sha != $GITHUB_SHA)" >&2
+              exit 1
+            fi
+          fi
+
+  windows:
+    needs: plan
+    if: ${{ needs.plan.outputs.windows == 'true' }}
+    uses: ./.github/workflows/build-windows.yml
+    with:
+      sha: ${{ needs.plan.outputs.sha }}
+      version: ${{ needs.plan.outputs.version }}
+
+  macos:
+    needs: plan
+    if: ${{ needs.plan.outputs.macos == 'true' }}
+    uses: ./.github/workflows/build-macos.yml
+    with:
+      sha: ${{ needs.plan.outputs.sha }}
+      version: ${{ needs.plan.outputs.version }}
+
+  linux:
+    needs: plan
+    if: ${{ needs.plan.outputs.linux == 'true' }}
+    uses: ./.github/workflows/build-linux.yml
+    with:
+      sha: ${{ needs.plan.outputs.sha }}
+      version: ${{ needs.plan.outputs.version }}
+
+  android:
+    needs: plan
+    if: ${{ needs.plan.outputs.android == 'true' }}
+    uses: ./.github/workflows/build-android.yml
+    with:
+      sha: ${{ needs.plan.outputs.sha }}
+      version: ${{ needs.plan.outputs.version }}
+      app: app-mobile
+    secrets:
+      KEYSTORE_BASE64: ${{ secrets.ANDROID_MOBILE_KEYSTORE_BASE64 }}
+      KEYSTORE_PASSWORD: ${{ secrets.ANDROID_MOBILE_KEYSTORE_PASSWORD }}
+      KEY_ALIAS: ${{ secrets.ANDROID_MOBILE_KEY_ALIAS }}
+      KEY_PASSWORD: ${{ secrets.ANDROID_MOBILE_KEY_PASSWORD }}
+
+  android_tv:
+    needs: plan
+    if: ${{ needs.plan.outputs.android_tv == 'true' }}
+    uses: ./.github/workflows/build-android.yml
+    with:
+      sha: ${{ needs.plan.outputs.sha }}
+      version: ${{ needs.plan.outputs.version }}
+      app: app-tv
+    secrets:
+      KEYSTORE_BASE64: ${{ secrets.ANDROID_TV_KEYSTORE_BASE64 }}
+      KEYSTORE_PASSWORD: ${{ secrets.ANDROID_TV_KEYSTORE_PASSWORD }}
+      KEY_ALIAS: ${{ secrets.ANDROID_TV_KEY_ALIAS }}
+      KEY_PASSWORD: ${{ secrets.ANDROID_TV_KEY_PASSWORD }}
 
   publish:
-    name: 发布 GitHub Release
-    needs: build
-    runs-on: ubuntu-latest
+    name: 校验、发布并更新清单
+    needs: [plan, windows, macos, linux, android, android_tv]
+    if: ${{ always() && needs.plan.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: publish-release
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: true
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: packages-*
           path: dist
           merge-multiple: true
-      - name: 校验全部附件并发布
-        shell: bash
-        working-directory: dist
+      - name: 校验产物、合并清单并发布 Release
         env:
           GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.plan.outputs.sha }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          MANIFEST_FILE: ${{ needs.plan.outputs.manifest_file }}
+          PRERELEASE: ${{ needs.plan.outputs.prerelease }}
+          MARK_LATEST: ${{ needs.plan.outputs.mark_latest }}
+          PLATFORMS: ${{ needs.plan.outputs.platforms_csv }}
+          NOTES: ${{ inputs.notes }}
         run: |
-          base="simple_live_desktop-${GITHUB_REF_NAME#v}"
-          files=("${base}-windows-x64-setup.exe" "${base}-windows-x64.zip" "${base}-macos-arm64.dmg"
-                 "${base}-linux-x64.tar.gz" "${base}-linux-x64.deb"
-                 ffmpeg-windows-x64.tar.gz ffmpeg-macos-source.tar.gz ffmpeg-linux-source.tar.gz)
-          for file in "${files[@]}"; do
-            test -s "$file"
-            sha256sum --check --strict "$file.sha256"
+          set -euo pipefail
+          python3 -B -X utf8 tools/release.py verify-artifacts \
+            --dir dist --version "$VERSION" --platforms "$PLATFORMS" > dist/verified.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          rm -rf updates-worktree
+          if git ls-remote --exit-code --heads origin updates >/dev/null 2>&1; then
+            git fetch origin updates:refs/remotes/origin/updates
+            git worktree add --detach updates-worktree refs/remotes/origin/updates
+          else
+            git worktree add --detach updates-worktree
+            git -C updates-worktree checkout --orphan updates
+            git -C updates-worktree rm -rf . >/dev/null 2>&1 || true
+          fi
+
+          manifest_path="updates-worktree/${MANIFEST_FILE}"
+          merge_args=(--manifest "$manifest_path" --out "$manifest_path" --version "$VERSION" --tag "$TAG" --platforms "$PLATFORMS" --notes "$NOTES" --meta-dir dist)
+          python3 -B -X utf8 tools/release.py merge-manifest "${merge_args[@]}"
+
+          notes_args=(--manifest "$manifest_path" --updated "$PLATFORMS" --version "$VERSION" --repo "$GITHUB_REPOSITORY" --notes "$NOTES" --out dist/release-notes.md)
+          [ "$PRERELEASE" = "true" ] && notes_args+=(--prerelease)
+          python3 -B -X utf8 tools/release.py render-notes "${notes_args[@]}"
+
+          expected_files=()
+          while IFS= read -r file; do
+            expected_files+=("$file")
+          done < <(python3 -c "import json; print('\n'.join(json.load(open('dist/verified.json', encoding='utf-8'))['files']))")
+
+          upload_paths=()
+          for file in "${expected_files[@]}"; do
+            upload_paths+=("dist/${file}")
           done
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "Simple Live $GITHUB_REF_NAME" --generate-notes \
-            "${files[@]}" "${files[@]/%/.sha256}"
+
+          verify_remote_assets() {
+            local remote_json
+            remote_json="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}")"
+            EXPECTED_JSON="$(python3 -c "import json; print(json.dumps(json.load(open('dist/verified.json', encoding='utf-8'))['files']))")" \
+              REMOTE_JSON="$remote_json" python3 -c "
+          import json, os
+          expected = json.loads(os.environ['EXPECTED_JSON'])
+          assets = {a['name']: a for a in json.loads(os.environ['REMOTE_JSON']).get('assets', [])}
+          for name in expected:
+              item = assets.get(name)
+              assert item and item.get('state') == 'uploaded' and item.get('size', 0) > 0, f'远端附件异常: {name}'
+          "
+          }
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            is_draft="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft')"
+            target_commit="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json targetCommitish --jq '.targetCommitish')"
+            if [ "$target_commit" != "$SHA" ]; then
+              echo "已有 Release 目标提交与当前固定提交不一致" >&2
+              exit 1
+            fi
+            if [ "$is_draft" = "true" ]; then
+              gh release upload "$TAG" "${upload_paths[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+              gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file dist/release-notes.md --draft=false \
+                $([ "$PRERELEASE" = "true" ] && echo "--prerelease" || echo "--prerelease=false") \
+                $([ "$MARK_LATEST" = "true" ] && echo "--latest" || echo "--latest=false")
+            fi
+            verify_remote_assets
+          else
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$SHA" \
+              --title "Simple Live $VERSION" --notes-file dist/release-notes.md --draft \
+              $([ "$PRERELEASE" = "true" ] && echo "--prerelease" || true)
+            gh release upload "$TAG" "${upload_paths[@]}" --repo "$GITHUB_REPOSITORY"
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false \
+              $([ "$PRERELEASE" = "true" ] && echo "--prerelease" || echo "--prerelease=false") \
+              $([ "$MARK_LATEST" = "true" ] && echo "--latest" || echo "--latest=false")
+            verify_remote_assets
+          fi
+
+          git -C updates-worktree add "$MANIFEST_FILE"
+          if ! git -C updates-worktree diff --cached --quiet; then
+            git -C updates-worktree commit -m "chore(updates): update ${MANIFEST_FILE} for ${VERSION} (${PLATFORMS})"
+            git -C updates-worktree push origin HEAD:refs/heads/updates
+          fi
+          git worktree remove --force updates-worktree

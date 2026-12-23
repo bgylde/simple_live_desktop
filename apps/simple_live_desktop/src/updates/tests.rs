@@ -61,21 +61,18 @@ fn offline_checks_never_schedule_requests_even_when_manual() {
 }
 
 #[test]
-fn mirror_tags_only_offer_manual_verification() {
+fn up_to_date_and_manual_results_never_prompt() {
     let page = "https://github.com/xiaoyaocz/simple_live_desktop/releases";
     let mut state = Updates::default();
-    for version in [None, Some("0.9.0"), Some("2.0.0")] {
-        assert!(state.begin(true, false, false));
-        assert!(state.manual_page().is_none());
-        state.finish(
-            Some(Check::Manual {
-                page: page.into(),
-                tag: version.map(|s| s.parse().unwrap()),
-            }),
-            "1.0.0",
-        );
-        assert!(!state.has_prompt());
-        assert_eq!(state.manual_page(), Some(page));
-        assert!(state.status().unwrap().contains("发布页"));
-    }
+    assert!(state.begin(true, false, false));
+    state.finish(Some(Check::UpToDate), "1.0.0");
+    assert!(!state.has_prompt());
+    assert!(state.manual_page().is_none());
+    assert_eq!(state.status(), Some("未发现更新"));
+
+    assert!(state.begin(true, false, false));
+    state.finish(Some(Check::Manual { page: page.into() }), "1.0.0");
+    assert!(!state.has_prompt());
+    assert_eq!(state.manual_page(), Some(page));
+    assert!(state.status().unwrap().contains("发布页"));
 }

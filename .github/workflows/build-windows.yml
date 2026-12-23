@@ -1,0 +1,82 @@
+name: 构建 Windows 桌面包
+
+on:
+  workflow_call:
+    inputs:
+      sha:
+        required: true
+        type: string
+      version:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Windows x64
+    runs-on: windows-2025
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - name: 校验工作区版本与格式
+        shell: bash
+        env:
+          TARGET_VERSION: ${{ inputs.version }}
+        run: |
+          python -c "import os, tomllib; v = tomllib.load(open('Cargo.toml', 'rb'))['workspace']['package']['version']; base = os.environ['TARGET_VERSION'].split('-', 1)[0]; assert base == v, f'{base} != {v}'"
+          rustup show active-toolchain
+          rustup component add rust-docs
+          cargo fmt --all --check
+      - name: 准备 MinGW 编译环境
+        id: msys
+        uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-binutils
+            mingw-w64-x86_64-winpthreads
+            bsdtar
+      - name: 编译并测试 Windows 客户端
+        shell: pwsh
+        env:
+          MSYS_ROOT: ${{ steps.msys.outputs.msys2-location }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo fetch --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & ./tools/build-ffmpeg-minimal.ps1 -MsysRoot $env:MSYS_ROOT
+          & ./tools/prepare-windows.ps1
+          cargo test --workspace --release --locked --offline
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --release --locked --offline -p simple_live_desktop
+      - name: 制作 Windows 安装包与便携版
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Join-Path $env:RUNNER_TEMP 'inno.zip'
+          $dir = Join-Path $env:RUNNER_TEMP 'inno'
+          $url = 'https://api.nuget.org/v3-flatcontainer/tools.innosetup/6.7.3/tools.innosetup.6.7.3.nupkg'
+          Invoke-WebRequest -Uri $url -OutFile $zip -MaximumRetryCount 2
+          if ((Get-FileHash -LiteralPath $zip).Hash -ne 'F780898E402FF80612CC8D9FCB8C6E02932BD1CB4C900FFDAA31F9341CFB49F4') {
+            throw 'Inno Setup 下载校验失败'
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath $dir
+          & ./tools/package-windows.ps1 -OutputDir target/windows-release -IsccPath "$dir/tools/ISCC.exe"
+          python -I -B -X utf8 tools/check-uwp-settings.py --demo "target/windows-release/files/Simple Live CLI.exe"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: packages-windows
+          path: target/windows-release/dist/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

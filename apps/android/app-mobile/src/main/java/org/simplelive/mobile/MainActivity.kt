@@ -17,17 +17,21 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.luminance
 import androidx.core.view.WindowCompat
 import org.simplelive.android.Exchange
 import org.simplelive.android.WebDav
+import org.simplelive.android.dialogMessage
+import org.simplelive.android.openReleasePage
 
 class MainActivity : ComponentActivity() {
     private val app get() = application as MobileApp
@@ -47,12 +51,19 @@ class MainActivity : ComponentActivity() {
         }
         val sample = if (BuildConfig.DEBUG) intent.getStringExtra("demo")?.takeIf { it == "flv" || it == "hls" } else null
         if (savedInstanceState == null) receiveShare(intent)
+        if (sample == null && savedInstanceState == null) app.updates.scheduleAutoCheck()
         if (sample != null && app.session == null && savedInstanceState == null) {
             app.open(null, sample, muted = intent.getBooleanExtra("demoMuted", false))
         }
         setContent {
             MobileTheme(app) {
                 val current = app.session
+                var updateState by remember { mutableStateOf(app.updates.state) }
+                DisposableEffect(app.updates) {
+                    val listener: (org.simplelive.android.UpdateUiState) -> Unit = { updateState = it }
+                    app.updates.addListener(listener)
+                    onDispose { app.updates.removeListener(listener) }
+                }
                 val light = MaterialTheme.colorScheme.surface.luminance() > .5f
                 SideEffect {
                     WindowCompat.getInsetsController(window, window.decorView).apply {
@@ -64,7 +75,26 @@ class MainActivity : ComponentActivity() {
                     Surface(Modifier.fillMaxSize()) {
                         if (sample == null) {
                             Home(app, exchange, dav, sharedText) { sharedText = null }
-                            if (current == null) FirstRunStatement(app)
+                            if (current == null) {
+                                FirstRunStatement(app)
+                                val prompt = updateState.prompt
+                                if (!pip && prompt != null) AlertDialog(
+                                    onDismissRequest = { app.updates.consumePrompt() },
+                                    title = { Text("发现 Simple Live 新版本 ${prompt.version}") },
+                                    text = { Text(prompt.dialogMessage(BuildConfig.VERSION_NAME)) },
+                                    dismissButton = {
+                                        TextButton(onClick = { app.updates.consumePrompt() }) { Text("稍后") }
+                                    },
+                                    confirmButton = {
+                                        TextButton(onClick = {
+                                            app.updates.consumePrompt()
+                                            if (!openReleasePage(this@MainActivity, prompt.page)) {
+                                                app.notice("没有可打开下载页面的浏览器")
+                                            }
+                                        }) { Text("更新") }
+                                    },
+                                )
+                            }
                         } else if (current == null) {
                             LaunchedEffect(Unit) { finish() }
                         }

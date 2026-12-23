@@ -1,0 +1,510 @@
+use super::*;
+use serde_json::json;
+
+fn identity(repo: &str) -> String {
+    json!({"id": REPOSITORY_ID, "full_name": repo, "owner": {"id": OWNER_ID}}).to_string()
+}
+
+fn sample_manifest() -> Value {
+    json!({
+        "schema": 1,
+        "platforms": {
+            "windows": {
+                "version": "1.1.1",
+                "tag": "1.1.1",
+                "notes": "修复部分设备硬解异常",
+                "assets": {
+                    "x64": [
+                        "simple_live_desktop-1.1.1-windows-x64-setup.exe",
+                        "simple_live_desktop-1.1.1-windows-x64.zip"
+                    ]
+                }
+            },
+            "macos": {
+                "version": "1.1.4",
+                "tag": "v1.1.4",
+                "notes": "修复启动闪退",
+                "assets": { "arm64": ["simple_live_desktop-1.1.4-macos-arm64.dmg"] }
+            },
+            "linux": {
+                "version": "1.1.0",
+                "tag": "1.1.0",
+                "notes": "全平台正式版",
+                "assets": {
+                    "x64": [
+                        "simple_live_desktop-1.1.0-linux-x64.deb",
+                        "simple_live_desktop-1.1.0-linux-x64.tar.gz"
+                    ]
+                }
+            },
+            "android": {
+                "version": "1.1.3",
+                "versionCode": 10103,
+                "tag": "1.1.3",
+                "notes": "修复手机播放",
+                "assets": {
+                    "arm64-v8a": ["simple_live-1.1.3-android-arm64-v8a.apk"],
+                    "universal": ["simple_live-1.1.3-android-universal.apk"]
+                }
+            },
+            "android-tv": {
+                "version": "1.1.2",
+                "versionCode": 10102,
+                "tag": "1.1.2",
+                "notes": "修复电视遥控",
+                "assets": {
+                    "universal": ["simple_live-1.1.2-android-tv-universal.apk"]
+                }
+            }
+        }
+    })
+}
+
+fn release_json(tag: &str, names: &[&str]) -> String {
+    let assets: Vec<_> = names
+        .iter()
+        .map(|name| json!({"name": name, "state": "uploaded", "size": 1024}))
+        .collect();
+    json!({
+        "tag_name": tag,
+        "draft": false,
+        "prerelease": false,
+        "assets": assets
+    })
+    .to_string()
+}
+
+async fn simulate(
+    repo: &str,
+    responses: Vec<(&str, u16, String)>,
+    target: Target<'_>,
+) -> Option<UpdateCheck> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", server.local_addr().unwrap());
+    let owned: Vec<(String, u16, String)> = responses
+        .into_iter()
+        .map(|(p, c, b)| (p.to_owned(), c, b))
+        .collect();
+    let task = tokio::spawn(async move {
+        for (path, code, body) in owned {
+            let (mut socket, _) = server.accept().await.unwrap();
+            let mut request = String::new();
+            BufReader::new(&mut socket)
+                .read_line(&mut request)
+                .await
+                .unwrap();
+            assert_eq!(request, format!("GET /{path} HTTP/1.1\r\n"));
+            let response = format!(
+                "HTTP/1.1 {code} Test\r\nLocation: /forbidden\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        }
+    });
+    let http = Client::builder()
+        .no_proxy()
+        .redirect(redirect::Policy::none())
+        .timeout(Duration::from_secs(2))
+        .build()
+        .unwrap();
+    let result = check_with_endpoints(
+        &http,
+        &format!("{base}/api"),
+        &format!("{base}/raw"),
+        &format!("{base}/cdn"),
+        &format!("https://github.com/{repo}"),
+        target,
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(2), task)
+        .await
+        .unwrap()
+        .unwrap();
+    result
+}
+
+#[test]
+fn parses_valid_assets_and_sanitizes_notes() {
+    let manifest = sample_manifest();
+    let desktop = parse_manifest(
+        &manifest,
+        Target::Desktop {
+            os: "windows",
+            arch: "x86_64",
+            current: "1.1.0",
+        },
+    )
+    .unwrap();
+    assert_eq!(desktop.version.to_string(), "1.1.1");
+    assert_eq!(desktop.assets.len(), 2);
+
+    let mut noisy = manifest.clone();
+    noisy["platforms"]["windows"]["notes"] = json!("  第一行\x07\n第二行  ");
+    let cleaned = parse_manifest(
+        &noisy,
+        Target::Desktop {
+            os: "windows",
+            arch: "x86_64",
+            current: "1.0.0",
+        },
+    )
+    .unwrap();
+    assert_eq!(cleaned.notes, "第一行\n第二行");
+
+    let mut long = manifest;
+    long["platforms"]["windows"]["notes"] = json!("啊".repeat(MAX_NOTES_CHARS + 20));
+    let truncated = parse_manifest(
+        &long,
+        Target::Desktop {
+            os: "windows",
+            arch: "x86_64",
+            current: "1.0.0",
+        },
+    )
+    .unwrap();
+    assert_eq!(truncated.notes.chars().count(), MAX_NOTES_CHARS + 1);
+    assert!(truncated.notes.ends_with('…'));
+}
+
+#[test]
+fn rejects_unsupported_schema_bad_tags_and_tampered_assets() {
+    let base = sample_manifest();
+    let target = Target::Desktop {
+        os: "windows",
+        arch: "x86_64",
+        current: "1.0.0",
+    };
+
+    let mut bad_schema = base.clone();
+    bad_schema["schema"] = json!(2);
+    assert!(parse_manifest(&bad_schema, target).is_none());
+
+    for tag in [
+        "1.1.2",
+        "v01.1.1",
+        "1.1.1-beta.1",
+        "1.1.1/../../x",
+        "1.1.1 ",
+    ] {
+        let mut bad_tag = base.clone();
+        bad_tag["platforms"]["windows"]["tag"] = json!(tag);
+        assert!(parse_manifest(&bad_tag, target).is_none(), "{tag}");
+    }
+
+    for assets in [
+        json!([]),
+        json!(["simple_live_desktop-1.1.1-windows-x64.zip.sha256"]),
+        json!(["simple_live_desktop-1.1.2-windows-x64.zip"]),
+        json!(["simple_live-1.1.1-android-universal.apk"]),
+    ] {
+        let mut bad_assets = base.clone();
+        bad_assets["platforms"]["windows"]["assets"]["x64"] = assets;
+        assert!(parse_manifest(&bad_assets, target).is_none());
+    }
+
+    let mut missing_code = base;
+    missing_code["platforms"]["android"]
+        .as_object_mut()
+        .unwrap()
+        .remove("versionCode");
+    assert!(
+        parse_manifest(
+            &missing_code,
+            Target::Android {
+                tv: false,
+                version_code: 10000,
+                abis: &["arm64-v8a"],
+            },
+        )
+        .is_none()
+    );
+}
+
+#[tokio::test]
+async fn partial_releases_isolate_each_desktop_platform_without_hitting_tag_api() {
+    let manifest = sample_manifest().to_string();
+    let raw_path = format!("raw/{ORIGINAL}/{MANIFEST_BRANCH}/{MANIFEST_FILE}");
+    let api_path = format!("api/{ORIGINAL}");
+    let tag_path = format!("api/{ORIGINAL}/releases/tags/1.1.1");
+
+    // Windows 1.1.0 -> 1.1.1
+    let found = simulate(
+        ORIGINAL,
+        vec![
+            (&api_path, 200, identity(ORIGINAL)),
+            (&raw_path, 200, manifest.clone()),
+            (
+                &tag_path,
+                200,
+                release_json(
+                    "1.1.1",
+                    &[
+                        "simple_live_desktop-1.1.1-windows-x64-setup.exe",
+                        "simple_live_desktop-1.1.1-windows-x64.zip",
+                    ],
+                ),
+            ),
+        ],
+        Target::Desktop {
+            os: "windows",
+            arch: "x86_64",
+            current: "1.1.0",
+        },
+    )
+    .await;
+    let Some(UpdateCheck::Available(info)) = found else {
+        panic!("expected Available, got {found:?}");
+    };
+    assert_eq!(info.version.to_string(), "1.1.1");
+    assert_eq!(info.notes, "修复部分设备硬解异常");
+    assert_eq!(
+        info.page,
+        format!("https://github.com/{ORIGINAL}/releases/tag/1.1.1")
+    );
+
+    // Windows 1.1.1 and Linux 1.1.0 stay UpToDate without calling /releases/tags/
+    for (os, current) in [
+        ("windows", "1.1.1"),
+        ("windows", "1.2.0"),
+        ("linux", "1.1.0"),
+    ] {
+        let result = simulate(
+            ORIGINAL,
+            vec![
+                (&api_path, 200, identity(ORIGINAL)),
+                (&raw_path, 200, manifest.clone()),
+            ],
+            Target::Desktop {
+                os,
+                arch: "x86_64",
+                current,
+            },
+        )
+        .await;
+        assert_eq!(result, Some(UpdateCheck::UpToDate), "{os} {current}");
+    }
+}
+
+#[tokio::test]
+async fn android_uses_version_code_prefers_abi_and_falls_back_to_universal() {
+    let manifest = sample_manifest().to_string();
+    let api_path = format!("api/{ORIGINAL}");
+    let raw_path = format!("raw/{ORIGINAL}/{MANIFEST_BRANCH}/{MANIFEST_FILE}");
+    let cdn_path = format!("cdn/{ORIGINAL}@{MANIFEST_BRANCH}/{MANIFEST_FILE}");
+
+    // Mobile ABI match via jsDelivr backup when Raw fails
+    let mobile = simulate(
+        ORIGINAL,
+        vec![
+            (&api_path, 200, identity(ORIGINAL)),
+            (&raw_path, 503, "{}".into()),
+            (&cdn_path, 200, manifest.clone()),
+            (
+                &format!("api/{ORIGINAL}/releases/tags/1.1.3"),
+                200,
+                release_json("1.1.3", &["simple_live-1.1.3-android-arm64-v8a.apk"]),
+            ),
+        ],
+        Target::Android {
+            tv: false,
+            version_code: 10001,
+            abis: &["arm64-v8a", "x86_64"],
+        },
+    )
+    .await;
+    assert!(matches!(
+        mobile,
+        Some(UpdateCheck::Available(ref info)) if info.version_code == Some(10103)
+    ));
+
+    // TV falls back to universal and compares against its own versionCode (10102)
+    let tv_same = simulate(
+        ORIGINAL,
+        vec![
+            (&api_path, 200, identity(ORIGINAL)),
+            (&raw_path, 200, manifest.clone()),
+        ],
+        Target::Android {
+            tv: true,
+            version_code: 10102,
+            abis: &["armeabi-v7a"],
+        },
+    )
+    .await;
+    assert_eq!(tv_same, Some(UpdateCheck::UpToDate));
+
+    let tv_update = simulate(
+        ORIGINAL,
+        vec![
+            (&api_path, 200, identity(ORIGINAL)),
+            (&raw_path, 200, manifest),
+            (
+                &format!("api/{ORIGINAL}/releases/tags/1.1.2"),
+                200,
+                release_json("1.1.2", &["simple_live-1.1.2-android-tv-universal.apk"]),
+            ),
+        ],
+        Target::Android {
+            tv: true,
+            version_code: 10001,
+            abis: &["armeabi-v7a"],
+        },
+    )
+    .await;
+    assert!(matches!(
+        tv_update,
+        Some(UpdateCheck::Available(ref info)) if info.version_code == Some(10102)
+    ));
+}
+
+#[tokio::test]
+async fn mirror_corruption_or_unverified_release_only_returns_manual() {
+    let manifest = sample_manifest().to_string();
+    let api_path = format!("api/{ORIGINAL}");
+    let raw_path = format!("raw/{ORIGINAL}/{MANIFEST_BRANCH}/{MANIFEST_FILE}");
+    let cdn_path = format!("cdn/{ORIGINAL}@{MANIFEST_BRANCH}/{MANIFEST_FILE}");
+    let tag_path = format!("api/{ORIGINAL}/releases/tags/1.1.1");
+    let page = format!("https://github.com/{ORIGINAL}/releases");
+    let target = Target::Desktop {
+        os: "windows",
+        arch: "x86_64",
+        current: "1.0.0",
+    };
+
+    for bad_manifest in [
+        "bad json".into(),
+        " ".repeat(MAX_BYTES + 1),
+        json!({"schema": 2, "platforms": {}}).to_string(),
+        json!({"schema": 1, "platforms": {}}).to_string(),
+    ] {
+        let result = simulate(
+            ORIGINAL,
+            vec![
+                (&api_path, 200, identity(ORIGINAL)),
+                (&raw_path, 200, bad_manifest),
+            ],
+            target,
+        )
+        .await;
+        assert_eq!(result, Some(UpdateCheck::Manual { page: page.clone() }));
+    }
+
+    // Both Raw and jsDelivr fail -> Manual
+    let both_fail = simulate(
+        ORIGINAL,
+        vec![
+            (&api_path, 200, identity(ORIGINAL)),
+            (&raw_path, 404, "{}".into()),
+            (&cdn_path, 500, "{}".into()),
+        ],
+        target,
+    )
+    .await;
+    assert_eq!(both_fail, Some(UpdateCheck::Manual { page: page.clone() }));
+
+    // Release missing one expected asset, prerelease, draft, or zero size -> Manual
+    let bad_releases = [
+        release_json("1.1.1", &["simple_live_desktop-1.1.1-windows-x64.zip"]),
+        json!({
+            "tag_name": "1.1.1",
+            "draft": true,
+            "prerelease": false,
+            "assets": [
+                {"name": "simple_live_desktop-1.1.1-windows-x64-setup.exe", "state": "uploaded", "size": 10},
+                {"name": "simple_live_desktop-1.1.1-windows-x64.zip", "state": "uploaded", "size": 10}
+            ]
+        })
+        .to_string(),
+        json!({
+            "tag_name": "1.1.1",
+            "draft": false,
+            "prerelease": true,
+            "assets": [
+                {"name": "simple_live_desktop-1.1.1-windows-x64-setup.exe", "state": "uploaded", "size": 10},
+                {"name": "simple_live_desktop-1.1.1-windows-x64.zip", "state": "uploaded", "size": 10}
+            ]
+        })
+        .to_string(),
+        json!({
+            "tag_name": "1.1.1",
+            "draft": false,
+            "prerelease": false,
+            "assets": [
+                {"name": "simple_live_desktop-1.1.1-windows-x64-setup.exe", "state": "uploaded", "size": 0},
+                {"name": "simple_live_desktop-1.1.1-windows-x64.zip", "state": "uploaded", "size": 10}
+            ]
+        })
+        .to_string(),
+    ];
+    for body in bad_releases {
+        let result = simulate(
+            ORIGINAL,
+            vec![
+                (&api_path, 200, identity(ORIGINAL)),
+                (&raw_path, 200, manifest.clone()),
+                (&tag_path, 200, body),
+            ],
+            target,
+        )
+        .await;
+        assert_eq!(result, Some(UpdateCheck::Manual { page: page.clone() }));
+    }
+}
+
+#[tokio::test]
+async fn pinned_repository_identity_allows_verified_rename_only() {
+    let manifest = sample_manifest().to_string();
+    let target = Target::Desktop {
+        os: "linux",
+        arch: "x86_64",
+        current: "1.1.0",
+    };
+
+    for code in [301, 308, 404] {
+        let result = simulate(
+            ORIGINAL,
+            vec![
+                (&format!("api/{ORIGINAL}"), code, "{}".into()),
+                (&format!("api/{RENAMED}"), 200, identity(RENAMED)),
+                (
+                    &format!("raw/{RENAMED}/{MANIFEST_BRANCH}/{MANIFEST_FILE}"),
+                    200,
+                    manifest.clone(),
+                ),
+            ],
+            target,
+        )
+        .await;
+        assert_eq!(result, Some(UpdateCheck::UpToDate));
+    }
+
+    for wrong in [
+        json!({"id": 1, "full_name": RENAMED, "owner": {"id": OWNER_ID}}),
+        json!({"id": REPOSITORY_ID, "full_name": RENAMED, "owner": {"id": 1}}),
+        json!({"id": REPOSITORY_ID, "full_name": "other/repo", "owner": {"id": OWNER_ID}}),
+    ] {
+        let result = simulate(
+            ORIGINAL,
+            vec![
+                (&format!("api/{ORIGINAL}"), 301, "{}".into()),
+                (&format!("api/{RENAMED}"), 200, wrong.to_string()),
+            ],
+            target,
+        )
+        .await;
+        assert!(result.is_none());
+    }
+
+    for code in [302, 403, 429, 503] {
+        let result = simulate(
+            ORIGINAL,
+            vec![(&format!("api/{ORIGINAL}"), code, "{}".into())],
+            target,
+        )
+        .await;
+        assert!(result.is_none());
+    }
+
+    assert!(simulate("other/unknown", vec![], target).await.is_none());
+}

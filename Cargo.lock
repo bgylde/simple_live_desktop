@@ -5835,6 +5835,7 @@ version = "1.0.4"
 dependencies = [
  "player-net",
  "qrcode",
+ "semver",
  "simple_live_chat",
  "simple_live_danmaku",
  "simple_live_exchange",
@@ -5911,6 +5912,7 @@ dependencies = [
  "oo7",
  "reqwest",
  "security-framework",
+ "semver",
  "serde_json",
  "simple_live_exchange",
  "simple_live_store",

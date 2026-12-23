@@ -94,7 +94,7 @@ Linux 支持 Wayland 和 X11。安装包以 Ubuntu 24.04 为构建基线，需�
 
 Windows 安装版可直接覆盖升级，安装程序会更新旧快捷方式。macOS 上的 Flutter 版与 Rust 版同名，若要同时保留，请将两版放在不同文件夹中。
 
-Simple Live 启动后会在后台检查桌面版更新。确认 GitHub 仓库身份和当前平台的安装包后，点击「更新」即可在浏览器打开对应发布页。你也可以在「设置 → 关于」中手动检查或关闭启动检查。如果只查到 jsDelivr 版本标签，请在发布页核对安装包。离线模式不会联网检查。
+Simple Live 启动后会在后台检查桌面版更新。客户端通过已核实身份的 GitHub 仓库读取 `updates` 分支的 `stable.json`（jsDelivr 同源清单作为备用），并核对当前平台及架构的 Release 附件后提示更新。点击「更新」即可在浏览器打开对应发布页。你也可以在「设置 → 关于」中手动检查或关闭启动检查；清单或附件无法核实时，仅提供发布页入口供人工核对。离线模式不会联网检查。
 
 三个平台的安装包均包含所需的 FFmpeg 动态库。Windows 需要支持 D3D11 的图形设备。播放器在 Windows 上优先使用 D3D11VA，在 macOS 上使用 VideoToolbox，在 Linux 上依次尝试 NVDEC 和 VA-API。遇到兼容性问题可以在设置里切换到软件解码。
 
@@ -147,7 +147,7 @@ Windows 安装包未进行代码签名，macOS 应用使用临时签名，未经
 cargo run --locked --release
 ```
 
-- [构建、测试和标签发布](docs/build.md) · [仓库结构与协作约定](AGENTS.md)
+- [构建、测试和发布](docs/build.md) · [仓库结构与协作约定](AGENTS.md)
 - [提交问题](https://github.com/xiaoyaocz/simple_live_desktop/issues/new/choose)时请附上客户端版本、系统、平台和复现步骤。请勿上传登录二维码、Cookie、带签名的直链、数据库或设置快照。
 - 感谢 [AllLive](https://github.com/xiaoyaocz/AllLive)、[Simple Live](https://github.com/xiaoyaocz/dart_simple_live) 以及 [Streamlink](https://github.com/streamlink/streamlink) 等项目提供的实现与参考。完整许可说明见[第三方声明](THIRD_PARTY_NOTICES.md)。
 

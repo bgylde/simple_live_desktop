@@ -16,7 +16,7 @@
 | `crates/player-ui/` | 播放器界面及独立诊断程序 `player-demo`，Windows 从 `room.rs` 进入，macOS 和 Linux 共用 `playback/mod.rs` |
 | `crates/player-core/`、`player-net/`、`player-ffmpeg/` | 播放状态、流传输和解码 |
 | `crates/player-audio/`、`player-renderer/` | Windows 音频和 D3D11 渲染。macOS 和 Linux 的音视频输出分别在 `player-ui/src/macos/` 和 `player-ui/src/linux/` |
-| `tools/`、`tools/android/`、`.github/workflows/` | 桌面依赖与打包脚本、Android 构建/许可/校验脚本与 CI 工作流 |
+| `tools/`、`tools/android/`、`.github/workflows/` | 桌面依赖与打包脚本、发布工具 `tools/release.py`、Android 构建/许可/校验脚本与 CI 工作流 |
 | `vendor/gpui_renderer_d3d11/` | 本地 GPUI 补丁，保留上层界面与底层视频的合成顺序 |
 
 ## 构建与检查
@@ -46,4 +46,4 @@ cargo clippy --locked --release --workspace --all-targets --all-features -- -D w
 - 不记录账号凭据、Cookie、二维码、带参数的媒体直链、同步口令或原始响应。外网测试使用公开房间并遵守站点的访问限制。
 - 修改 `vendor/` 时同步更新来源和修改说明。调整依赖、素材或 FFmpeg 时核对 [第三方声明](THIRD_PARTY_NOTICES.md)、随包许可及对应源码。GPL-3.0-only 的非商用倡议仅表达作者意愿。
 - 编译缓存、临时数据、截图原稿和安装包均放在 `target/`。README 使用的截图放在 `docs/images/`，确认没有私人信息。
-- 标签会触发公开发布。仅在明确要求发版时推送与工作区版本一致的 `X.Y.Z` 标签。工作流也兼容 `vX.Y.Z`，同一版本只推送一种写法。
+- 发布入口为 `.github/workflows/release.yml` 的 `workflow_dispatch`，推送标签不再触发公开发布。仅在明确要求发版时执行发布流程或推送版本标签，同一版本只使用一种标签写法。

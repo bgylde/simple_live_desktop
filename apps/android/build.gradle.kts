@@ -6,6 +6,14 @@ plugins {
     id("com.android.library") version "9.3.1" apply false
 }
 
+// 默认与根目录 Cargo.toml 工作区版本一致，也允许命令行通过 -PsimpleLiveVersionName 显式覆盖。
+val workspaceVersion = providers.gradleProperty("simpleLiveVersionName").orNull
+    ?: Regex("""(?ms)^\[workspace\.package\].*?^version\s*=\s*"([^"]+)"""")
+        .find(rootProject.file("../../Cargo.toml").readText(Charsets.UTF_8))
+        ?.groupValues?.get(1)
+    ?: error("无法从根 Cargo.toml 读取 [workspace.package].version")
+extra["simpleLiveVersionName"] = workspaceVersion
+
 allprojects {
     layout.buildDirectory.set(rootProject.file("../../target/android/build/$name"))
 }

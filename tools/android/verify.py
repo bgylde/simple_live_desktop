@@ -135,13 +135,13 @@ def check_badging(text, app, debug, abis):
                 min_sdk=min_sdk, target_sdk=36, activity=activity)
 
 
-def run_build_tools(sdk, apk, debug):
+def run_build_tools(sdk, apk, signed):
     build = sdk / "build-tools/36.0.0"
     windows = os.name == "nt"
     align = build / ("zipalign.exe" if windows else "zipalign")
     subprocess.run([str(align), "-c", "-P", "16", "4", str(apk)], check=True,
                    stdout=subprocess.DEVNULL)
-    if debug or not apk.name.endswith("-unsigned.apk"):
+    if signed:
         signer = build / ("apksigner.bat" if windows else "apksigner")
         env = os.environ.copy()
         if windows and not env.get("JAVA_HOME") and not shutil.which("java") and os.getenv("ProgramFiles"):
@@ -265,13 +265,21 @@ def check_samples(archive, debug):
     return sum(archive.getinfo(name).compress_size for name in actual)
 
 
-def verify(app, variant, abis, sdk, bridge_apk=None):
+def ensure_signed(apk, debug, require_signed):
+    signed = debug or not apk.name.endswith("-unsigned.apk")
+    if require_signed and not signed:
+        raise ValueError("Release 包未签名，禁止发布")
+    return signed
+
+
+def verify(app, variant, abis, sdk, bridge_apk=None, require_signed=False):
     base = ROOT / "target/android/build" / app
     apks = list((base / "outputs/apk" / variant).glob("*.apk"))
     require(len(apks) == 1, f"{app} {variant} 应有一个 APK，找到 {len(apks)} 个")
     apk = apks[0]
     debug = variant == "debug"
-    manifest = check_badging(run_build_tools(sdk, apk, debug), app, debug, abis)
+    signed = ensure_signed(apk, debug, require_signed)
+    manifest = check_badging(run_build_tools(sdk, apk, signed), app, debug, abis)
     with ZipFile(apk) as archive:
         require(len(archive.namelist()) == len(set(archive.namelist())), "APK 包含重名 ZIP 条目")
         require(archive.testzip() is None, "APK 条目 CRC 校验失败")
@@ -289,7 +297,7 @@ def verify(app, variant, abis, sdk, bridge_apk=None):
     with apk.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
     return dict(apk=apk.relative_to(ROOT).as_posix(), bytes=apk.stat().st_size, sha256=digest,
-                zipalign_16k=True, signature_verified=True if debug else None, provenance=source, manifest=manifest,
+                zipalign_16k=True, signature_verified=True if signed else None, provenance=source, manifest=manifest,
                 native=native, licenses=licenses, demo_compressed_bytes=demo_size)
 
 
@@ -299,6 +307,8 @@ def main():
     parser.add_argument("--variant", choices=("debug", "release"), default="debug")
     parser.add_argument("--require-build-info", action="store_true",
                         help="要求随包构建信息完整，且 Git 提交和锁文件与当前工作区相符")
+    parser.add_argument("--require-signed", action="store_true",
+                        help="要求 Release APK 已签名并完成 apksigner 校验")
     parser.add_argument("--bridge-apk", type=Path, help="与指定的 core-bridge 仪器测试包核对构建记录及各 ABI 的 Rust 库")
     parser.add_argument("--abis", default=",".join(ABIS), help="与构建使用相同的逗号分隔 ABI，默认全部")
     parser.add_argument("--sdk", type=Path, default=os.getenv("ANDROID_HOME") or os.getenv("ANDROID_SDK_ROOT"))
@@ -309,7 +319,7 @@ def main():
     if not args.sdk:
         parser.error("请设置 ANDROID_HOME 或传入 --sdk")
     try:
-        report = verify(args.app, args.variant, abis, args.sdk, args.bridge_apk)
+        report = verify(args.app, args.variant, abis, args.sdk, args.bridge_apk, args.require_signed)
         if args.require_build_info:
             require_build_info(report["provenance"])
     except subprocess.CalledProcessError as error:

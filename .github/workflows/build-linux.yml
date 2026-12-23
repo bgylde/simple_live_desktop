@@ -1,0 +1,60 @@
+name: 构建 Linux 桌面包
+
+on:
+  workflow_call:
+    inputs:
+      sha:
+        required: true
+        type: string
+      version:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Linux x64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - name: 校验工作区版本与格式
+        env:
+          TARGET_VERSION: ${{ inputs.version }}
+        run: |
+          python3 -c "import os, tomllib; v = tomllib.load(open('Cargo.toml', 'rb'))['workspace']['package']['version']; base = os.environ['TARGET_VERSION'].split('-', 1)[0]; assert base == v, f'{base} != {v}'"
+          rustup show active-toolchain
+          rustup component add rust-docs
+          cargo fmt --all --check
+      - name: 准备 Linux 编译与桌面测试依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config curl ca-certificates clang llvm libclang-dev nasm \
+            libssl-dev libva-dev libffmpeg-nvenc-dev libpulse-dev libfontconfig1-dev libfreetype-dev \
+            libwayland-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 \
+            libgl1-mesa-dri mesa-vulkan-drivers libvulkan1 fonts-noto-cjk \
+            desktop-file-utils patchelf dpkg binutils gzip xvfb xauth xdotool python3-xlib ffmpeg \
+            dbus libglib2.0-bin gnome-keyring libsecret-tools
+      - name: 编译、测试并验证 Linux 安装包与便携包
+        run: |
+          export LIBCLANG_PATH="$(llvm-config --libdir)"
+          export FFMPEG_DIR="$PWD/target/ffmpeg-linux"
+          sh tools/release-linux.sh
+          sh tools/check-linux-keyring.sh
+          xvfb-run -a -s '-noreset -screen 0 1600x900x24' /usr/bin/python3 -I -B tools/check-linux-player.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: packages-linux
+          path: target/packages/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

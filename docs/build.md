@@ -179,20 +179,15 @@ cargo run --locked --release -- --offline --data-dir target/test-profile
 - 默认测试不需要旧仓库。少数标有 `#[ignore]` 的旧版互通测试还需要本地 UWP x64 构建，运行时将 `SIMPLE_LIVE_DESKTOP_UWP_DIR` 指向原 UWP 项目目录。媒体样本测试约定从 `target/fixtures/` 读取输入。
 - 客户端默认在 Windows 的 `%LOCALAPPDATA%\simple_live_desktop` 或 macOS 的 `~/Library/Application Support/simple_live_desktop` 存储 `simple_live_desktop.sqlite3`。旧版 Rust 开发目录和系统凭据不会自动迁移。可先从旧版本导出列表，再在新版导入。
 
-## 通过标签发布
+## 发布流程
 
-[发布工作流](../.github/workflows/release.yml) 只响应推送的数字版本标签，例如 `1.0.4`。也兼容带 `v` 前缀的标签，同一版本只推送一种写法。日常分支推送和拉取请求不会触发发布。
+[发布工作流](../.github/workflows/release.yml) 使用 `workflow_dispatch` 作为统一入口，不再响应标签推送。日常分支推送和拉取请求不会触发发布。Windows、macOS、Linux 和 Android 通过[可复用工作流](../.github/workflows/)并行构建，发布逻辑由 [tools/release.py](../tools/release.py) 校验与生成。
 
-1. 修改工作区版本，运行 `cargo check` 更新本地包的锁文件版本。检查 `Cargo.lock` 及依赖许可变动，完成测试。
-2. 确认准备发行的提交已推送至目标仓库，仓库已启用 GitHub Actions，并允许发布任务使用 `contents: write`。构建任务只需要只读权限。
-3. 在该提交上创建并推送同名版本标签。以下示例对应工作区版本 `1.0.4`，会触发公开发布。
+1. 修改根 [Cargo.toml](../Cargo.toml) 的 `[workspace.package].version`，运行 `cargo check` 更新本地包的锁文件版本。若本次包含 Android 正式包，按需在 [gradle.properties](../apps/android/gradle.properties) 递增对应应用的 `simpleLiveMobileVersionCode` 或 `simpleLiveTvVersionCode`。检查 `Cargo.lock` 及依赖许可变动并完成测试。
+2. 确认准备发行的提交已推送至目标仓库，仓库已启用 GitHub Actions 并允许发布任务使用 `contents: write`（构建任务仅需只读权限）。发布 Android 前需配置 [Android 签名 Secrets](android.md#本地正式签名与-ci-发布)。
+3. 在 GitHub Actions 的 **Run workflow** 中选择目标分支，填写版本号（正式版如 `1.1.0`，预发布如 `1.1.0-beta.1`）和更新说明，勾选本次需要构建的平台。预发布勾选 `prerelease`（只更新 `updates` 分支的 `beta.json`）；旧版过渡期内局部正式发布可取消勾选 `mark_latest`（使用 `--latest=false`）。
 
-```sh
-git tag -a 1.0.4 -m "Simple Live 1.0.4"
-git push origin 1.0.4
-```
-
-Windows、macOS 和 Linux 分别构建、测试并上传暂存附件。三个平台全部成功后，发布任务校验安装包、便携包和三份 FFmpeg 源码归档，再用 GitHub CLI 生成发布说明并创建 Release。标签与工作区版本不一致时，工作流会在编译前失败。
+各平台全部通过后，发布任务在同一固定提交上校验产物与 SHA-256、创建 Release 草稿、合并对应渠道清单并生成包含全平台下载表的正文，核对远端附件均为 `uploaded` 且大小非零后再公开 Release 并推送 `updates` 分支。若清单写入失败，保留原清单，核对同一标签与附件后重跑发布阶段即可。
 
 ### 发布前复核
 

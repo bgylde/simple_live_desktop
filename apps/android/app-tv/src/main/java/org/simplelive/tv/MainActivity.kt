@@ -1,7 +1,11 @@
 package org.simplelive.tv
 
 import org.simplelive.android.Account
+import org.simplelive.android.AppUpdates
+import org.simplelive.android.UpdatePrompt
+import org.simplelive.android.dialogMessage
 import org.simplelive.android.notice
+import org.simplelive.android.openReleasePage
 import org.simplelive.android.publicMessage
 
 import org.simplelive.android.Exchange
@@ -32,6 +36,7 @@ import uniffi.simple_live_ffi.Collection as Kind
 class MainActivity : ComponentActivity() {
     private val library by lazy { Library(filesDir.resolve("library.db").path) { notice(it.publicMessage()) } }
     internal val account by lazy { Account(this, R.drawable.bilibili) }
+    internal val updates by lazy { AppUpdates(this, tv = true, BuildConfig.VERSION_CODE.toLong()) }
     private val settings by lazy { Preferences(this, library) }
     internal var directory: DirectorySource = LiveDirectory({ library }, { settings })
     internal var searchDialog: AlertDialog? = null
@@ -109,6 +114,45 @@ class MainActivity : ComponentActivity() {
             pendingMetrics = null
             notice("此设备没有文档选择器，请在诊断面板查看")
         }
+    }
+
+    internal fun checkUpdates(manual: Boolean) {
+        if (manual) notice("正在检查新版本…")
+        updates.check(manual) { state ->
+            if (isFinishing || isDestroyed) return@check
+            val prompt = state.prompt
+            if (prompt != null) {
+                val idle = watching == null && settingsPanel == null &&
+                    dialogs.visibleDialog == null && searchDialog?.isShowing != true
+                if (manual || idle) {
+                    updates.consumePrompt()
+                    showUpdatePrompt(prompt)
+                }
+            } else if (manual) {
+                val page = state.manualPage
+                if (page != null) {
+                    dialogs.show(AlertDialog.Builder(this)
+                        .setTitle("检查更新")
+                        .setMessage("${state.status}\n\n$page")
+                        .setNegativeButton("关闭", null)
+                        .setPositiveButton("打开发布页") { _, _ ->
+                            if (!openReleasePage(this, page)) notice("此设备没有可打开链接的浏览器")
+                        })
+                } else {
+                    notice(state.status ?: "检查失败，请稍后重试")
+                }
+            }
+        }
+    }
+
+    private fun showUpdatePrompt(prompt: UpdatePrompt) {
+        dialogs.show(AlertDialog.Builder(this)
+            .setTitle("发现 Simple Live 新版本 ${prompt.version}")
+            .setMessage("${prompt.dialogMessage(BuildConfig.VERSION_NAME)}\n\n${prompt.page}")
+            .setNegativeButton("稍后", null)
+            .setPositiveButton("打开发布页") { _, _ ->
+                if (!openReleasePage(this, prompt.page)) notice("此设备没有可打开链接的浏览器")
+            })
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -209,6 +253,20 @@ class MainActivity : ComponentActivity() {
             pendingLoad = true
             play(null, sample)
         } else {
+            if (sample == null) {
+                updates.addListener { state ->
+                    if (!isFinishing && !isDestroyed && !state.checking) {
+                        val prompt = state.prompt
+                        val idle = watching == null && settingsPanel == null &&
+                            dialogs.visibleDialog == null && searchDialog?.isShowing != true
+                        if (prompt != null && idle) {
+                            updates.consumePrompt()
+                            showUpdatePrompt(prompt)
+                        }
+                    }
+                }
+                updates.scheduleAutoCheck()
+            }
             navigate(Tab.HOME)
         }
     }
@@ -884,6 +942,7 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         revision++
         directory.cancel()
+        updates.cancel()
         syncPanel?.stop()
         dialogs.close()
         searchDialog?.dismiss()

@@ -30,4 +30,5 @@ simple_live_sync.workspace = true
 uniffi.workspace = true
 
 [dev-dependencies]
+semver.workspace = true
 tempfile.workspace = true

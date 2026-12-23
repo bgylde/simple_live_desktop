@@ -2,4 +2,5 @@
 #![forbid(unsafe_code)]
 pub mod backup;
 pub mod lan;
+pub mod updates;
 pub mod webdav;

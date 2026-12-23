@@ -112,20 +112,54 @@ internal fun MineScreen(
                                 Panel.TIMER -> AutoExitSettings(app, ::back)
                                 Panel.OTHER -> OtherSettings(app, ::back)
                                 Panel.LICENSES -> Licenses(app, ::back)
-                                Panel.ABOUT, null -> SettingsPage("关于", if (panel == null) null else ::back) {
-                                    Column(Modifier.fillMaxWidth().padding(vertical = 28.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally) {
-                                        Image(painterResource(R.drawable.logo), null, Modifier.size(88.dp))
-                                        Spacer(Modifier.height(12.dp))
-                                        Text("Simple Live", style = MaterialTheme.typography.headlineSmall)
-                                        Text("版本 ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Panel.ABOUT, null -> {
+                                    var updateState by remember { mutableStateOf(app.updates.state) }
+                                    DisposableEffect(app.updates) {
+                                        val listener: (org.simplelive.android.UpdateUiState) -> Unit = { updateState = it }
+                                        app.updates.addListener(listener)
+                                        onDispose { app.updates.removeListener(listener) }
                                     }
-                                    OptionGroup("开源信息") {
-                                        MenuLink(Icons.Outlined.Description, "开源许可", "GPL-3.0-only 和第三方声明") {
-                                            panel = Panel.LICENSES
+                                    SettingsPage("关于", if (panel == null) null else ::back) {
+                                        Column(Modifier.fillMaxWidth().padding(vertical = 28.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Image(painterResource(R.drawable.logo), null, Modifier.size(88.dp))
+                                            Spacer(Modifier.height(12.dp))
+                                            Text("Simple Live", style = MaterialTheme.typography.headlineSmall)
+                                            Text("版本 ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
-                                        MenuLink(Icons.Outlined.Code, "开源主页", action = ::project)
+                                        OptionGroup("版本更新") {
+                                            MenuLink(
+                                                Icons.Outlined.SystemUpdate,
+                                                "检查更新",
+                                                updateState.status ?: "点击检查最新正式版",
+                                                enabled = !updateState.checking,
+                                            ) { app.updates.check(manual = true) }
+                                            updateState.manualPage?.let { page ->
+                                                MenuLink(Icons.Outlined.OpenInNew, "打开发布页", "手动核对安装包") {
+                                                    if (!org.simplelive.android.openReleasePage(app, page)) {
+                                                        app.notice("没有可打开项目主页的浏览器")
+                                                    }
+                                                }
+                                            }
+                                            ListItem(
+                                                headlineContent = { Text("启动时自动检查更新") },
+                                                supportingContent = { Text("仅检查 Android 手机和平板正式版") },
+                                                trailingContent = {
+                                                    Switch(updateState.autoCheck, onCheckedChange = null)
+                                                },
+                                                modifier = Modifier.clip(MaterialTheme.shapes.medium)
+                                                    .toggleable(updateState.autoCheck, role = Role.Switch) {
+                                                        app.updates.setAutoCheck(it)
+                                                    },
+                                            )
+                                        }
+                                        OptionGroup("开源信息") {
+                                            MenuLink(Icons.Outlined.Description, "开源许可", "GPL-3.0-only 和第三方声明") {
+                                                panel = Panel.LICENSES
+                                            }
+                                            MenuLink(Icons.Outlined.Code, "开源主页", action = ::project)
+                                        }
                                     }
                                 }
                             }
