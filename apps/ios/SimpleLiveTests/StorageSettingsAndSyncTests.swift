@@ -311,8 +311,13 @@ final class StorageSettingsAndSyncTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         let checker = UpdateChecker(settings: AppSettings(defaults: defaults))
-        XCTAssertEqual(checker.versionName, "1.0.4")
-        XCTAssertEqual(checker.buildNumber, 1)
+        let expectedVersion = try XCTUnwrap(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)
+        let expectedBuildRaw = try XCTUnwrap(Bundle.main.infoDictionary?["CFBundleVersion"] as? String)
+        let expectedBuild = try XCTUnwrap(UInt64(expectedBuildRaw))
+        XCTAssertFalse(expectedVersion.isEmpty)
+        XCTAssertEqual(checker.versionName, expectedVersion)
+        XCTAssertGreaterThanOrEqual(expectedBuild, 1)
+        XCTAssertEqual(checker.buildNumber, expectedBuild)
 
         let allErrors: [LiveError] = [
             .Cancelled, .InvalidInput, .NotFound, .Offline, .Forbidden,

@@ -45,6 +45,8 @@ jobs:
             desktop-file-utils patchelf dpkg binutils gzip xvfb xauth xdotool python3-xlib ffmpeg \
             dbus libglib2.0-bin gnome-keyring libsecret-tools
       - name: 编译、测试并验证 Linux 安装包与便携包
+        env:
+          SIMPLE_LIVE_RELEASE_VERSION: ${{ inputs.version }}
         run: |
           export LIBCLANG_PATH="$(llvm-config --libdir)"
           export FFMPEG_DIR="$PWD/target/ffmpeg-linux"

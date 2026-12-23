@@ -181,11 +181,11 @@ cargo run --locked --release -- --offline --data-dir target/test-profile
 
 ## 发布流程
 
-[发布工作流](../.github/workflows/release.yml) 使用 `workflow_dispatch` 作为统一入口，不再响应标签推送。日常分支推送和拉取请求不会触发发布。Windows、macOS、Linux 和 Android 通过[可复用工作流](../.github/workflows/)并行构建，发布逻辑由 [tools/release.py](../tools/release.py) 校验与生成。
+[发布工作流](../.github/workflows/release.yml) 使用 `workflow_dispatch` 作为统一入口，不再响应标签推送。日常分支推送和拉取请求不会触发发布。Windows、macOS、Linux、Android（手机/TV）和 iOS 通过[可复用工作流](../.github/workflows/)并行构建，发布逻辑由 [tools/release.py](../tools/release.py) 校验与生成。
 
-1. 修改根 [Cargo.toml](../Cargo.toml) 的 `[workspace.package].version`，运行 `cargo check` 更新本地包的锁文件版本。若本次包含 Android 正式包，按需在 [gradle.properties](../apps/android/gradle.properties) 递增对应应用的 `simpleLiveMobileVersionCode` 或 `simpleLiveTvVersionCode`。检查 `Cargo.lock` 及依赖许可变动并完成测试。
-2. 确认准备发行的提交已推送至目标仓库，仓库已启用 GitHub Actions 并允许发布任务使用 `contents: write`（构建任务仅需只读权限）。发布 Android 前需配置 [Android 签名 Secrets](android.md#本地正式签名与-ci-发布)。
-3. 在 GitHub Actions 的 **Run workflow** 中选择目标分支，填写版本号（正式版如 `1.1.0`，预发布如 `1.1.0-beta.1`）和更新说明，勾选本次需要构建的平台。预发布勾选 `prerelease`（只更新 `updates` 分支的 `beta.json`）；旧版过渡期内局部正式发布可取消勾选 `mark_latest`（使用 `--latest=false`）。
+1. 修改根 [Cargo.toml](../Cargo.toml) 的 `[workspace.package].version`，运行 `cargo check`（或 `cargo metadata`）更新本地包的锁文件版本。若本次包含 Android 正式包，按需在 [gradle.properties](../apps/android/gradle.properties) 递增对应应用的 `simpleLiveMobileVersionCode` 或 `simpleLiveTvVersionCode`。若包含 iOS 包，同步更新 [apps/ios/project.yml](../apps/ios/project.yml) 与 `project.pbxproj` 中的 `MARKETING_VERSION` 并递增 `CURRENT_PROJECT_VERSION`。检查 `Cargo.lock` 及依赖许可变动并完成测试。
+2. 确认准备发行的提交已推送至目标仓库，仓库已启用 GitHub Actions 并允许发布任务使用 `contents: write`（构建任务仅需只读权限）。发布 Android 前需配置 [Android 签名 Secrets](android.md#本地正式签名与-ci-发布)（CI 通过环境变量注入，不写入仓库文件）；iOS 默认打包未签名侧载 IPA（`nosign`），无需证书 Secrets。
+3. 在 GitHub Actions 的 **Run workflow** 中选择目标分支（通常为 `main`），填写版本号（正式版如 `1.1.0`，预发布如 `1.1.0-beta.1`）和更新说明，勾选本次需要构建的平台。正式发布前建议先勾选 `dry_run` 试跑全部所选平台，核验产物、Release 正文与清单预览而不写入标签/Release/`updates` 分支；确认无误后取消 `dry_run` 正式发布。预发布勾选 `prerelease`（只更新 `updates` 分支的 `beta.json`）；旧版过渡期内局部正式发布可取消勾选 `mark_latest`（使用 `--latest=false`）。
 
 各平台全部通过后，发布任务在同一固定提交上校验产物与 SHA-256、创建 Release 草稿、合并对应渠道清单并生成包含全平台下载表的正文，核对远端附件均为 `uploaded` 且大小非零后再公开 Release 并推送 `updates` 分支。若清单写入失败，保留原清单，核对同一标签与附件后重跑发布阶段即可。
 

@@ -46,8 +46,45 @@ subprojects {
             isTransitive = false
         }
         val androidComponents = extensions.getByType<ApplicationAndroidComponentsExtension>()
-        if (signingDir.isDirectory) {
-            val module = project.name
+        val module = project.name
+        val envPrefix = when (module) {
+            "app-mobile" -> "ANDROID_MOBILE_"
+            "app-tv" -> "ANDROID_TV_"
+            else -> ""
+        }
+        fun signingEnv(suffix: String): String? =
+            (if (envPrefix.isNotEmpty()) System.getenv("$envPrefix$suffix") else null)?.takeIf { it.isNotBlank() }
+                ?: System.getenv("SIMPLE_LIVE_ANDROID_$suffix")?.takeIf { it.isNotBlank() }
+        val envKeystorePath = signingEnv("KEYSTORE_PATH")
+        val envKeystorePassword = signingEnv("KEYSTORE_PASSWORD")
+        val envKeyAlias = signingEnv("KEY_ALIAS")
+        val envKeyPassword = signingEnv("KEY_PASSWORD")
+        val hasAnyEnvSigning = listOf(
+            envKeystorePath,
+            envKeystorePassword,
+            envKeyAlias,
+            envKeyPassword,
+        ).any { it != null }
+        if (hasAnyEnvSigning) {
+            val missing = listOf(
+                "KEYSTORE_PATH" to envKeystorePath,
+                "KEYSTORE_PASSWORD" to envKeystorePassword,
+                "KEY_ALIAS" to envKeyAlias,
+                "KEY_PASSWORD" to envKeyPassword,
+            ).filter { it.second == null }.map { it.first }
+            require(missing.isEmpty()) { "正式签名环境变量不完整，缺少：${missing.joinToString(", ")}" }
+            val keystoreFile = File(envKeystorePath!!)
+            require(keystoreFile.isFile) { "正式签名密钥库文件不存在：$envKeystorePath" }
+            androidComponents.finalizeDsl { android ->
+                val signing = android.signingConfigs.create("release") {
+                    storeFile = keystoreFile
+                    storePassword = envKeystorePassword
+                    keyAlias = envKeyAlias
+                    keyPassword = envKeyPassword
+                }
+                android.buildTypes.getByName("release").signingConfig = signing
+            }
+        } else if (signingDir.isDirectory) {
             androidComponents.finalizeDsl { android ->
                 fun required(key: String) = requireNotNull(releaseSigning.getProperty(key)?.takeIf { it.isNotBlank() }) {
                     "本地正式签名缺少配置项 $key"

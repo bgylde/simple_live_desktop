@@ -8,6 +8,7 @@
 | --- | --- |
 | `apps/simple_live_desktop/src/` | GPUI 启动、命令行、导航、目录、关注、历史、设置与同步页面 |
 | `apps/android/` | Android 手机（`app-mobile`）、TV（`app-tv`）及共享模块（`shared`、`core-bridge`、`core-player`、`core-danmaku`），构建与校验见 [docs/android.md](docs/android.md) |
+| `apps/ios/` | 原生 SwiftUI iOS 客户端（iPhone / iPad / iPhone Duo），经 UniFFI 复用根 Rust 工作区，构建与未签名 IPA 校验见 [docs/ios.md](docs/ios.md) |
 | `crates/simple_live_sites/` | 站点适配、房间解析、播放线路与账号 |
 | `crates/simple_live_chat/`、`simple_live_danmaku/` | 站点消息协议、弹幕排版与过滤 |
 | `crates/simple_live_ffi/`、`simple_live_flv/` | 移动端 UniFFI 共享接口与增量 FLV 解封装 |

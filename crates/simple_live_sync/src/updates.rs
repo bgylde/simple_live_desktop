@@ -140,7 +140,10 @@ fn valid_asset_name(platform: &str, arch: &str, version: &Version, name: &str) -
         }
         ("android", abi) => name == format!("simple_live-{version}-android-{abi}.apk"),
         ("android-tv", abi) => name == format!("simple_live-{version}-android-tv-{abi}.apk"),
-        ("ios", "arm64") => name == format!("simple_live-{version}-ios.ipa"),
+        ("ios", "arm64") => {
+            name == format!("simple_live-{version}-ios-nosign.ipa")
+                || name == format!("simple_live-{version}-ios.ipa")
+        }
         _ => false,
     }
 }

@@ -35,6 +35,8 @@ jobs:
           rustup component add rust-docs
           cargo fmt --all --check
       - name: 编译、测试并验证 macOS 磁盘映像
+        env:
+          SIMPLE_LIVE_RELEASE_VERSION: ${{ inputs.version }}
         run: |
           test "$(uname -m)" = arm64
           sh tools/release-macos.sh

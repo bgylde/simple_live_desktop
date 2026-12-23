@@ -19,7 +19,16 @@ packages="$PWD/target/packages"
 [ -f "$archive" ] || fail "缺少 FFmpeg 对应源码 $archive"
 version=$(python3 -I -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')
 printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || fail "需要三段式工作区版本"
-base=$app-$version-linux-x64
+release_version="${SIMPLE_LIVE_RELEASE_VERSION:-$version}"
+deb_version=$(python3 -I -c '
+import re, sys
+ver, rel = sys.argv[1], sys.argv[2]
+m = re.fullmatch(r"([0-9]+\.[0-9]+\.[0-9]+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?", rel)
+if not m or m.group(1) != ver:
+    sys.exit(f"发布版本 {rel} 与工作区版本 {ver} 不一致")
+print(f"{m.group(1)}~{m.group(2)}" if m.group(2) else m.group(1))
+' "$version" "$release_version")
+base=$app-$release_version-linux-x64
 source=ffmpeg-linux-source.tar.gz
 libs="libavformat.so.62 libavcodec.so.62 libavutil.so.60 libswresample.so.6 libswscale.so.9"
 
@@ -79,7 +88,7 @@ glibc=$(sed -n 's/.* Name: GLIBC_\([0-9.]*\) .*/\1/p' "$out/versions" | sort -V 
 [ -n "$glibc" ] || fail "无法识别 glibc 依赖"
 cat > "$root/DEBIAN/control" <<EOF
 Package: $pkg
-Version: $version
+Version: $deb_version
 Section: video
 Priority: optional
 Architecture: amd64

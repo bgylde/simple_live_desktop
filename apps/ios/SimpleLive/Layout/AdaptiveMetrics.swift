@@ -171,8 +171,9 @@ public extension EnvironmentValues {
 }
 
 /// Reads the live division region on iOS 27.1+ (iPhone Duo) safely via GeometryProxy.
+/// Guarded by an explicit `SIMPLE_LIVE_IOS_27_1_SDK` flag so Xcode 26 / Swift 6.2 without the iOS 27.1 SDK still builds cleanly.
 public func currentDivisionRegion(from proxy: GeometryProxy) -> FoldDivision? {
-    #if compiler(>=6.2)
+    #if SIMPLE_LIVE_IOS_27_1_SDK
     if #available(iOS 27.1, *) {
         let regions = proxy.reservedRegions(kind: .division)
         guard let region = regions.first(where: { $0.isActive }) else { return nil }
@@ -187,7 +188,7 @@ public func currentDivisionRegion(from proxy: GeometryProxy) -> FoldDivision? {
 public extension View {
     @ViewBuilder
     func duoTabBarCompression() -> some View {
-        #if compiler(>=6.2)
+        #if SIMPLE_LIVE_IOS_27_1_SDK
         if #available(iOS 27.1, *) {
             self.toolbarVerticalCompressionBehavior(.prefersTabBar)
         } else {
@@ -231,7 +232,7 @@ public struct AdaptiveSplitContainer<Primary: View, Secondary: View>: View {
     }
 
     public var body: some View {
-        #if compiler(>=6.2)
+        #if SIMPLE_LIVE_IOS_27_1_SDK
         if #available(iOS 27.1, *) {
             ArrangementView {
                 primary

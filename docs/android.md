@@ -52,15 +52,15 @@ Debug 包可通过 `--es demo flv`、`--es demo hls`（TV 另支持 `danmaku` �
 
 ## 本地正式签名与 CI 发布
 
-`app-tv` 与 `app-mobile` 使用独立签名密钥。未配置 `apps/android/signing/` 时，`assembleRelease` 输出未签名 APK；配置后 Gradle 从 `apps/android/signing/release.properties`（UTF-8，已被 Git 忽略）读取：
+`app-tv` 与 `app-mobile` 使用独立签名密钥。Gradle 优先从环境变量读取正式签名（按模块前缀 `ANDROID_MOBILE_` / `ANDROID_TV_` 或通用前缀 `SIMPLE_LIVE_ANDROID_`，含 `KEYSTORE_PATH`、`KEYSTORE_PASSWORD`、`KEY_ALIAS`、`KEY_PASSWORD`；任一项非空时要求全部齐备且密钥库文件存在）。未设置环境变量时，若本地存在 `apps/android/signing/release.properties`（UTF-8，已被 Git 忽略）则作为兜底读取：
 
 - `app-tv.storeFile` / `app-tv.keyAlias`
 - `app-mobile.storeFile` / `app-mobile.keyAlias`
 - 共享口令 `storePassword`，或分别配置 `<模块名>.storePassword`、`<模块名>.keyPassword`
 
-密钥库路径相对于 `apps/android/signing/`。请限制本地文件权限并在仓库外安全备份，正式构建建议使用 `--no-daemon --no-configuration-cache`。
+密钥库路径相对于 `apps/android/signing/`。两者均未配置时，`assembleRelease` 输出未签名 APK。请限制本地文件权限并在仓库外安全备份，正式构建建议使用 `--no-daemon --no-configuration-cache`。
 
-CI 通过 [.github/workflows/build-android.yml](../.github/workflows/build-android.yml) 构建通用签名 APK（`simple_live-{version}-android-universal.apk`、`simple_live-{version}-android-tv-universal.apk`），并使用 `verify.py --require-signed --require-build-info` 拒绝未签名或调试包。运行前需在仓库 Actions Secrets 配置：
+CI 通过 [.github/workflows/build-android.yml](../.github/workflows/build-android.yml) 将 Secret 中的密钥库解码到工作区外的 `$RUNNER_TEMP/simple-live-signing/release.keystore`，经 `SIMPLE_LIVE_ANDROID_*` 环境变量直接传给 Gradle（不向仓库写入任何 `signing/release.properties`），任务结束时强制清理临时目录。构建产物为通用签名 APK（`simple_live-{version}-android-universal.apk`、`simple_live-{version}-android-tv-universal.apk`），并使用 `verify.py --require-signed --require-build-info` 拒绝未签名或调试包。运行前需在仓库 Actions Secrets 配置：
 
 - 手机和平板：`ANDROID_MOBILE_KEYSTORE_BASE64`、`ANDROID_MOBILE_KEYSTORE_PASSWORD`、`ANDROID_MOBILE_KEY_ALIAS`、`ANDROID_MOBILE_KEY_PASSWORD`
 - TV：`ANDROID_TV_KEYSTORE_BASE64`、`ANDROID_TV_KEYSTORE_PASSWORD`、`ANDROID_TV_KEY_ALIAS`、`ANDROID_TV_KEY_PASSWORD`

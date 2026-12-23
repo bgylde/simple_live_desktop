@@ -19,13 +19,13 @@ IOS_TARGETS = {
 }
 
 
-def collect(out, targets):
+def collect(out, targets, require_docs=False):
     rust, unresolved = notices.rust_notices(
         out / "rust",
         targets[0],
         "simple_live_ffi",
         extra_targets=targets[1:],
-        require_docs=False,
+        require_docs=require_docs,
     )
     for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
         shutil.copyfile(ROOT / name, out / name)
@@ -46,6 +46,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--targets", default="device", help="逗号分隔的目标：device,sim-arm64,sim-x86_64")
     parser.add_argument("--out", type=Path, default=ROOT / "target" / "ios" / "generated")
+    parser.add_argument("--require-docs", action="store_true",
+                        help="要求工具链已安装 rust-docs 标准库许可文档")
     args = parser.parse_args()
 
     keys = sorted(set(k.strip() for k in args.targets.split(",") if k.strip()))
@@ -63,7 +65,7 @@ def main():
             parser.error("拒绝覆盖非本工具生成的 licenses 目录")
     with tempfile.TemporaryDirectory(dir=base) as staging:
         out = Path(staging) / "licenses"
-        collect(out, [IOS_TARGETS[k] for k in keys])
+        collect(out, [IOS_TARGETS[k] for k in keys], require_docs=args.require_docs)
         if dest.exists():
             dest.rename(Path(staging) / "old")
         out.rename(dest)

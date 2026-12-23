@@ -54,7 +54,15 @@ stage=$(dirname "$app")
 out=$(dirname "$stage")
 app_name=$(basename "$app" .app)
 version=$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")
-dmg="simple_live_desktop-$version-macos-$arch.dmg"
+release_version="${SIMPLE_LIVE_RELEASE_VERSION:-$version}"
+python3 -I -c '
+import re, sys
+ver, rel = sys.argv[1], sys.argv[2]
+m = re.fullmatch(r"([0-9]+\.[0-9]+\.[0-9]+)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?", rel)
+if not m or m.group(1) != ver:
+    sys.exit(f"发布版本 {rel} 与应用版本 {ver} 不一致")
+' "$version" "$release_version"
+dmg="simple_live_desktop-$release_version-macos-$arch.dmg"
 ln -s /Applications "$stage/Applications"
 hdiutil create -srcfolder "$stage" -volname "$app_name" -fs HFS+ -format UDZO "$out/$dmg" >&2
 hdiutil verify "$out/$dmg" >&2

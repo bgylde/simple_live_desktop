@@ -61,6 +61,8 @@ jobs:
           cargo build --release --locked --offline -p simple_live_desktop
       - name: 制作 Windows 安装包与便携版
         shell: pwsh
+        env:
+          SIMPLE_LIVE_RELEASE_VERSION: ${{ inputs.version }}
         run: |
           $ErrorActionPreference = 'Stop'
           $zip = Join-Path $env:RUNNER_TEMP 'inno.zip'

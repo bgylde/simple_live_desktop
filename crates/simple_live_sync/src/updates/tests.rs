@@ -523,6 +523,10 @@ async fn ios_uses_version_code_and_validates_ipa_asset() {
     let mut manifest = sample_manifest();
     assert!(parse_manifest(&manifest, Target::Ios { version_code: 1 }).is_some());
 
+    manifest["platforms"]["ios"]["assets"]["arm64"] = json!(["simple_live-1.1.5-ios-nosign.ipa"]);
+    let nosign = parse_manifest(&manifest, Target::Ios { version_code: 1 }).unwrap();
+    assert_eq!(nosign.assets, vec!["simple_live-1.1.5-ios-nosign.ipa"]);
+
     manifest["platforms"]["ios"]["assets"]["arm64"] =
         json!(["simple_live-1.1.5-android-universal.apk"]);
     assert!(parse_manifest(&manifest, Target::Ios { version_code: 1 }).is_none());
@@ -534,7 +538,10 @@ async fn ios_uses_version_code_and_validates_ipa_asset() {
         .remove("versionCode");
     assert!(parse_manifest(&missing_code, Target::Ios { version_code: 1 }).is_none());
 
-    let valid = sample_manifest().to_string();
+    let mut nosign_manifest = sample_manifest();
+    nosign_manifest["platforms"]["ios"]["assets"]["arm64"] =
+        json!(["simple_live-1.1.5-ios-nosign.ipa"]);
+    let valid = nosign_manifest.to_string();
     let api_path = format!("api/{ORIGINAL}");
     let raw_path = format!("raw/{ORIGINAL}/{MANIFEST_BRANCH}/{MANIFEST_FILE}");
 
@@ -557,7 +564,7 @@ async fn ios_uses_version_code_and_validates_ipa_asset() {
             (
                 &format!("api/{ORIGINAL}/releases/tags/1.1.5"),
                 200,
-                release_json("1.1.5", &["simple_live-1.1.5-ios.ipa"]),
+                release_json("1.1.5", &["simple_live-1.1.5-ios-nosign.ipa"]),
             ),
         ],
         Target::Ios { version_code: 4 },

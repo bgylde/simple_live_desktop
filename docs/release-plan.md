@@ -1,6 +1,6 @@
 # Simple Live 多平台发布与更新方案
 
-**代码、工作流与发布工具已在本地实现，待完成上线准备。** 当前尚未配置 Android 正式签名 Secrets、尚未推送 `updates` 清单分支，也尚未发布包含新版检查逻辑的过渡版。发版入口与操作步骤见[构建指南](build.md#发布流程)。
+**六端代码、工作流与发布工具已实现，当前统一版本目标为 `1.1.0`。** 待在 GitHub 配置 Android 手机/TV 签名 Secrets 后，先通过 `dry_run=true` 在 `main` 分支试跑全部六端，再正式发布首个全平台统一版 `1.1.0`。发版入口与操作步骤见[构建指南](build.md#发布流程)。
 
 每次发版使用一个版本号、一个 Git 标签和一个 GitHub Release。维护者选择本次更新的平台，客户端只检查本平台已发布的版本。Release 正文提供全平台下载入口，附件只放本次构建的文件。
 
@@ -23,12 +23,12 @@
 
 ## GitHub Actions
 
-将[现有发布工作流](../.github/workflows/release.yml)改为统一入口。维护者在 **Run workflow** 选择发布提交所在的分支，填写版本，勾选平台和是否预发布。各平台通过[可复用工作流](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows)独立构建。Windows、macOS、Linux 各一个，Android 手机和平板与 TV 共用一个，按应用分别调用。
+将[现有发布工作流](../.github/workflows/release.yml)改为统一入口。维护者在 **Run workflow** 选择发布提交所在的分支，填写版本，勾选平台、是否预发布以及是否 `dry_run` 演练。各平台通过[可复用工作流](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows)独立构建。Windows、macOS、Linux、iOS 各一个，Android 手机和平板与 TV 共用一个（通过环境变量注入各自签名密钥），按应用分别调用。
 
 1. **确认发布范围。** 固定本次运行的提交 SHA，校验工作区版本、锁文件、所选平台和渠道。未选择平台、版本已占用或标签指向其他提交时停止。切换到手动入口时移除原有的标签推送发布触发器，避免一次发版启动两套流程。
 2. **并行构建。** 所选任务从同一提交构建、测试并暂存产物。构建任务只读仓库，只有统一发布任务可以写入标签、Release 和更新清单。某个平台失败时可重跑该任务。
-3. **核对产物。** 按所选平台逐项核对版本、架构、安装包、校验文件、适用的签名、许可和对应源码。桌面端保留现有附件命名和各平台的 FFmpeg 源码归档。Android 正式包按应用核对包名、签名和版本码，拒绝调试包和未签名包。
-4. **发布。** 所选任务全部通过后，在固定提交上创建标签和 Release 草稿。读取最新清单，合并本次平台记录，生成正文和下载表。上传后确认预期附件全部存在、状态为 `uploaded` 且大小非零，再公开 Release。
+3. **核对产物。** 按所选平台逐项核对版本、架构、安装包、校验文件、适用的签名、许可和对应源码。桌面端保留现有附件命名和各平台的 FFmpeg 源码归档。Android 正式包按应用核对包名、签名和版本码，拒绝调试包和未签名包。iOS 打包并核对 `nosign` 未签名 IPA（拒绝签名目录、描述文件与调试样片）。
+4. **发布。** 所选任务全部通过后，若勾选 `dry_run` 则只输出 Release 正文和清单合并预览并结束，不写入标签、Release 或 `updates` 分支；正式发布时在固定提交上创建标签和 Release 草稿，读取最新清单，合并本次平台记录，生成正文和下载表，上传后确认预期附件全部存在、状态为 `uploaded` 且大小非零，再公开 Release。
 5. **更新下载入口。** 确认公开版本及附件可访问后，写入对应渠道的清单，刷新统一下载页。未选平台的版本、说明和链接保持原样。
 
 不同批次可以并行构建，但同一时间只允许一个批次执行第 4、5 步。进入发布阶段后重新读取清单并检查版本顺序，防止较早启动的任务覆盖新版本。上传失败时，核对提交和标签后复用原草稿。若 Release 已公开但清单写入失败，保留上一份可用清单，核对同一标签和附件后重试同步，无需重新打包或创建第二个 Release。
@@ -74,6 +74,13 @@
       "tag": "1.1.3",
       "notes": "修复 Android TV 播放问题",
       "assets": { "universal": ["simple_live-1.1.3-android-tv-universal.apk"] }
+    },
+    "ios": {
+      "version": "1.1.0",
+      "versionCode": 10100,
+      "tag": "1.1.0",
+      "notes": "全平台正式版",
+      "assets": { "arm64": ["simple_live-1.1.0-ios-nosign.ipa"] }
     }
   }
 }
@@ -81,7 +88,7 @@
 
 - `version` 是包内展示的版本，`tag` 保留实际标签写法，`assets` 按架构列出可安装或解压运行的文件。校验文件和源码归档留在对应 Release。
 - Android 手机和平板使用 `android`（`com.simple_live.app`），电视使用 `android-tv`（`com.simple_live.tv`）。两者分别维护[签名](android.md#本地正式签名与-ci-发布)和递增的 [`versionCode`](https://developer.android.com/studio/publish/versioning)，`versionName` 对齐全局版本。示例中的版本码不限定计算公式。
-- iOS 和 HarmonyOS 待正式分发渠道确定后接入。通过应用商店分发时提供对应商店入口。尚无正式版本的平台不列入稳定版下载表。
+- iOS 使用 `ios`（`com.simple-live.app`），当前通过 GitHub Actions 生成未签名侧载包 `simple_live-{version}-ios-nosign.ipa`（客户端更新校验同时兼容未签名 `ios-nosign.ipa` 与未来签名包 `ios.ipa`），`CURRENT_PROJECT_VERSION` 对齐全局版本码递增规则。HarmonyOS 待正式分发渠道确定后接入。
 
 ## 客户端检查更新
 

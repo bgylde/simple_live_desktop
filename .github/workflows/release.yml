@@ -42,10 +42,20 @@ on:
         required: false
         default: false
         type: boolean
+      ios:
+        description: '构建 iOS（arm64 未签名 IPA）'
+        required: false
+        default: false
+        type: boolean
       mark_latest:
         description: '正式发布时设为 GitHub Latest（过渡期内可取消勾选）'
         required: false
         default: true
+        type: boolean
+      dry_run:
+        description: '仅构建与校验产物，不创建标签/Release，不更新清单分支'
+        required: false
+        default: false
         type: boolean
 
 permissions:
@@ -62,6 +72,7 @@ jobs:
       channel: ${{ steps.plan.outputs.channel }}
       manifest_file: ${{ steps.plan.outputs.manifest_file }}
       prerelease: ${{ steps.plan.outputs.prerelease }}
+      dry_run: ${{ steps.plan.outputs.dry_run }}
       mark_latest: ${{ steps.plan.outputs.mark_latest }}
       platforms_csv: ${{ steps.plan.outputs.platforms_csv }}
       windows: ${{ steps.plan.outputs.windows }}
@@ -69,6 +80,7 @@ jobs:
       linux: ${{ steps.plan.outputs.linux }}
       android: ${{ steps.plan.outputs.android }}
       android_tv: ${{ steps.plan.outputs.android_tv }}
+      ios: ${{ steps.plan.outputs.ios }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -79,12 +91,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
           PRERELEASE: ${{ inputs.prerelease }}
+          DRY_RUN: ${{ inputs.dry_run }}
           MARK_LATEST: ${{ inputs.mark_latest }}
           WIN: ${{ inputs.windows }}
           MAC: ${{ inputs.macos }}
           LIN: ${{ inputs.linux }}
           AND: ${{ inputs.android }}
           TV: ${{ inputs.android_tv }}
+          IOS: ${{ inputs.ios }}
         run: |
           selected=()
           [ "$WIN" = "true" ] && selected+=(windows)
@@ -92,6 +106,7 @@ jobs:
           [ "$LIN" = "true" ] && selected+=(linux)
           [ "$AND" = "true" ] && selected+=(android)
           [ "$TV" = "true" ] && selected+=(android-tv)
+          [ "$IOS" = "true" ] && selected+=(ios)
           if [ "${#selected[@]}" -eq 0 ]; then
             echo "请至少选择一个发布平台" >&2
             exit 1
@@ -101,19 +116,24 @@ jobs:
           python3 -B -X utf8 tools/release.py plan \
             --version "$VERSION" \
             --prerelease "$PRERELEASE" \
+            --dry-run "$DRY_RUN" \
             --mark-latest "$MARK_LATEST" \
             --platforms "$platforms" \
             --github-output "$GITHUB_OUTPUT"
           echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
-          # 若标签已存在，必须指向同一提交，避免覆盖历史版本。
+          # 若标签已存在，必须指向同一提交，避免覆盖历史版本（dry_run 仅提示）。
           if tag_sha="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${VERSION}" --jq '.object.sha' 2>/dev/null)"; then
             tag_type="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${VERSION}" --jq '.object.type')"
             if [ "$tag_type" = "tag" ]; then
               tag_sha="$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${tag_sha}" --jq '.object.sha')"
             fi
             if [ "$tag_sha" != "$GITHUB_SHA" ]; then
-              echo "标签 $VERSION 已指向其他提交 ($tag_sha != $GITHUB_SHA)" >&2
-              exit 1
+              if [ "$DRY_RUN" = "true" ]; then
+                echo "::warning::标签 $VERSION 已指向其他提交 ($tag_sha != $GITHUB_SHA)，dry_run 模式继续演练"
+              else
+                echo "标签 $VERSION 已指向其他提交 ($tag_sha != $GITHUB_SHA)" >&2
+                exit 1
+              fi
             fi
           fi
 
@@ -169,9 +189,17 @@ jobs:
       KEY_ALIAS: ${{ secrets.ANDROID_TV_KEY_ALIAS }}
       KEY_PASSWORD: ${{ secrets.ANDROID_TV_KEY_PASSWORD }}
 
+  ios:
+    needs: plan
+    if: ${{ needs.plan.outputs.ios == 'true' }}
+    uses: ./.github/workflows/build-ios.yml
+    with:
+      sha: ${{ needs.plan.outputs.sha }}
+      version: ${{ needs.plan.outputs.version }}
+
   publish:
     name: 校验、发布并更新清单
-    needs: [plan, windows, macos, linux, android, android_tv]
+    needs: [plan, windows, macos, linux, android, android_tv, ios]
     if: ${{ always() && needs.plan.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
     runs-on: ubuntu-24.04
     concurrency:
@@ -197,6 +225,7 @@ jobs:
           TAG: ${{ needs.plan.outputs.tag }}
           MANIFEST_FILE: ${{ needs.plan.outputs.manifest_file }}
           PRERELEASE: ${{ needs.plan.outputs.prerelease }}
+          DRY_RUN: ${{ needs.plan.outputs.dry_run }}
           MARK_LATEST: ${{ needs.plan.outputs.mark_latest }}
           PLATFORMS: ${{ needs.plan.outputs.platforms_csv }}
           NOTES: ${{ inputs.notes }}
@@ -224,6 +253,16 @@ jobs:
           notes_args=(--manifest "$manifest_path" --updated "$PLATFORMS" --version "$VERSION" --repo "$GITHUB_REPOSITORY" --notes "$NOTES" --out dist/release-notes.md)
           [ "$PRERELEASE" = "true" ] && notes_args+=(--prerelease)
           python3 -B -X utf8 tools/release.py render-notes "${notes_args[@]}"
+
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "=== DRY RUN：已跳过标签、Release 创建与 updates 分支推送 ==="
+            echo "--- Release 正文预览 ---"
+            cat dist/release-notes.md
+            echo "--- 清单预览 (${MANIFEST_FILE}) ---"
+            cat "$manifest_path"
+            git worktree remove --force updates-worktree
+            exit 0
+          fi
 
           expected_files=()
           while IFS= read -r file; do

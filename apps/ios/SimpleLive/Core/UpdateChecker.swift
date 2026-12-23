@@ -17,7 +17,7 @@ public final class UpdateChecker {
     public var presentAvailableAlert = false
 
     public var versionName: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.4"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0"
     }
 
     public var buildNumber: UInt64 {

@@ -6,11 +6,13 @@
 
 **用 Rust 重写的桌面直播客户端，支持 Windows、macOS 和 Linux**
 
-[Android 手机与 TV 开发版](docs/android.md) · [多平台发布方案](docs/release-plan.md)
+[Android 手机与 TV](docs/android.md) · [iOS（iPhone / iPad）](docs/ios.md) · [多平台发布方案](docs/release-plan.md)
 
 [![Windows x64](https://img.shields.io/badge/Windows-x64-0078D4)](#下载与安装)
 [![macOS Apple Silicon](https://img.shields.io/badge/macOS-Apple%20Silicon-333333?logo=apple)](#下载与安装)
 [![Linux x86_64](https://img.shields.io/badge/Linux-x86__64-32658a?logo=linux&logoColor=white)](#下载与安装)
+[![Android & TV](https://img.shields.io/badge/Android%20%26%20TV-universal-3DDC84?logo=android&logoColor=white)](#下载与安装)
+[![iOS](https://img.shields.io/badge/iOS-arm64%20nosign-000000?logo=apple&logoColor=white)](#下载与安装)
 [![Rust](https://img.shields.io/badge/Rust-GPUI-B75735?logo=rust&logoColor=white)](Cargo.toml)
 [![GPL](https://img.shields.io/badge/License-GPL--3.0--only-8A3891?logo=gnu&logoColor=white)](LICENSE)
 
@@ -89,6 +91,9 @@ Simple Live 桌面版由 AI 使用 Rust 编写。在 Windows x64、macOS（Apple
 | macOS · Apple Silicon | `*-macos-arm64.dmg` | 打开磁盘映像，将 `Simple Live.app` 拖入“应用程序” |
 | Linux x86_64 · Debian 格式 | `*-linux-x64.deb` | 在下载目录执行 `sudo apt install ./simple_live_desktop-*-linux-x64.deb` |
 | Linux x86_64 · 便携版 | `*-linux-x64.tar.gz` | 完整解压后运行 `./simple_live_desktop/simple_live_desktop` |
+| Android 手机和平板 | `*-android-universal.apk` | 正式签名通用包，直接安装（最低 Android 7.0） |
+| Android TV | `*-android-tv-universal.apk` | 正式签名通用包，适配遥控器与盒子（最低 Android 6.0） |
+| iOS（iPhone / iPad） | `*-ios-nosign.ipa` | 未签名 IPA（最低 iOS 17.0），需自行签名或侧载安装 |
 
 Linux 支持 Wayland 和 X11。安装包以 Ubuntu 24.04 为构建基线，需要兼容的系统库和 PulseAudio 或 PipeWire 的 PulseAudio 服务。各版本的可用附件以发布页为准。原生 Linux 与 WSL2 的使用和构建步骤见 [Linux 构建指南](docs/build.md#linux-x86_64)。
 

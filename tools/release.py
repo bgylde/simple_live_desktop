@@ -10,13 +10,14 @@ import tomllib
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-PLATFORMS = ("windows", "macos", "linux", "android", "android-tv")
+PLATFORMS = ("windows", "macos", "linux", "android", "android-tv", "ios")
 LABELS = {
     "windows": "Windows x64",
     "macos": "macOS Apple Silicon",
     "linux": "Linux x64",
     "android": "Android 手机和平板",
     "android-tv": "Android TV",
+    "ios": "iOS (iPhone / iPad)",
 }
 STABLE_VERSION = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 PRE_VERSION = re.compile(
@@ -31,12 +32,14 @@ ANDROID_PACKAGES = {
     "android": "com.simple_live.app",
     "android-tv": "com.simple_live.tv",
 }
+IOS_BUNDLE_ID = "com.simple-live.app"
 ASSET_LABELS = {
     "windows": [("setup.exe", "安装版"), (".zip", "便携版")],
     "macos": [(".dmg", "DMG")],
     "linux": [(".deb", "DEB"), (".tar.gz", "TAR.GZ")],
     "android": [(".apk", "APK")],
     "android-tv": [(".apk", "APK")],
+    "ios": [("-nosign.ipa", "IPA（未签名）"), (".ipa", "IPA")],
 }
 
 
@@ -112,6 +115,15 @@ def read_gradle_properties(root=ROOT):
     return props
 
 
+def read_ios_project_versions(root=ROOT):
+    text = (root / "apps/ios/project.yml").read_text(encoding="utf-8")
+    ver_match = re.search(r'(?m)^\s*MARKETING_VERSION:\s*"?([0-9A-Za-z.-]+)"?\s*$', text)
+    build_match = re.search(r'(?m)^\s*CURRENT_PROJECT_VERSION:\s*"?([0-9]+)"?\s*$', text)
+    if not ver_match or not build_match:
+        raise ValueError("无法从 apps/ios/project.yml 读取 MARKETING_VERSION 或 CURRENT_PROJECT_VERSION")
+    return ver_match[1], int(build_match[1])
+
+
 def expected_files(version, platform):
     """返回 (主发布附件映射, 附带校验/源码归档列表)。"""
     if platform == "windows":
@@ -139,6 +151,9 @@ def expected_files(version, platform):
     elif platform == "android-tv":
         assets = {"universal": [f"simple_live-{version}-android-tv-universal.apk"]}
         extras = []
+    elif platform == "ios":
+        assets = {"arm64": [f"simple_live-{version}-ios-nosign.ipa"]}
+        extras = []
     else:
         raise ValueError(f"不支持的平台：{platform}")
     return assets, extras
@@ -156,6 +171,7 @@ def parse_bool(text):
 def cmd_plan(args):
     version = args.version.strip()
     prerelease = parse_bool(args.prerelease)
+    dry_run = parse_bool(args.dry_run)
     mark_latest = parse_bool(args.mark_latest) and not prerelease
     platforms = parse_platforms(args.platforms)
     core, pre = parse_semver(version)
@@ -172,12 +188,18 @@ def cmd_plan(args):
     tv_code = int(props[GRADLE_PROPS_KEYS["android-tv"]])
     if mobile_code < 1 or tv_code < 1:
         raise ValueError("Android versionCode 必须为正整数")
+    ios_marketing_version, ios_code = read_ios_project_versions(ROOT)
+    if ios_marketing_version != workspace_version:
+        raise ValueError(f"apps/ios/project.yml MARKETING_VERSION ({ios_marketing_version}) 与根 Cargo.toml ({workspace_version}) 不一致")
+    if ios_code < 1:
+        raise ValueError("iOS CURRENT_PROJECT_VERSION 必须为正整数")
     plan = {
         "version": version,
         "tag": version,
         "channel": "beta" if prerelease else "stable",
         "manifest_file": "beta.json" if prerelease else "stable.json",
         "prerelease": prerelease,
+        "dry_run": dry_run,
         "mark_latest": mark_latest,
         "platforms": platforms,
         "platforms_csv": ",".join(platforms),
@@ -186,8 +208,10 @@ def cmd_plan(args):
         "linux": "linux" in platforms,
         "android": "android" in platforms,
         "android_tv": "android-tv" in platforms,
+        "ios": "ios" in platforms,
         "android_version_code": mobile_code,
         "android_tv_version_code": tv_code,
+        "ios_version_code": ios_code,
     }
     if args.github_output:
         lines = []
@@ -236,10 +260,27 @@ def verify_android_meta(meta_path, platform, version):
     return meta
 
 
+def verify_ios_meta(meta_path, version):
+    if not meta_path.is_file():
+        raise ValueError(f"缺少 iOS 元数据：{meta_path.name}")
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    if meta.get("bundle_id") != IOS_BUNDLE_ID:
+        raise ValueError(f"ios Bundle ID 不符：{meta.get('bundle_id')}")
+    if meta.get("unsigned") is not True:
+        raise ValueError("ios 产物必须为未签名 IPA")
+    if meta.get("version_name") != version:
+        raise ValueError(f"ios version_name 不符：{meta.get('version_name')} != {version}")
+    code = meta.get("version_code")
+    if type(code) is not int or code < 1:
+        raise ValueError(f"ios version_code 无效：{code}")
+    return meta
+
+
 def verify_artifacts_dir(directory, version, platforms):
     base = Path(directory)
     upload_files = []
     android_meta = {}
+    ios_meta = None
     for platform in platforms:
         assets, extras = expected_files(version, platform)
         names = [name for group in assets.values() for name in group] + extras
@@ -251,13 +292,18 @@ def verify_artifacts_dir(directory, version, platforms):
             upload_files.extend([name, name + ".sha256"])
         if platform in ANDROID_PACKAGES:
             android_meta[platform] = verify_android_meta(base / f"{platform}-meta.json", platform, version)
-    return upload_files, android_meta
+        elif platform == "ios":
+            ios_meta = verify_ios_meta(base / "ios-meta.json", version)
+    return upload_files, android_meta, ios_meta
 
 
 def cmd_verify_artifacts(args):
     platforms = parse_platforms(args.platforms)
-    upload_files, android_meta = verify_artifacts_dir(args.dir, args.version.strip(), platforms)
-    print(json.dumps({"files": upload_files, "android": android_meta}, indent=2, ensure_ascii=False))
+    upload_files, android_meta, ios_meta = verify_artifacts_dir(args.dir, args.version.strip(), platforms)
+    payload = {"files": upload_files, "android": android_meta}
+    if ios_meta is not None:
+        payload["ios"] = ios_meta
+    print(json.dumps(payload, indent=2, ensure_ascii=False))
 
 
 def load_manifest(path):
@@ -295,6 +341,18 @@ def merge_manifest_data(existing, version, tag, platforms, notes, meta_dir=None)
                 if code <= prev_code:
                     raise ValueError(
                         f"{platform} versionCode 必须递增：新值 {code} <= 现有 {prev_code}"
+                    )
+            entry["versionCode"] = code
+        elif platform == "ios":
+            if meta_dir is None:
+                raise ValueError("合并 ios 清单需要提供 --meta-dir")
+            meta = verify_ios_meta(Path(meta_dir) / "ios-meta.json", version)
+            code = meta["version_code"]
+            if prev and prev.get("tag") != tag:
+                prev_code = prev.get("versionCode", 0)
+                if code <= prev_code:
+                    raise ValueError(
+                        f"ios versionCode 必须递增：新值 {code} <= 现有 {prev_code}"
                     )
             entry["versionCode"] = code
         if prev and prev.get("tag") != tag:
@@ -560,10 +618,70 @@ class ReleaseToolTests(unittest.TestCase):
                 }),
                 encoding="utf-8",
             )
-            files, _ = verify_artifacts_dir(base, "1.1.0", ["android"])
+            files, _, _ = verify_artifacts_dir(base, "1.1.0", ["android"])
             self.assertEqual(len(files), 2)
             with self.assertRaises(ValueError):
                 verify_artifacts_dir(base, "1.1.0", ["windows"])
+
+    def test_ios_verify_merge_and_render_notes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            self._write_artifact(base, "simple_live-1.1.0-ios-nosign.ipa", b"ipa")
+            meta = base / "ios-meta.json"
+            meta.write_text(
+                json.dumps({
+                    "platform": "ios",
+                    "bundle_id": "com.simple-live.app",
+                    "unsigned": False,
+                    "version_name": "1.1.0",
+                    "version_code": 10100,
+                }),
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                verify_artifacts_dir(base, "1.1.0", ["ios"])
+            meta.write_text(
+                json.dumps({
+                    "platform": "ios",
+                    "bundle_id": "com.simple-live.app",
+                    "unsigned": True,
+                    "version_name": "1.1.0",
+                    "version_code": 10100,
+                }),
+                encoding="utf-8",
+            )
+            files, _, ios_meta = verify_artifacts_dir(base, "1.1.0", ["ios"])
+            self.assertEqual(files, ["simple_live-1.1.0-ios-nosign.ipa", "simple_live-1.1.0-ios-nosign.ipa.sha256"])
+            self.assertEqual(ios_meta["version_code"], 10100)
+
+            stable, _ = initial_manifests()
+            merged = merge_manifest_data(stable, "1.1.0", "1.1.0", ["ios"], "iOS 首发", base)
+            self.assertEqual(merged["platforms"]["ios"]["versionCode"], 10100)
+            self.assertEqual(merged["platforms"]["windows"]["version"], "1.0.4")
+            text = render_release_notes(
+                merged, ["ios"], "1.1.0", "xiaoyaocz/simple_live_desktop", "新增 iOS 未签名包。"
+            )
+            self.assertIn("### Simple Live 1.1.0 · iOS (iPhone / iPad) 更新", text)
+            self.assertIn("IPA（未签名）", text)
+            self.assertIn("releases/download/1.1.0/simple_live-1.1.0-ios-nosign.ipa", text)
+
+            # 同标签幂等重试通过；新标签不递增 versionCode 被拒绝。
+            self.assertEqual(
+                merge_manifest_data(merged, "1.1.0", "1.1.0", ["ios"], "retry", base)["platforms"]["ios"]["versionCode"],
+                10100,
+            )
+            meta.write_text(
+                json.dumps({
+                    "platform": "ios",
+                    "bundle_id": "com.simple-live.app",
+                    "unsigned": True,
+                    "version_name": "1.1.1",
+                    "version_code": 10100,
+                }),
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                merge_manifest_data(merged, "1.1.1", "1.1.1", ["ios"], "bad code", base)
 
     def test_render_notes_highlights_updated_and_links_each_platform_tag(self):
         stable, _ = initial_manifests()
@@ -598,6 +716,7 @@ def main():
     p_plan = sub.add_parser("plan")
     p_plan.add_argument("--version", required=True)
     p_plan.add_argument("--prerelease", default="false")
+    p_plan.add_argument("--dry-run", default="false")
     p_plan.add_argument("--mark-latest", default="true")
     p_plan.add_argument("--platforms", required=True)
     p_plan.add_argument("--github-output")

@@ -1,4 +1,4 @@
-#requires -Version 7.2
+﻿#requires -Version 7.2
 <#
 从 x64 Release 构建制作 Windows 安装包、便携 ZIP、FFmpeg 源码及 SHA-256。
 需要 MSVC、Windows SDK、Python 3.11+、rust-docs 和 Inno Setup 6.3+。
@@ -25,7 +25,11 @@ if ($LASTEXITCODE -ne 0) { throw '无法读取 Cargo 工作区' }
 $version = ($meta.packages | Where-Object name -eq $package).version
 if ($version -cnotmatch '^([0-9]+\.[0-9]+\.[0-9]+)(?:-[0-9A-Za-z.-]+)?$') { throw "无法识别版本 $version" }
 $numericVersion = $Matches[1]
-$namePrefix = "$package-$version-windows-x64"
+$releaseVersion = if ($env:SIMPLE_LIVE_RELEASE_VERSION) { $env:SIMPLE_LIVE_RELEASE_VERSION.Trim() } else { $version }
+if ($releaseVersion -cnotmatch '^([0-9]+\.[0-9]+\.[0-9]+)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$' -or $Matches[1] -cne $numericVersion) {
+    throw "发布版本 $releaseVersion 与工作区版本 $version 不一致"
+}
+$namePrefix = "$package-$releaseVersion-windows-x64"
 if (!$FFmpegDir) { $FFmpegDir = "$root/target/ffmpeg-windows/sdk" }
 $sdk = (Resolve-Path -LiteralPath $FFmpegDir).Path
 $exe = (Get-Item -LiteralPath "$($meta.target_directory)/release/$package.exe").FullName
@@ -193,7 +197,7 @@ $files = @(Get-ChildItem -LiteralPath $stage -File -Recurse | Sort-Object FullNa
         bytes = $_.Length; sha256 = Get-Digest $_.FullName }
 })
 [ordered]@{
-    component = $package; version = $version; arch = 'x86_64-pc-windows-msvc'; msvc = $vcVersion; sdk = $kitVersion
+    component = $package; version = $releaseVersion; arch = 'x86_64-pc-windows-msvc'; msvc = $vcVersion; sdk = $kitVersion
     imports = $imports; files = $files
 } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath "$stage/manifest.json"
 # 启动器重置 PATH，并由 Windows 加载随包 DLL。--help 不创建窗口或访问站点。
@@ -206,7 +210,7 @@ $zip = "$dist/$namePrefix.zip"
 [IO.Compression.ZipFile]::CreateFromDirectory($stage, $zip, [IO.Compression.CompressionLevel]::SmallestSize, $false)
 if (!$SkipInstaller) {
     $compilerOptions = @(
-        '/Qp', "/DDisplayName=$displayName", "/DAppVersion=$version", "/DVersionInfo=$numericVersion", "/DStage=$stage",
+        '/Qp', "/DDisplayName=$displayName", "/DAppVersion=$releaseVersion", "/DVersionInfo=$numericVersion", "/DStage=$stage",
         "/O$dist", "/F$namePrefix-setup", "$PSScriptRoot/package/windows.iss"
     )
     & $IsccPath @compilerOptions | Out-Host

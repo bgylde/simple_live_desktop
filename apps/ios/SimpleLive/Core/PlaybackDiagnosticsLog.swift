@@ -20,7 +20,7 @@ public final class PlaybackDiagnosticsLog: @unchecked Sendable {
 
     public init(settings: AppSettings, directory: URL) {
         self.settings = settings
-        self.version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
+        self.version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0"
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         self.activeUrl = directory.appendingPathComponent("playback.log")
         self.previousUrl = directory.appendingPathComponent("playback.previous.log")
