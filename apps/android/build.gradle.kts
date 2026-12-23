@@ -99,13 +99,10 @@ subprojects {
             }
         }
         val abis = providers.gradleProperty("abis").getOrElse("arm64-v8a,armeabi-v7a,x86,x86_64")
-        // 许可收集使用 cargo metadata --offline，干净环境先获取锁定的目标依赖。
+        // 许可收集使用 cargo metadata --offline，需预拉取全工作区锁定依赖元数据。
         val prepareNotices = tasks.register<Exec>("prepareNoticeDependencies") {
-            val targets = mapOf("arm64-v8a" to "aarch64-linux-android", "armeabi-v7a" to "armv7-linux-androideabi",
-                "x86" to "i686-linux-android", "x86_64" to "x86_64-linux-android")
             workingDir(rootProject.file("../.."))
             commandLine("cargo", "fetch", "--locked")
-            abis.split(",").forEach { args("--target", targets.getValue(it)) }
             if (gradle.startParameter.isOffline) args("--offline")
         }
 

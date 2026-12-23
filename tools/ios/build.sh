@@ -67,6 +67,8 @@ for candidate in python3.13 python3.12 python3.11 /opt/homebrew/bin/python3.13 /
 done
 
 if [ "$SKIP_NATIVE" -eq 0 ]; then
+  # 许可收集使用 cargo metadata --offline，需预拉取全工作区锁定依赖元数据。
+  cargo fetch --locked
   "$PYTHON" -X utf8 tools/ios/native.py --profile "$PROFILE" --targets "$TARGETS"
   if [ "$REQUIRE_DOCS" -eq 1 ]; then
     "$PYTHON" -X utf8 tools/ios/notices.py --targets "$TARGETS" --require-docs
