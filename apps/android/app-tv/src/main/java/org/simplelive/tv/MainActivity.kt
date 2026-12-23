@@ -53,6 +53,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var directoryView: LinearLayout
     private lateinit var content: FrameLayout
     private var categoryPanel: CategoryPanel? = null
+    private var syncPanel: SyncPanel? = null
     private var settingsPanel: SettingsPanel? = null
     private var beforeSettings: View? = null
     private var settingsCard: String? = null
@@ -193,7 +194,7 @@ class MainActivity : ComponentActivity() {
                 watching != null -> watching?.back()
                 settingsPanel != null -> leaveSettings()
                 tab == Tab.CATEGORY && category != null -> browseCategories()
-                categoryPanel?.hasFocus() == true || grid.hasFocus() || feedback.hasFocus() || tools.hasFocus() ->
+                syncPanel?.hasFocus() == true || categoryPanel?.hasFocus() == true || grid.hasFocus() || feedback.hasFocus() || tools.hasFocus() ->
                     tabs.getValue(tab).requestFocus()
                 tab != Tab.HOME -> navigate(Tab.HOME)
                 else -> finish()
@@ -244,7 +245,11 @@ class MainActivity : ComponentActivity() {
         }
         selectTab(tab)
         page = state.getInt("page", 1).coerceAtLeast(1)
-        load(page, restore = anchor != null, anchor = anchor)
+        if (tab == Tab.SYNC) {
+            openSyncTab()
+        } else {
+            load(page, restore = anchor != null, anchor = anchor)
+        }
         if (state.getBoolean("settings")) openSettings()
     }
 
@@ -253,8 +258,46 @@ class MainActivity : ComponentActivity() {
         tabs.getValue(item).requestFocus()
     }
 
+    private fun openSyncTab() {
+        directory.cancel()
+        revision++
+        pendingLoad = false
+        appending = false
+        appendCommit = null
+        categoryPanel?.let { content.removeView(it) }
+        categoryPanel = null
+        directoryView.visibility = View.GONE
+        val panel = syncPanel ?: SyncPanel(this, library, dialogs).also {
+            syncPanel = it
+            home.addView(it, LinearLayout.LayoutParams(FILL, 0, 1f))
+        }
+        panel.visibility = View.VISIBLE
+        if (running && settingsPanel == null && watching == null) panel.start()
+    }
+
+    private fun closeSyncTab() {
+        val panel = syncPanel ?: return
+        panel.stop()
+        home.removeView(panel)
+        syncPanel = null
+        directoryView.visibility = View.VISIBLE
+    }
+
+    internal fun openSyncFromSettings() {
+        if (settingsPanel != null) closeSettings(restore = false)
+        navigate(Tab.SYNC)
+        syncPanel?.focusPrimary()
+    }
+
     private fun navigate(next: Tab) {
         if (settingsPanel != null) closeSettings(restore = false)
+        if (next == Tab.SYNC) {
+            tab = Tab.SYNC
+            selectTab(Tab.SYNC)
+            openSyncTab()
+            return
+        }
+        if (syncPanel != null) closeSyncTab()
         if (tab == Tab.SEARCH && next == tab && keyword.isNotBlank()) return search()
         if (tab != next) {
             selected = null
@@ -271,6 +314,10 @@ class MainActivity : ComponentActivity() {
         beforeSettings = currentFocus
         settingsCard = selected.takeIf { grid.hasFocus() }
         selectTab(Tab.OPTIONS)
+        syncPanel?.let {
+            it.stop()
+            it.visibility = View.GONE
+        }
         directoryView.visibility = View.GONE
         val panel = SettingsPanel(this, settings, dialogs) { play(null, it) }
         settingsPanel = panel
@@ -286,13 +333,21 @@ class MainActivity : ComponentActivity() {
         val panel = settingsPanel ?: return
         home.removeView(panel)
         settingsPanel = null
-        directoryView.visibility = View.VISIBLE
+        if (tab == Tab.SYNC && restore) {
+            syncPanel?.let {
+                it.visibility = View.VISIBLE
+                if (running && watching == null) it.start()
+            } ?: openSyncTab()
+        } else {
+            directoryView.visibility = View.VISIBLE
+        }
         val previous = beforeSettings
         beforeSettings = null
         val key = settingsCard
         settingsCard = null
         if (!restore) return
         selectTab(tab)
+        if (tab == Tab.SYNC) return
         if (key != null) focusCard(cards.currentList.indexOfFirst { it.key == key })
         else if (previous?.isShown == true) previous.requestFocus()
         checkEnd()
@@ -497,6 +552,17 @@ class MainActivity : ComponentActivity() {
     /** 撤销和多表迁移可能同时影响两个栏目。后台、直播间各有自己的目录返回刷新。 */
     internal fun libraryChanged(collection: Kind?) {
         if (!running || watching != null || isFinishing || isDestroyed) return
+        if (tab == Tab.SYNC) {
+            val name = when (collection) {
+                Kind.FAVORITES -> "关注列表"
+                Kind.TAGS -> "关注标签"
+                Kind.HISTORY -> "观看记录"
+                Kind.KEYWORDS -> "弹幕屏蔽词"
+                null -> "本地列表"
+            }
+            syncPanel?.note("已更新$name")
+            return
+        }
         val current = when (tab) {
             Tab.FOLLOW -> Kind.FAVORITES
             Tab.HISTORY -> Kind.HISTORY
@@ -784,14 +850,18 @@ class MainActivity : ComponentActivity() {
         watching?.foreground()
         if (watching == null) loadOnReturn?.let { resume ->
             loadOnReturn = null
-            load(page, restore = true, anchor = resume.anchor, passive = resume.passive)
+            if (tab != Tab.SYNC) {
+                load(page, restore = true, anchor = resume.anchor, passive = resume.passive)
+            }
         }
+        if (tab == Tab.SYNC && settingsPanel == null && watching == null) syncPanel?.start()
     }
 
     override fun onStop() {
         running = false
         retiring?.finish()
         account.stop()
+        syncPanel?.stop()
         sync.stop()
         dav.stop()
         migration.stop()
@@ -815,6 +885,7 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         revision++
         directory.cancel()
+        syncPanel?.stop()
         dialogs.close()
         searchDialog?.dismiss()
         watching?.close()

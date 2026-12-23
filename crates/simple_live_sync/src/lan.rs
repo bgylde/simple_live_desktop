@@ -6,7 +6,7 @@ mod server;
 #[cfg(test)]
 mod tests;
 
-pub use client::{connect, send};
+pub use client::{connect, send, send_bili_account};
 use serde_json::Value;
 use simple_live_exchange::List;
 use simple_live_exchange::valid_tags;
@@ -21,14 +21,93 @@ use tokio::{
     runtime::Builder,
     sync::{mpsc as channel, oneshot},
 };
+use zeroize::{Zeroize, Zeroizing};
 
 pub const HTTP_PORT: u16 = 23234;
 pub const UDP_PORT: u16 = 23235;
 
 const TIMEOUT: Duration = Duration::from_secs(12);
 const LIMIT: usize = 8 * 1024 * 1024;
+const ACCOUNT_LIMIT: usize = 16 * 1024;
 const MAX_DEVICES: usize = 64;
 const MAX_PENDING: usize = 4;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Profile {
+    pub name: String,
+    pub platform: String,
+    pub version: String,
+}
+
+impl Default for Profile {
+    fn default() -> Self {
+        Self {
+            name: "Simple Live".into(),
+            platform: std::env::consts::OS.into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+        }
+    }
+}
+
+impl Profile {
+    fn normalized(self) -> Self {
+        let name: String = self
+            .name
+            .trim()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(64)
+            .collect();
+        let platform: String = self
+            .platform
+            .trim()
+            .to_ascii_lowercase()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+            .take(32)
+            .collect();
+        let version: String = self
+            .version
+            .trim()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(32)
+            .collect();
+        Self {
+            name: if name.is_empty() {
+                "Simple Live".into()
+            } else {
+                name
+            },
+            platform: if platform.is_empty() {
+                std::env::consts::OS.into()
+            } else {
+                platform
+            },
+            version: if version.is_empty() {
+                env!("CARGO_PKG_VERSION").into()
+            } else {
+                version
+            },
+        }
+    }
+
+    fn udp_name(&self) -> String {
+        // 旧版 Dart 的 UDP 发现使用 String.fromCharCodes 读取字节，仅发送可见 ASCII。
+        let ascii: String = self
+            .name
+            .chars()
+            .filter(|c| matches!(c, ' '..='~'))
+            .take(64)
+            .collect();
+        let trimmed = ascii.trim();
+        if trimmed.is_empty() {
+            "Simple Live".into()
+        } else {
+            trimmed.to_owned()
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
@@ -101,6 +180,7 @@ pub enum Kind {
     Tags,
     History,
     Keywords,
+    BiliAccount,
 }
 
 impl Kind {
@@ -110,6 +190,7 @@ impl Kind {
             Self::Tags => "/sync/tag",
             Self::History => "/sync/history",
             Self::Keywords => "/sync/blocked_word",
+            Self::BiliAccount => "/sync/account/bilibili",
         }
     }
 
@@ -119,17 +200,41 @@ impl Kind {
             Self::Tags => return valid_tags(data),
             Self::History => List::History,
             Self::Keywords => List::Keywords,
+            Self::BiliAccount => return extract_bili_cookie(data).is_some(),
         };
         crate::webdav::list_len(data, list).is_some()
     }
 }
 
-/// 不实现 Debug，避免将个人数据带入日志。overlay 只是发送方的建议。
+/// 从 `/sync/account/bilibili` 请求体中提取并校验只读 Cookie 字节。
+pub fn extract_bili_cookie(data: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
+    if data.is_empty() || data.len() > ACCOUNT_LIMIT {
+        return None;
+    }
+    let parsed: Value = serde_json::from_slice(data).ok()?;
+    let cookie = parsed.as_object()?.get("cookie")?.as_str()?.trim();
+    if cookie.is_empty()
+        || cookie.len() > ACCOUNT_LIMIT
+        || cookie.chars().any(char::is_control)
+        || !cookie.contains("SESSDATA=")
+    {
+        return None;
+    }
+    Some(Zeroizing::new(cookie.as_bytes().to_vec()))
+}
+
+/// 不实现 Debug，避免将个人数据或凭据带入日志。overlay 只是发送方的建议。
 pub struct Incoming {
     pub source: Ipv4Addr,
     pub kind: Kind,
     pub data: Vec<u8>,
     pub overlay: bool,
+}
+
+impl Drop for Incoming {
+    fn drop(&mut self) {
+        self.data.zeroize();
+    }
 }
 
 type Devices = Arc<Mutex<Vec<Device>>>;
@@ -147,12 +252,18 @@ pub struct Session {
 impl Session {
     /// 包含网卡枚举和端口绑定，应由后台线程调用。两种端口可单独工作。
     pub fn start() -> Result<Self, Error> {
+        Self::start_with(Profile::default())
+    }
+
+    /// 使用指定的设备身份启动局域网接收和发现。
+    pub fn start_with(profile: Profile) -> Result<Self, Error> {
         let (addresses, broadcasts) = discovery::interfaces();
         Self::bind(
             SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, HTTP_PORT),
             SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, UDP_PORT),
             addresses,
             broadcasts,
+            profile.normalized(),
         )
     }
 
@@ -161,6 +272,7 @@ impl Session {
         udp: SocketAddrV4,
         addresses: Vec<Ipv4Addr>,
         broadcasts: Vec<SocketAddrV4>,
+        profile: Profile,
     ) -> Result<Self, Error> {
         let id = format!("{:08x}", getrandom::u32().map_err(|_| Error::Unavailable)?);
         let runtime = Builder::new_current_thread()
@@ -187,6 +299,7 @@ impl Session {
             runtime.spawn(discovery::listen(
                 socket,
                 id.clone(),
+                profile.clone(),
                 devices.clone(),
                 broadcasts,
                 receiving,
@@ -195,7 +308,7 @@ impl Session {
             tx
         });
         if let Some(listener) = listener {
-            runtime.spawn(server::listen(listener, id, tx));
+            runtime.spawn(server::listen(listener, id, profile, tx));
         }
         std::thread::Builder::new()
             .name("simple-live-lan".into())

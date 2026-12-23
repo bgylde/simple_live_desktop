@@ -24,6 +24,15 @@
     <array>
         <string>audio</string>
     </array>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>用于发现并连接同一局域网内的 Simple Live 设备以同步关注、历史、屏蔽词与账号。</string>
+    <key>NSCameraUsageDescription</key>
+    <string>用于扫描其他设备的局域网同步二维码。</string>
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsLocalNetworking</key>
+        <true/>
+    </dict>
     <key>UIApplicationSceneManifest</key>
     <dict>
         <key>UIApplicationSupportsMultipleScenes</key>

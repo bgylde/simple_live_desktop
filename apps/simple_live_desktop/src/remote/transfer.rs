@@ -17,6 +17,7 @@ pub(super) fn preview(
         Kind::History => store.preview_list(data, List::History),
         Kind::Keywords => store.preview_list(data, List::Keywords),
         Kind::Tags => store.preview_tags(data),
+        Kind::BiliAccount => return Err("请先核验收到的哔哩哔哩账号".into()),
     }
     .map_err(|_| {
         if k == Kind::Keywords {
@@ -74,6 +75,18 @@ pub(super) fn send(
             .map_err(|e| format!("关注已送达，标签发送失败。{e}"))?;
     }
     Ok(Completed::Done("对方已接收，请在对方设备上核对结果".into()))
+}
+
+pub(super) fn send_account(
+    session: simple_live_sites::account::Session,
+    device: Device,
+    cancel: &AtomicBool,
+) -> Result<Completed, String> {
+    let cookie = session.sync_cookie().map_err(|e| e.to_string())?;
+    lan::send_bili_account(&device, &cookie, cancel).map_err(|e| e.to_string())?;
+    Ok(Completed::Done(
+        "哔哩哔哩账号已发送，请在对方设备上确认切换".into(),
+    ))
 }
 
 pub(super) fn list(

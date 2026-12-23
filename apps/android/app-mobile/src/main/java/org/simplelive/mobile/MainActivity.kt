@@ -11,9 +11,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -28,8 +25,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.core.view.WindowCompat
 import org.simplelive.android.Exchange
 import org.simplelive.android.WebDav
@@ -40,14 +35,13 @@ class MainActivity : ComponentActivity() {
     private lateinit var dav: WebDav
     private var pip by mutableStateOf(false)
     private var sharedText by mutableStateOf<String?>(null)
-    private var addresses by mutableStateOf<String?>(null)
     private var started = false
     private var leaving: RoomSession? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        exchange = Exchange(this, app.library, showCode = { addresses = it })
+        exchange = Exchange(this, app.library)
         dav = WebDav(this, app.library, onUploaded = { app.recordDavTransfer(upload = true) }) {
             if (it != null) app.recordDavTransfer(upload = false)
         }
@@ -71,18 +65,6 @@ class MainActivity : ComponentActivity() {
                         if (sample == null) {
                             Home(app, exchange, dav, sharedText) { sharedText = null }
                             if (current == null) FirstRunStatement(app)
-                            addresses?.let { value ->
-                                AlertDialog(onDismissRequest = { addresses = null },
-                                    properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
-                                    title = { Text("局域网同步") },
-                                    text = {
-                                        Column(Modifier.verticalScroll(rememberScrollState())) {
-                                            SyncQrCode(value)
-                                            Text("用同一局域网内的 Simple Live 扫码连接")
-                                        }
-                                    },
-                                    confirmButton = { TextButton(onClick = { addresses = null }) { Text("关闭") } })
-                            }
                         } else if (current == null) {
                             LaunchedEffect(Unit) { finish() }
                         }
@@ -161,7 +143,6 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         started = false
         leaving = null
-        addresses = null
         exchange.stop()
         dav.stop()
         app.session?.hide()

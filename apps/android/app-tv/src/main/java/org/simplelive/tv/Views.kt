@@ -118,8 +118,11 @@ internal class TvDialogs(private val host: Activity) {
         if (active?.isShowing == true) restore = callback
     }
 
-    fun show(builder: AlertDialog.Builder) {
-        if (closed || host.isFinishing || host.isDestroyed) return
+    fun show(builder: AlertDialog.Builder, onDismiss: () -> Unit = {}) {
+        if (closed || host.isFinishing || host.isDestroyed) {
+            onDismiss()
+            return
+        }
         generation++
         restore = null
         active?.dismiss()
@@ -140,22 +143,38 @@ internal class TvDialogs(private val host: Activity) {
                 active = null
                 restore = null
             }
+            onDismiss()
         }.show()
     }
 
-    fun pick(title: String, items: List<String>, selected: Int = -1, choose: (Int) -> Unit) {
-        if (closed) return
-        if (items.isEmpty()) return host.notice("暂时没有可选项")
+    fun pick(title: String, items: List<String>, selected: Int = -1, choose: (Int) -> Unit) =
+        pick(title, items, selected, onDismiss = {}, choose = choose)
+
+    fun pick(
+        title: String,
+        items: List<String>,
+        selected: Int = -1,
+        onDismiss: () -> Unit,
+        choose: (Int) -> Unit,
+    ) {
+        if (closed) {
+            onDismiss()
+            return
+        }
+        if (items.isEmpty()) {
+            onDismiss()
+            return host.notice("暂时没有可选项")
+        }
         val builder = AlertDialog.Builder(host).setTitle(title)
             .setNegativeButton("返回") { dialog, _ -> dialog.cancel() }
         val click = android.content.DialogInterface.OnClickListener { dialog, index ->
-            dialog.dismiss()
             if (!closed) choose(index)
+            dialog.dismiss()
         }
         // “进入房间”等操作没有持久选中值，读屏也不应将它们报为单选项。
         if (selected in items.indices) builder.setSingleChoiceItems(items.toTypedArray(), selected, click)
         else builder.setItems(items.toTypedArray(), click)
-        show(builder)
+        show(builder, onDismiss)
         active?.listView?.selector = StateListDrawable().apply {
             addState(intArrayOf(android.R.attr.state_pressed), host.box(0xff185b7b.toInt(), 6, Color.WHITE))
             addState(intArrayOf(android.R.attr.state_focused), host.box(0xff144365.toInt(), 6, sky))
@@ -163,10 +182,14 @@ internal class TvDialogs(private val host: Activity) {
         }
     }
 
-    fun close() {
-        closed = true
+    fun dismiss() {
         restore = null
         active?.dismiss()
         active = null
+    }
+
+    fun close() {
+        closed = true
+        dismiss()
     }
 }

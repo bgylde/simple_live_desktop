@@ -4,7 +4,7 @@ import uniffi.simple_live_ffi.RoomInfo
 import kotlin.math.abs
 
 internal enum class Tab(val label: String) {
-    FOLLOW("关注"), HOME("推荐"), CATEGORY("分类"), HISTORY("历史"), SEARCH("搜索"), OPTIONS("设置")
+    FOLLOW("关注"), HOME("推荐"), CATEGORY("分类"), HISTORY("历史"), SYNC("同步"), SEARCH("搜索"), OPTIONS("设置")
 }
 
 /** 优先选刷新前仍在视口内的邻居，距离相同时沿列表顺序向后。 */

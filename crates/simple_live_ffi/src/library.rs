@@ -464,6 +464,22 @@ pub struct LanStatus {
     pub addresses: Vec<String>,
 }
 
+#[derive(uniffi::Record)]
+pub struct QrMatrix {
+    pub side: i32,
+    pub modules: Vec<u8>,
+}
+
+/// 生成带四格白边静区的二维码点阵。仅用于局域网地址等非敏感显示内容。
+#[uniffi::export]
+pub fn encode_qr(text: String) -> Result<QrMatrix, LiveError> {
+    if text.is_empty() || text.len() > 1024 || text.chars().any(char::is_control) {
+        return Err(LiveError::InvalidInput);
+    }
+    let (side, modules) = crate::login::qr_matrix(text.as_bytes())?;
+    Ok(QrMatrix { side, modules })
+}
+
 /// Flutter 手机端按顺序发送关注和分组。仅配对同一来源且意图一致的相邻两份。
 fn take_next(queue: &mut VecDeque<lan::Incoming>) -> Option<(lan::Incoming, Option<Vec<u8>>)> {
     let item = queue.pop_front()?;
@@ -474,7 +490,7 @@ fn take_next(queue: &mut VecDeque<lan::Incoming>) -> Option<(lan::Incoming, Opti
                 && next.overlay == item.overlay
         });
     let tags = if paired {
-        queue.pop_front().map(|t| t.data)
+        queue.pop_front().map(|mut t| std::mem::take(&mut t.data))
     } else {
         None
     };
@@ -491,6 +507,7 @@ fn incoming(
         lan::Kind::History => Collection::History,
         lan::Kind::Keywords => Collection::Keywords,
         lan::Kind::Tags => Collection::Tags,
+        lan::Kind::BiliAccount => return Err(LiveError::Malformed),
     };
     let mut summary = if let Some(tags) = tags {
         let plan = library
@@ -499,32 +516,99 @@ fn incoming(
             .map_err(|_| LiveError::Malformed)?;
         ImportSummary::new(collection, plan)
     } else {
-        library.preview(collection, item.data)?
+        library.preview(collection, item.data.clone())?
     };
     summary.source_ip = Some(item.source.to_string());
     summary.requested_overlay = item.overlay;
     Ok(summary)
 }
 
+#[derive(uniffi::Record)]
+pub struct LanDeviceInfo {
+    pub id: String,
+    pub name: String,
+    pub platform: String,
+    pub address: String,
+    pub version: String,
+}
+
+#[derive(uniffi::Object)]
+pub struct LanBiliAccount {
+    source_ip: String,
+    cookie: Mutex<Option<Vec<u8>>>,
+}
+
+impl Drop for LanBiliAccount {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.cookie.lock()
+            && let Some(bytes) = guard.as_mut()
+        {
+            bytes.fill(0);
+        }
+    }
+}
+
+#[uniffi::export]
+impl LanBiliAccount {
+    pub fn source_ip(&self) -> String {
+        self.source_ip.clone()
+    }
+}
+
+#[derive(uniffi::Record)]
+pub struct LanPendingInfo {
+    pub source_ip: String,
+    pub kind_label: String,
+    pub overlay: bool,
+    pub count: i32,
+}
+
+#[derive(uniffi::Enum)]
+pub enum LanIncoming {
+    List { summary: ImportSummary },
+    BiliAccount { account: Arc<LanBiliAccount> },
+}
+
 #[derive(uniffi::Object)]
 pub struct LanPeer(lan::Device);
+
+fn clean_peer_text(text: &str, max_len: usize) -> String {
+    text.chars()
+        .filter(|c| !c.is_control() && *c != '\u{202e}')
+        .filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.'))
+        .take(max_len)
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
 
 #[uniffi::export]
 impl LanPeer {
     pub fn label(&self) -> String {
         // 对端可自由填写设备名。限制长度及格式，连接地址始终来自实际报文。
-        let clean = |text: &str| {
-            text.chars()
-                .filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.'))
-                .take(32)
-                .collect::<String>()
-        };
         format!(
             "{}　{} · {}",
             self.0.address,
-            clean(&self.0.name),
-            clean(&self.0.platform)
+            clean_peer_text(&self.0.name, 32),
+            clean_peer_text(&self.0.platform, 32)
         )
+    }
+
+    pub fn info(&self) -> LanDeviceInfo {
+        LanDeviceInfo {
+            id: clean_peer_text(&self.0.id, 32),
+            name: {
+                let name = clean_peer_text(&self.0.name, 48);
+                if name.is_empty() {
+                    "Simple Live".into()
+                } else {
+                    name
+                }
+            },
+            platform: clean_peer_text(&self.0.platform, 24).to_ascii_lowercase(),
+            address: self.0.address.to_string(),
+            version: clean_peer_text(&self.0.version, 24),
+        }
     }
 }
 
@@ -549,6 +633,49 @@ fn network(err: lan::Error) -> LiveError {
     }
 }
 
+fn pending_label(queue: &VecDeque<lan::Incoming>) -> Option<LanPendingInfo> {
+    let front = queue.front()?;
+    let paired = front.kind == lan::Kind::Favorites
+        && queue.get(1).is_some_and(|next| {
+            next.kind == lan::Kind::Tags
+                && next.source == front.source
+                && next.overlay == front.overlay
+        });
+    let kind_label = match front.kind {
+        lan::Kind::Favorites if paired => "关注与标签",
+        lan::Kind::Favorites => "关注列表",
+        lan::Kind::Tags => "关注标签",
+        lan::Kind::History => "观看记录",
+        lan::Kind::Keywords => "弹幕屏蔽词",
+        lan::Kind::BiliAccount => "哔哩哔哩账号",
+    };
+    Some(LanPendingInfo {
+        source_ip: front.source.to_string(),
+        kind_label: kind_label.into(),
+        overlay: front.overlay,
+        count: queue.len() as i32,
+    })
+}
+
+/// 按宿主提供的设备身份启动局域网接收与发现。
+#[uniffi::export]
+pub fn start_lan_receiver(
+    name: String,
+    platform: String,
+    version: String,
+) -> Result<Arc<LanReceiver>, LiveError> {
+    let session = lan::Session::start_with(lan::Profile {
+        name,
+        platform,
+        version,
+    })
+    .map_err(|_| LiveError::Network)?;
+    Ok(Arc::new(LanReceiver(Mutex::new(Some(Receiver {
+        session,
+        queue: VecDeque::new(),
+    })))))
+}
+
 #[uniffi::export]
 impl SiteRequest {
     pub fn peer(&self, address: String) -> Result<Arc<LanPeer>, LiveError> {
@@ -568,6 +695,16 @@ impl SiteRequest {
         library: &LiveLibrary,
         collection: Collection,
     ) -> Result<(), LiveError> {
+        self.send_list_with_overlay(peer, library, collection, false)
+    }
+
+    pub fn send_list_with_overlay(
+        &self,
+        peer: &LanPeer,
+        library: &LiveLibrary,
+        collection: Collection,
+        overlay: bool,
+    ) -> Result<(), LiveError> {
         if peer.0.version.is_empty() {
             return Err(LiveError::Expired);
         }
@@ -585,7 +722,68 @@ impl SiteRequest {
         if data == b"[]" {
             return Err(LiveError::InvalidInput);
         }
-        lan::send(&peer.0, kind, data, false, &self.cancel).map_err(network)
+        lan::send(&peer.0, kind, data, overlay, &self.cancel).map_err(network)
+    }
+
+    /// 对齐 Flutter 端 syncFollowAndTag：先发关注列表，非 TV 对端紧接着发送分组标签。
+    pub fn send_follow_and_tags(
+        &self,
+        peer: &LanPeer,
+        library: &LiveLibrary,
+        overlay: bool,
+    ) -> Result<(), LiveError> {
+        if peer.0.version.is_empty() {
+            return Err(LiveError::Expired);
+        }
+        let favorites = library.export_list(Collection::Favorites)?;
+        if favorites == b"[]" {
+            return Err(LiveError::InvalidInput);
+        }
+        let tags = if peer.0.platform != "tv" {
+            Some(library.export_list(Collection::Tags)?)
+        } else {
+            None
+        };
+        lan::send(
+            &peer.0,
+            lan::Kind::Favorites,
+            favorites,
+            overlay,
+            &self.cancel,
+        )
+        .map_err(network)?;
+        if let Some(tags) = tags {
+            lan::send(&peer.0, lan::Kind::Tags, tags, overlay, &self.cancel).map_err(network)?;
+        }
+        Ok(())
+    }
+
+    /// 仅在用户显式确认明文局域网发送后调用。
+    pub fn send_bili_account(&self, peer: &LanPeer) -> Result<(), LiveError> {
+        if peer.0.version.is_empty() {
+            return Err(LiveError::Expired);
+        }
+        let session = crate::login::current("bilibili")?.ok_or(LiveError::NotFound)?;
+        let cookie = session.sync_cookie().map_err(LiveError::from)?;
+        lan::send_bili_account(&peer.0, &cookie, &self.cancel).map_err(network)
+    }
+
+    /// 核验收到的局域网哔哩哔哩账号，仅返回待用户确认的临时登录句柄。
+    pub fn verify_lan_bili_account(
+        &self,
+        account: &LanBiliAccount,
+    ) -> Result<Arc<crate::login::BiliLogin>, LiveError> {
+        super::check(&self.cancel)?;
+        let bytes = account
+            .cookie
+            .lock()
+            .map_err(storage)?
+            .take()
+            .ok_or(LiveError::Expired)?;
+        let session = simple_live_sites::account::Session::from_cookie(bytes, &self.cancel)
+            .map_err(LiveError::from)?;
+        super::check(&self.cancel)?;
+        Ok(crate::login::BiliLogin::pending(session))
     }
 }
 
@@ -593,11 +791,11 @@ impl SiteRequest {
 impl LanReceiver {
     #[uniffi::constructor]
     pub fn new() -> Result<Arc<Self>, LiveError> {
-        let session = lan::Session::start().map_err(|_| LiveError::Network)?;
-        Ok(Arc::new(Self(Mutex::new(Some(Receiver {
-            session,
-            queue: VecDeque::new(),
-        })))))
+        start_lan_receiver(
+            "Simple Live".into(),
+            std::env::consts::OS.into(),
+            env!("CARGO_PKG_VERSION").into(),
+        )
     }
 
     pub fn stop(&self) {
@@ -643,6 +841,20 @@ impl LanReceiver {
         Ok(())
     }
 
+    pub fn peek_pending(&self) -> Result<Option<LanPendingInfo>, LiveError> {
+        let mut guard = self.0.lock().map_err(storage)?;
+        let receiver = guard.as_mut().ok_or(LiveError::Cancelled)?;
+        receiver.collect();
+        Ok(pending_label(&receiver.queue))
+    }
+
+    pub fn ignore_next(&self) -> Result<bool, LiveError> {
+        let mut guard = self.0.lock().map_err(storage)?;
+        let receiver = guard.as_mut().ok_or(LiveError::Cancelled)?;
+        receiver.collect();
+        Ok(take_next(&mut receiver.queue).is_some())
+    }
+
     pub fn receive(&self, library: Arc<LiveLibrary>) -> Result<Option<ImportSummary>, LiveError> {
         let next = {
             let mut guard = self.0.lock().map_err(storage)?;
@@ -652,6 +864,33 @@ impl LanReceiver {
         };
         next.map(|(item, tags)| incoming(&library, item, tags))
             .transpose()
+    }
+
+    pub fn receive_next(
+        &self,
+        library: Arc<LiveLibrary>,
+    ) -> Result<Option<LanIncoming>, LiveError> {
+        let next = {
+            let mut guard = self.0.lock().map_err(storage)?;
+            let receiver = guard.as_mut().ok_or(LiveError::Cancelled)?;
+            receiver.collect();
+            take_next(&mut receiver.queue)
+        };
+        let Some((item, tags)) = next else {
+            return Ok(None);
+        };
+        if item.kind == lan::Kind::BiliAccount {
+            let cookie = lan::extract_bili_cookie(&item.data).ok_or(LiveError::Malformed)?;
+            let mut bytes = Vec::with_capacity(cookie.len());
+            bytes.extend_from_slice(&cookie);
+            return Ok(Some(LanIncoming::BiliAccount {
+                account: Arc::new(LanBiliAccount {
+                    source_ip: item.source.to_string(),
+                    cookie: Mutex::new(Some(bytes)),
+                }),
+            }));
+        }
+        incoming(&library, item, tags).map(|summary| Some(LanIncoming::List { summary }))
     }
 }
 
@@ -1227,5 +1466,80 @@ mod tests {
         db.clear_history().unwrap();
         assert!(db.watch_history(1).unwrap().records.is_empty());
         assert!(db.followed(row.site, row.id).unwrap());
+    }
+
+    #[test]
+    fn lan_helpers_cover_qr_device_info_pending_label_and_bili_account_guards() {
+        let qr = encode_qr("192.168.1.10;10.0.0.5".into()).unwrap();
+        assert_eq!(qr.modules.len(), (qr.side as usize) * (qr.side as usize));
+        assert_eq!(encode_qr("".into()).err(), Some(LiveError::InvalidInput));
+        assert_eq!(
+            encode_qr("192.168.1.10\n".into()).err(),
+            Some(LiveError::InvalidInput)
+        );
+
+        let raw_device = lan::Device {
+            id: "dev1".into(),
+            name: "客厅\u{202e}电视".into(),
+            platform: "TV".into(),
+            address: Ipv4Addr::new(192, 168, 1, 8),
+            version: "1.0.2".into(),
+        };
+        let peer = LanPeer(raw_device);
+        let info = peer.info();
+        assert_eq!(info.id, "dev1");
+        assert_eq!(info.name, "客厅电视");
+        assert_eq!(info.platform, "tv");
+        assert_eq!(info.address, "192.168.1.8");
+        assert_eq!(info.version, "1.0.2");
+
+        let mut queue = VecDeque::from([
+            packet(lan::Kind::Favorites, "[]", true),
+            packet(lan::Kind::Tags, TAGS, true),
+            packet(
+                lan::Kind::BiliAccount,
+                r#"{"cookie":"SESSDATA=sample; DedeUserID=1"}"#,
+                false,
+            ),
+        ]);
+        let first = pending_label(&queue).unwrap();
+        assert_eq!(first.kind_label, "关注与标签");
+        assert!(first.overlay);
+        assert_eq!(first.count, 3);
+        let _ = take_next(&mut queue).unwrap();
+        let second = pending_label(&queue).unwrap();
+        assert_eq!(second.kind_label, "哔哩哔哩账号");
+        assert!(!second.overlay);
+        assert_eq!(second.count, 1);
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = LiveLibrary::new(dir.path().join("acct.db").to_string_lossy().into()).unwrap();
+        assert!(matches!(
+            incoming(&db, take_next(&mut queue).unwrap().0, None),
+            Err(LiveError::Malformed)
+        ));
+
+        let req = SiteRequest::new();
+        assert_eq!(req.send_bili_account(&peer), Err(LiveError::NotFound));
+        let account = LanBiliAccount {
+            source_ip: "192.168.1.8".into(),
+            cookie: Mutex::new(Some(b"SESSDATA=sample".to_vec())),
+        };
+        assert_eq!(account.source_ip(), "192.168.1.8");
+        let cancelled = SiteRequest::new();
+        cancelled.cancel();
+        assert!(matches!(
+            cancelled.verify_lan_bili_account(&account),
+            Err(LiveError::Cancelled)
+        ));
+        assert!(account.cookie.lock().unwrap().is_some());
+        let stopped = LanReceiver(Mutex::new(None));
+        stopped.stop();
+        assert!(matches!(stopped.peek_pending(), Err(LiveError::Cancelled)));
+        assert_eq!(stopped.ignore_next(), Err(LiveError::Cancelled));
+        assert!(matches!(
+            stopped.receive_next(db),
+            Err(LiveError::Cancelled)
+        ));
     }
 }

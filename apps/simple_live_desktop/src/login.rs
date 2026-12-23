@@ -131,6 +131,14 @@ impl Account {
         self.state.clear();
     }
 
+    pub(super) fn replace_session(&mut self, session: Session, cx: &mut App) {
+        self.clear(cx);
+        if let Some(previous) = self.session.replace(session) {
+            previous.revoke();
+        }
+        self.state = "已通过局域网同步登录（仅本次会话有效，可在设置中保存）".into();
+    }
+
     fn finish(&mut self, result: Result<Option<Session>, AccountError>, op: Command, cx: &mut App) {
         self.clear(cx);
         self.state = match result {

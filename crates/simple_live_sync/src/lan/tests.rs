@@ -56,6 +56,12 @@ fn discovery_sends_hello_uses_packet_source_deduplicates_and_stops() {
         LOOPBACK,
         vec![],
         vec![v4(client.local_addr().unwrap())],
+        Profile {
+            name: "客厅电视 🌙".into(),
+            platform: "TV".into(),
+            version: "1.0.2".into(),
+        }
+        .normalized(),
     )
     .unwrap();
     assert!(session.receiving() && session.discovering());
@@ -69,7 +75,14 @@ fn discovery_sends_hello_uses_packet_source_deduplicates_and_stops() {
     let identity: Value = serde_json::from_slice(&buf[..size]).unwrap();
     assert_eq!(identity["id"], hello["id"]);
     assert_eq!(identity["name"], "Simple Live");
-    assert_eq!(identity["type"], std::env::consts::OS);
+    assert_eq!(identity["type"], "tv");
+    // 等待限流窗口后再测旧版纯文本探测包。
+    std::thread::sleep(Duration::from_millis(280));
+    client.send_to(b"Who is SimpleLive?", addr).unwrap();
+    let (size, _) = client.recv_from(&mut buf).unwrap();
+    let legacy: Value = serde_json::from_slice(&buf[..size]).unwrap();
+    assert_eq!(legacy["id"], hello["id"]);
+    assert_eq!(legacy["type"], "tv");
     client.send_to(&buf[..size], addr).unwrap();
     let tv = br#"{"id":"tv01","name":"SimpleLive-TV","type":"tv","address":"1.2.3.4"}"#;
     client.send_to(tv, addr).unwrap();
@@ -95,20 +108,29 @@ fn each_port_can_be_used_independently_when_another_client_is_open() {
     let t = v4(tcp.local_addr().unwrap());
     let u = v4(udp.local_addr().unwrap());
     assert!(matches!(
-        Session::bind(t, u, vec![], vec![]),
+        Session::bind(t, u, vec![], vec![], Profile::default()),
         Err(Error::Unavailable)
     ));
-    let receive = Session::bind(LOOPBACK, u, vec![], vec![]).unwrap();
+    let receive = Session::bind(LOOPBACK, u, vec![], vec![], Profile::default()).unwrap();
     assert!(receive.receiving() && !receive.discovering());
-    let discover = Session::bind(t, LOOPBACK, vec![], vec![]).unwrap();
+    let discover = Session::bind(t, LOOPBACK, vec![], vec![], Profile::default()).unwrap();
     assert!(!discover.receiving() && discover.discovering());
 }
 
 async fn server_with_inbox() -> (SocketAddrV4, mpsc::Receiver<Incoming>) {
+    server_with_profile(Profile::default()).await
+}
+
+async fn server_with_profile(profile: Profile) -> (SocketAddrV4, mpsc::Receiver<Incoming>) {
     let listener = TcpListener::bind(LOOPBACK).await.unwrap();
     let address = v4(listener.local_addr().unwrap());
     let (tx, rx) = mpsc::sync_channel(MAX_PENDING);
-    tokio::spawn(server::listen(listener, "test-id".into(), tx));
+    tokio::spawn(server::listen(
+        listener,
+        "test-id".into(),
+        profile.normalized(),
+        tx,
+    ));
     (address, rx)
 }
 
@@ -169,7 +191,12 @@ async fn dart_sdk_http_interop() {
 
 #[tokio::test]
 async fn http_round_trip_matches_flutter_arrays_and_keeps_overlay_pending() {
-    let (address, inbox) = server_with_inbox().await;
+    let (address, inbox) = server_with_profile(Profile {
+        name: "客厅电视 🌙".into(),
+        platform: "TV".into(),
+        version: "1.2.3".into(),
+    })
+    .await;
     let http = reqwest::Client::builder().no_proxy().build().unwrap();
     let info = http
         .get(format!("http://{address}/info"))
@@ -182,6 +209,9 @@ async fn http_round_trip_matches_flutter_arrays_and_keeps_overlay_pending() {
     let info: Value = serde_json::from_slice(&info).unwrap();
     assert_eq!(info["address"], "127.0.0.1");
     assert_eq!(info["port"], 23234);
+    assert_eq!(info["type"], "tv");
+    assert_eq!(info["name"], "客厅电视 🌙");
+    assert_eq!(info["version"], "1.2.3");
     let mut device = Device::parse(Ipv4Addr::LOCALHOST, &info, true).unwrap();
     let stop = AtomicBool::new(false);
     let follow = json!([{"id":"douyu_123", "roomId":"123", "siteId":"douyu", "userName":"甲",
@@ -189,11 +219,13 @@ async fn http_round_trip_matches_flutter_arrays_and_keeps_overlay_pending() {
     let tags = json!([{"id":"tag1","tag":"收藏","userId":["douyu_123"]}]);
     let history = json!([{"id":"huya_test", "roomId":"test", "siteId":"huya", "userName":"乙",
         "face":"", "updateTime":"2026-05-01 12:00:00.123456"}]);
-    for (kind, data, overlay) in [
-        (Kind::Favorites, follow, true),
-        (Kind::Tags, tags, true),
-        (Kind::History, history, false),
-        (Kind::Keywords, json!(["示例"]), false),
+    let account = json!({"cookie": "SESSDATA=sample%2Fok==; DedeUserID=42"});
+    for (kind, data, overlay, expected_overlay) in [
+        (Kind::Favorites, follow, true, true),
+        (Kind::Tags, tags, true, true),
+        (Kind::History, history, false, false),
+        (Kind::Keywords, json!(["示例"]), false, false),
+        (Kind::BiliAccount, account, true, false),
     ] {
         let bytes = data.to_string().into_bytes();
         client::transmit(&device, address, kind, bytes.clone(), overlay, &stop)
@@ -203,7 +235,15 @@ async fn http_round_trip_matches_flutter_arrays_and_keeps_overlay_pending() {
         assert_eq!(message.source, Ipv4Addr::LOCALHOST);
         assert_eq!(message.kind, kind);
         assert_eq!(message.data, bytes);
-        assert_eq!(message.overlay, overlay);
+        assert_eq!(message.overlay, expected_overlay);
+        if kind == Kind::BiliAccount {
+            assert_eq!(
+                extract_bili_cookie(&message.data)
+                    .as_deref()
+                    .map(Vec::as_slice),
+                Some(b"SESSDATA=sample%2Fok==; DedeUserID=42".as_slice())
+            );
+        }
     }
     device.id = "changed".into();
     assert_eq!(
@@ -227,7 +267,20 @@ async fn server_rejects_unknown_data_and_bounds_queue_before_acknowledging() {
     let http = reqwest::Client::builder().no_proxy().build().unwrap();
     let post = |path: &str| http.post(format!("http://{address}/sync/{path}"));
     for (request, status) in [
-        (post("account/bilibili").body("{}"), 404),
+        (post("unknown").body("{}"), 404),
+        (post("account/bilibili").body("{}"), 400),
+        (post("account/bilibili").body(r#"{"cookie":""}"#), 400),
+        (
+            post("account/bilibili").body(r#"{"cookie":"DedeUserID=1"}"#),
+            400,
+        ),
+        (
+            post("account/bilibili").body(format!(
+                r#"{{"cookie":"SESSDATA={}"}}"#,
+                "a".repeat(ACCOUNT_LIMIT)
+            )),
+            413,
+        ),
         (post("follow?overlay=2").body("[]"), 400),
         (post("history").body("[{}]"), 400),
         (

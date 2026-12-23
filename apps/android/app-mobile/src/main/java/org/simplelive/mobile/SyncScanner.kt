@@ -10,8 +10,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -25,44 +23,73 @@ import com.journeyapps.barcodescanner.ScanOptions
 
 /** 仅接收旧客户端实际写入二维码的私网 IPv4 列表。禁止域名解析、端口或其他指令。 */
 internal fun syncAddresses(payload: String): List<String> {
-    val addresses = payload.split(';')
+    val addresses = payload.trim().split(';')
     for (address in addresses) {
-        val parts = address.split('.')
-        if (parts.size != 4) return emptyList()
-        val numbers = parts.map { part ->
-            val number = part.toIntOrNull() ?: return emptyList()
-            if (number !in 0..255 || number.toString() != part) return emptyList()
-            number
-        }
-        val (first, second) = numbers
-        if (first != 10 && !(first == 172 && second in 16..31) && !(first == 192 && second == 168)) {
-            return emptyList()
-        }
+        if (!isPrivateIpv4(address)) return emptyList()
     }
     return addresses.distinct()
 }
 
+private fun isPrivateIpv4(address: String): Boolean {
+    val parts = address.split('.')
+    if (parts.size != 4) return false
+    val numbers = parts.map { part ->
+        val number = part.toIntOrNull() ?: return false
+        if (number !in 0..255 || number.toString() != part) return false
+        number
+    }
+    val (first, second) = numbers
+    return first == 10 || (first == 172 && second in 16..31) || (first == 192 && second == 168)
+}
+
+/** 解析手动输入的局域网地址，兼容纯 IPv4、IPv4:23234 以及 http://IPv4[:23234]/。 */
+internal fun parseLanAddress(raw: String): String? {
+    var text = raw.trim()
+    if (text.isEmpty() || text.length > 64 || text.any { it.isWhitespace() || it.isISOControl() || it in "?#\\@" }) {
+        return null
+    }
+    if (text.startsWith("http://", ignoreCase = true)) {
+        text = text.substring(7).trimEnd('/')
+    } else if ("://" in text) {
+        return null
+    } else {
+        text = text.trimEnd('/')
+    }
+    if ('/' in text) return null
+    val host = if (':' in text) {
+        val parts = text.split(':')
+        if (parts.size != 2 || parts[1] != "23234") return null
+        parts[0]
+    } else {
+        text
+    }
+    return host.takeIf(::isPrivateIpv4)
+}
+
+/** 复用局域网二维码扫描与多地址选择器。返回启动扫描的函数。 */
 @Composable
-internal fun SyncScanner(join: (String) -> Unit, sendTo: (String) -> Unit) {
-    val host = LocalActivity.current as? MainActivity ?: return
+internal fun rememberLanQrScanner(onAddress: (String) -> Unit): () -> Unit {
+    val host = LocalActivity.current as? MainActivity ?: return {}
     val app = host.application as MobileApp
-    var room by remember { mutableStateOf<String?>(null) }
     var addresses by remember { mutableStateOf(emptyList<String>()) }
     val scanner = rememberLauncherForActivityResult(ScanContract()) { result ->
         val payload = result.contents ?: return@rememberLauncherForActivityResult
-        if (result.formatName == ScanOptions.QR_CODE) {
-            room = syncRoomCode(payload)
-            addresses = if (room == null) syncAddresses(payload) else emptyList()
+        val parsed = if (result.formatName == ScanOptions.QR_CODE) syncAddresses(payload) else emptyList()
+        if (parsed.isEmpty()) {
+            app.notice("请扫描 Simple Live 局域网同步二维码")
+        } else {
+            addresses = parsed
         }
-        if (room == null && addresses.isEmpty()) app.notice("请扫描 Simple Live 的同步二维码")
     }
-    fun scan() {
+    fun launchScan() {
         val flash = host.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_FLASH)
-        val prompt = "扫描 Simple Live 同步二维码" + if (flash) "，音量加减键开关手电筒" else ""
+        val prompt = "扫描 Simple Live 局域网同步二维码" + if (flash) "，音量加减键开关手电筒" else ""
         try {
-            scanner.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-                .setOrientationLocked(false).setBarcodeImageEnabled(false).setBeepEnabled(false)
-                .setPrompt(prompt))
+            scanner.launch(
+                ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                    .setOrientationLocked(false).setBarcodeImageEnabled(false).setBeepEnabled(false)
+                    .setPrompt(prompt)
+            )
         } catch (_: ActivityNotFoundException) {
             app.notice("无法启动扫码，请手动输入")
         } catch (_: SecurityException) {
@@ -70,52 +97,50 @@ internal fun SyncScanner(join: (String) -> Unit, sendTo: (String) -> Unit) {
         }
     }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
-        if (allowed) scan() else app.notice("未获得相机权限，仍可手动输入房间号或设备地址")
+        if (allowed) launchScan() else app.notice("未获得相机权限，仍可手动输入设备地址")
     }
-    MenuLink(Icons.Outlined.QrCodeScanner, "扫一扫", "识别同步房间号或局域网设备地址") {
-        when {
-            !host.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY) ->
-                app.notice("此设备没有相机，请手动输入")
-            host.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED -> scan()
-            else -> permission.launch(Manifest.permission.CAMERA)
-        }
-    }
-
-    val code = room
-    if (code == null && addresses.isEmpty()) return
-    fun close() {
-        room = null
-        addresses = emptyList()
-    }
-    var selected by remember(addresses) { mutableStateOf(addresses.singleOrNull()) }
-    AlertDialog(
-        properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
-        onDismissRequest = ::close,
-        title = { Text(if (code == null) "连接局域网设备" else "加入同步房间") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                if (code != null) {
-                    Text("请先与对方核对房间号 $code。加入后将通过远程服务共享应用版本和平台。")
-                } else {
-                    Text("请核对接收设备的地址，仅在可信网络中使用。下一步选择要发送的列表。")
+    if (addresses.isNotEmpty()) {
+        fun close() { addresses = emptyList() }
+        var selected by remember(addresses) { mutableStateOf(addresses.singleOrNull()) }
+        AlertDialog(
+            properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
+            onDismissRequest = ::close,
+            title = { Text(if (addresses.size > 1) "请选择地址" else "连接局域网设备") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text(
+                        if (addresses.size > 1) "扫描到多个地址，请选择一个连接。仅在可信网络中使用。"
+                        else "请核对接收设备的地址，仅在可信网络中使用。"
+                    )
                     addresses.forEach { address ->
-                        Row(Modifier.fillMaxWidth().selectable(selected == address, role = Role.RadioButton) {
-                            selected = address
-                        }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            Modifier.fillMaxWidth().selectable(selected == address, role = Role.RadioButton) {
+                                selected = address
+                            }.heightIn(min = 48.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             RadioButton(selected == address, onClick = null)
                             Text(address, Modifier.padding(start = 12.dp))
                         }
                     }
                 }
-            }
-        },
-        confirmButton = {
-            TextButton(enabled = code != null || selected != null, onClick = {
-                val address = selected
-                close()
-                if (code != null) join(code) else if (address != null) sendTo(address)
-            }) { Text(if (code == null) "确认连接" else "确认加入") }
-        },
-        dismissButton = { TextButton(onClick = ::close) { Text("取消") } },
-    )
+            },
+            confirmButton = {
+                TextButton(enabled = selected != null, onClick = {
+                    val address = selected
+                    close()
+                    if (address != null) onAddress(address)
+                }) { Text("连接") }
+            },
+            dismissButton = { TextButton(onClick = ::close) { Text("取消") } },
+        )
+    }
+    return {
+        when {
+            !host.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY) ->
+                app.notice("此设备没有相机，请手动输入")
+            host.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED -> launchScan()
+            else -> permission.launch(Manifest.permission.CAMERA)
+        }
+    }
 }

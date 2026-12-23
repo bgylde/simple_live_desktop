@@ -77,4 +77,12 @@ class NavigationTest {
         assertNull(coverUrl("https://x.huya.com.invalid/x"))
         assertEquals("https://i0.hdslb.com/a", coverUrl("//i0.hdslb.com/a"))
     }
+
+    @Test fun syncTabIsBetweenHistoryAndSearchWhileHomePrecedesCategory() {
+        val tabs = Tab.entries
+        assertEquals(Tab.CATEGORY, tabs[tabs.indexOf(Tab.HOME) + 1])
+        assertTrue(tabs.indexOf(Tab.HISTORY) < tabs.indexOf(Tab.SYNC))
+        assertTrue(tabs.indexOf(Tab.SYNC) < tabs.indexOf(Tab.SEARCH))
+        assertEquals("同步", Tab.SYNC.label)
+    }
 }

@@ -1,4 +1,4 @@
-use super::{Device, Devices, MAX_DEVICES, UDP_PORT};
+use super::{Device, Devices, MAX_DEVICES, Profile, UDP_PORT};
 use if_addrs::IfAddr;
 use serde_json::{Value, json};
 use std::{
@@ -6,6 +6,8 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{net::UdpSocket, sync::mpsc};
+
+const LEGACY_PROBE: &[u8] = b"Who is SimpleLive?";
 
 /// 多网卡时按各自的子网广播，避免默认路由将发现包全部发给虚拟网卡。
 pub(super) fn interfaces() -> (Vec<Ipv4Addr>, Vec<SocketAddrV4>) {
@@ -32,22 +34,26 @@ pub(super) fn interfaces() -> (Vec<Ipv4Addr>, Vec<SocketAddrV4>) {
     (addresses, broadcasts)
 }
 
-pub(super) fn identity(id: &str) -> Value {
-    let platform = std::env::consts::OS;
-    // Dart 的 UDP 实现按字符码读写，广播名只用 ASCII，避免暴露本机账号或主机名。
-    json!({"id":id, "type":platform, "name":"Simple Live"})
+pub(super) fn identity(id: &str, profile: &Profile, ascii_only: bool) -> Value {
+    let name = if ascii_only {
+        profile.udp_name()
+    } else {
+        profile.name.clone()
+    };
+    json!({"id": id, "type": profile.platform, "name": name})
 }
 
 pub(super) async fn listen(
     socket: UdpSocket,
     id: String,
+    profile: Profile,
     devices: Devices,
     broadcasts: Vec<SocketAddrV4>,
     receiving: bool,
     mut refresh: mpsc::Receiver<()>,
 ) {
     let hello = json!({"id":id, "type":"hello"}).to_string();
-    let info = identity(&id).to_string();
+    let info = identity(&id, &profile, true).to_string();
     let mut buffer = [0u8; 1025];
     let mut last_reply: Option<Instant> = None;
     loop {
@@ -69,6 +75,13 @@ pub(super) async fn listen(
             continue;
         };
         if !local(*source.ip()) || len == buffer.len() {
+            continue;
+        }
+        if &buffer[..len] == LEGACY_PROBE {
+            if receiving && last_reply.is_none_or(|t| t.elapsed() >= Duration::from_millis(250)) {
+                last_reply = Some(Instant::now());
+                let _ = socket.send_to(info.as_bytes(), source).await;
+            }
             continue;
         }
         let Ok(data) = serde_json::from_slice::<Value>(&buffer[..len]) else {
