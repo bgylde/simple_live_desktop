@@ -59,7 +59,7 @@ class NetworkRetryDeviceTest {
     private val inst = InstrumentationRegistry.getInstrumentation()
     private lateinit var activity: PlayerTestActivity
     private lateinit var player: LivePlayer
-    private lateinit var healthy: PlayerMatrixTest.AssetTicket
+    private lateinit var healthy: AssetTicket
     private val events = LinkedBlockingQueue<PlaybackState>()
     private val network = Network()
     private val failNext = AtomicBoolean(true)
@@ -77,7 +77,7 @@ class NetworkRetryDeviceTest {
     @Before fun launch() {
         val intent = Intent(inst.targetContext, PlayerTestActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         activity = inst.startActivitySync(intent) as PlayerTestActivity
-        healthy = PlayerMatrixTest.AssetTicket(activity.assets, listOf("demo.flv"), "flv")
+        healthy = AssetTicket(activity.assets, listOf("demo.flv"), "flv")
         ui {
             player = LivePlayer(activity, AndroidHevcPlatform(activity), network) { events.add(it) }
             player.attach(activity.video)

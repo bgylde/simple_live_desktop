@@ -28,7 +28,6 @@ import org.simplelive.danmaku.DanmakuView
 import org.simplelive.danmaku.OverlayLoad
 import org.simplelive.danmaku.overlayEmoji
 import org.simplelive.player.Backend
-import org.simplelive.player.FailureReason
 import org.simplelive.player.LivePlayer
 import org.simplelive.player.Phase
 import org.simplelive.player.PlaybackFailure
@@ -300,11 +299,7 @@ internal class WatchScreen(
                 showReport(true)
             } else {
                 val hls = demo == "hls" || demo == "channels" && room?.id?.toIntOrNull()?.rem(2) == 0
-                player.demo(when {
-                    hls -> "demo.m3u8"
-                    hevcSample -> "demo-$demo.flv"
-                    else -> "demo.flv"
-                })
+                player.demo(if (hls) "demo.m3u8" else "demo.flv")
                 showReport(true)
             }
             return
@@ -459,9 +454,7 @@ internal class WatchScreen(
     }
 
     private fun presentPlayback(text: String) {
-        val unavailable = playback.recovery.lastFailure?.reason == FailureReason.HEVC_UNAVAILABLE
-        message(if (hevcSample && phase == Phase.FAILED && unavailable && !prefs.allowHevcSampleSoftware)
-            "HEVC 样本播放失败，可在设置中允许本地样本使用软件解码" else text)
+        message(text)
         if (phase == Phase.FAILED) {
             if (playback.expired && requests.canRefresh) {
                 resolve(RoomLoad.Refresh(ticket?.qualities?.getOrNull(qualityIndex)?.id))
@@ -642,9 +635,7 @@ internal class WatchScreen(
         extendControls()
     }
 
-    private val hevcSample get() = BuildConfig.HEVC_SAMPLES && (demo == "hevc" || demo == "hevc-legacy")
-
-    private fun localVideo() = ticket == null && (demo == "flv" || demo == "hls" || demo == "channels" || hevcSample)
+    private fun localVideo() = ticket == null && (demo == "flv" || demo == "hls" || demo == "channels")
 
     private fun configurePlayer(restart: Boolean = false) {
         if (restart) discardPreviousQuality()
@@ -653,11 +644,7 @@ internal class WatchScreen(
             generation++
             requests.cancel()
         }
-        if (hevcSample) {
-            player.backend(Backend.RUST_FLV, prefs.bufferProfile, prefs.allowHevcSampleSoftware, restart)
-        } else {
-            player.backend(prefs.backend, prefs.bufferProfile, prefs.allowHevcSoftware, restart)
-        }
+        player.backend(prefs.backend, prefs.bufferProfile, prefs.allowHevcSoftware, restart)
     }
 
     private fun faults() {
@@ -723,7 +710,7 @@ internal class WatchScreen(
         val oldBackend = prefs.backend
         val oldBuffer = prefs.bufferProfile
         val oldSoftware = prefs.allowHevcSoftware
-        prefs.menu(demo != null, dialogs, hevcSample = hevcSample, parent = parent) {
+        prefs.menu(demo != null, dialogs, parent = parent) {
             if (!closed) {
                 configurePlayer(restart = demo == null && (oldBackend != prefs.backend ||
                     oldBuffer != prefs.bufferProfile || oldSoftware != prefs.allowHevcSoftware))

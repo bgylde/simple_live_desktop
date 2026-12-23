@@ -9,11 +9,9 @@ import android.graphics.Paint
 import android.os.Bundle
 import android.os.Looper
 import android.os.SystemClock
-import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
-import android.widget.TextView
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.After
@@ -386,32 +384,6 @@ class OverlayDeviceTest {
         } finally {
             ui { stop() }
             ticket.close()
-        }
-    }
-
-    @Test fun fixedReplayDeliversItsFinalBatchThenStopsRefreshing() {
-        var checks = 0
-        val report = ReplayReport(true) { checks++ }
-        ui {
-            configure(DanmakuStyle(speed = 3f))
-            showTimedReplay(5, 42L, 1, report)
-        }
-        await { checks > 0 && activeCount == 0 && !frameScheduled }
-        ui {
-            assertTrue(report.summary().contains("输入 5 "))
-            assertFalse(report.summary().contains("等待 P95 —"))
-            assertTrue(stats().contains("收 5 "))
-            stop()
-            configure(DanmakuStyle(regex = listOf(".*")))
-            checks = 0
-            showTimedReplay(20, 42L, 1, ReplayReport(false) { checks++ })
-        }
-        await { checks > 0 }
-        ui {
-            assertEquals(20L, blockedCount)
-            assertEquals(1, checks)
-            assertEquals(0, activeCount)
-            assertFalse(frameScheduled)
         }
     }
 
@@ -991,56 +963,5 @@ class OverlayDeviceTest {
         await { reader.closed && activeCount == 0 && !frameScheduled }
         ui { stop() }
         ticket.close()
-    }
-}
-
-@RunWith(AndroidJUnit4::class)
-class DemoDeviceTest {
-    @Test fun remoteCanSelectPressureAndChangeFontSize() {
-        val instrumentation = InstrumentationRegistry.getInstrumentation()
-        val intent = Intent(instrumentation.targetContext, DanmakuDemoActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        val demo = instrumentation.startActivitySync(intent) as DanmakuDemoActivity
-        fun press(key: Int) {
-            instrumentation.sendKeyDownUpSync(key)
-            instrumentation.waitForIdleSync()
-        }
-        try {
-            instrumentation.waitForIdleSync()
-            press(KeyEvent.KEYCODE_DPAD_RIGHT)
-            press(KeyEvent.KEYCODE_DPAD_RIGHT)
-            instrumentation.runOnMainSync {
-                assertTrue((demo.currentFocus as TextView).text.contains("压力序列"))
-            }
-            press(KeyEvent.KEYCODE_DPAD_CENTER)
-            press(KeyEvent.KEYCODE_DPAD_DOWN)
-            press(KeyEvent.KEYCODE_DPAD_LEFT)
-            press(KeyEvent.KEYCODE_DPAD_LEFT)
-            press(KeyEvent.KEYCODE_DPAD_CENTER)
-            instrumentation.runOnMainSync {
-                assertTrue((demo.currentFocus as TextView).text.contains("28 dp"))
-            }
-            press(KeyEvent.KEYCODE_DPAD_DOWN)
-            press(KeyEvent.KEYCODE_DPAD_CENTER)
-            instrumentation.runOnMainSync {
-                assertEquals("定速 · 12 秒", (demo.currentFocus as TextView).text.toString())
-            }
-            press(KeyEvent.KEYCODE_DPAD_RIGHT)
-            press(KeyEvent.KEYCODE_DPAD_CENTER)
-            instrumentation.runOnMainSync {
-                assertEquals("诊断 · 关", (demo.currentFocus as TextView).text.toString())
-            }
-            repeat(3) { press(KeyEvent.KEYCODE_DPAD_RIGHT) }
-            press(KeyEvent.KEYCODE_DPAD_CENTER)
-            instrumentation.runOnMainSync {
-                assertEquals("启动", (demo.currentFocus as TextView).text.toString())
-            }
-            press(KeyEvent.KEYCODE_DPAD_CENTER)
-            instrumentation.runOnMainSync {
-                assertEquals("停止", (demo.currentFocus as TextView).text.toString())
-            }
-        } finally {
-            instrumentation.runOnMainSync { demo.finish() }
-        }
     }
 }

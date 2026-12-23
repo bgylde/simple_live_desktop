@@ -75,7 +75,6 @@ internal class CodecOutput(
     private val hevcPlatform: HevcPlatform,
     private val allowHevcSoftware: Boolean,
     private val softwareOnly: Boolean,
-    private val legacyDemo: Boolean,
     private val muted: Boolean = false,
 ) : Output, Runnable {
     private val input = FlvInput(source, metrics, events, rustFlv, profile)
@@ -254,7 +253,7 @@ internal class CodecOutput(
             .build()
     }
 
-    private fun thermalSafe() = legacyDemo || hevcPlatform.thermalSafe()
+    private fun thermalSafe() = hevcPlatform.thermalSafe()
 
     override fun videoFailure(reason: Fault): Fault {
         if (metrics.hevc == null) return reason

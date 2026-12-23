@@ -37,12 +37,7 @@ internal sealed interface Feed {
             }
         }
     }
-    class Replay(val rate: Int?, val seed: Long, val seconds: Int = 0, val probe: ReplayProbe? = null) : Feed
-}
-
-/** 本地回放可选的列表源。正式包不提供模拟聊天，直播始终使用 ChatReader。 */
-internal fun interface ReplayRows {
-    fun batch(config: ChatListConfig, items: List<ChatItem>, seed: Long, first: Long, unixSeconds: Long): ChatUpdate?
+    class Replay(val rate: Int?, val seed: Long, val seconds: Int = 0) : Feed
 }
 
 /** 每个布局代独占字体和测量缓存。字号、语言、样式或视口变化时整体替换。 */
@@ -224,24 +219,11 @@ internal class OverlaySession(
                 stopped.await(delay.coerceAtLeast(40), TimeUnit.MILLISECONDS)
                 continue
             }
-            val config = list?.takeIf { replayRows != null && (it.messages || it.superChats) }
-            // 每批至多 64 行，付费留言独占一行，不进入画布。
-            val count = schedule.due(next, elapsed).coerceAtMost(if (config?.superChats == true) 63 else 64)
+            val count = schedule.due(next, elapsed)
             val items = overlaySamples(source.seed, next, count)
             val epoch = spec
-            if (config != null && running) {
-                replayRows?.batch(config, items, source.seed, next, System.currentTimeMillis() / 1000)
-                    ?.let(::deliverRows)
-            }
             submit(items, epoch)
             next += count
-            source.probe?.input(next, cacheBytes)
-        }
-        if (running && source.probe != null) {
-            // 排在最后一批轨迹后，避免在主线程已有待投递内容时提前宣告空屏。
-            main.postAtTime({
-                if (running) source.probe.finished()
-            }, this, SystemClock.uptimeMillis())
         }
     }
 

@@ -582,7 +582,7 @@ fn cancellation_from_another_thread_is_terminal_and_drops_partial_input() {
 }
 
 #[test]
-#[ignore = "先用 tools/android-fixtures.py 生成受控 FLV"]
+#[ignore = "先用 tools/android/fixtures.py 生成受控 FLV"]
 fn android_fixture() {
     let path =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/android/demo/demo.flv");

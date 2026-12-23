@@ -6,29 +6,14 @@ plugins {
     id("com.android.library") version "9.3.1" apply false
 }
 
-// 单架构体积抽测与日常四架构包分目录，不覆盖已验签的 APK 和许可清单。
-val outputRoot = if (providers.gradleProperty("legacyUpgradeCheck").orNull == "true") {
-    val allowed = setOf(":app-tv:assembleDebug", ":app-tv:assembleDebugAndroidTest")
-    require(gradle.startParameter.taskNames.isNotEmpty() && gradle.startParameter.taskNames.all { it in allowed }) {
-        "旧版覆盖验证只允许单独组装 TV 调试包"
-    }
-    "legacy-upgrade"
-} else if (providers.gradleProperty("separateAbiOutput").orNull == "true") {
-    val abi = providers.gradleProperty("abis").orNull
-    require(abi in setOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64")) {
-        "单架构输出请用 -Pabis 指定一个 ABI"
-    }
-    "abi/$abi"
-} else "build"
-
 allprojects {
-    layout.buildDirectory.set(rootProject.file("../../target/android/$outputRoot/$name"))
+    layout.buildDirectory.set(rootProject.file("../../target/android/build/$name"))
 }
 
 val demoAssets = tasks.register<Exec>("demoAssets") {
     workingDir(rootProject.file("../.."))
-    commandLine(providers.gradleProperty("python").getOrElse("python"), "tools/android-fixtures.py")
-    inputs.file(rootProject.file("../../tools/android-fixtures.py"))
+    commandLine(providers.gradleProperty("python").getOrElse("python"), "tools/android/fixtures.py")
+    inputs.file(rootProject.file("../../tools/android/fixtures.py"))
     outputs.dir(rootProject.file("../../target/android/demo"))
 }
 
@@ -53,7 +38,7 @@ subprojects {
             isTransitive = false
         }
         val androidComponents = extensions.getByType<ApplicationAndroidComponentsExtension>()
-        if (signingDir.isDirectory && providers.gradleProperty("legacyUpgradeCheck").orNull != "true") {
+        if (signingDir.isDirectory) {
             val module = project.name
             androidComponents.finalizeDsl { android ->
                 fun required(key: String) = requireNotNull(releaseSigning.getProperty(key)?.takeIf { it.isNotBlank() }) {
@@ -109,13 +94,13 @@ subprojects {
                 inputs.files(report, runtime.files)
                 inputs.property("abiList", abis)
                 inputs.files(fileTree(repo) {
-                    include("tools/package/notices/**", "tools/package/notices.py", "tools/android-native.py",
-                        "tools/android-notices.py", "LICENSE", "THIRD_PARTY_NOTICES.md", "Cargo.lock", "Cargo.toml",
+                    include("tools/package/notices/**", "tools/package/notices.py", "tools/android/native.py",
+                        "tools/android/notices.py", "LICENSE", "THIRD_PARTY_NOTICES.md", "Cargo.lock", "Cargo.toml",
                         "crates/*/Cargo.toml")
                 })
                 outputs.dir(dest)
                 commandLine(providers.gradleProperty("python").getOrElse("python"), "-X", "utf8",
-                    "tools/android-notices.py", "--artifacts", report, "--abis", abis, "--out", dest)
+                    "tools/android/notices.py", "--artifacts", report, "--abis", abis, "--out", dest)
             }
             variant.sources.assets!!.addStaticSourceDirectory(dest.path)
             tasks.matching { it.name == "pre${suffix}Build" }.configureEach { dependsOn(notices) }

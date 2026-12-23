@@ -1,0 +1,76 @@
+# Simple Live Android 手机与 TV
+
+Android 工程位于 [apps/android/](../apps/android/)，通过 UniFFI 复用根 Rust 工作区中的站点解析、账号、弹幕排版与过滤、FLV 解封装、SQLite 存储及同步能力。根工作区默认构建目标仍为桌面客户端。
+
+## 模块与标识
+
+| 模块 | 包名 / 职责 |
+| --- | --- |
+| `app-tv` | `com.simple_live.tv`（调试包 `.debug`），最低 API 23，Kotlin + 系统 View / RecyclerView，面向遥控器与 Leanback / 盒子桌面入口 |
+| `app-mobile` | `com.simple_live.app`（调试包 `.debug`），最低 API 24，Kotlin + Compose Material 3，适配手机、平板、分屏与画中画（API 26+） |
+| `shared` | 手机与 TV 共用的应用层代码与图标资源 |
+| `core-bridge` | 构建时调用 [tools/android/native.py](../tools/android/native.py) 生成 UniFFI Kotlin 绑定及各 ABI 的 `libsimple_live_ffi.so` |
+| `core-player` | Media3、MediaCodec（AVC/AAC FLV）与 Rust FLV + MediaCodec（AVC/HEVC）播放后端、缓冲档位、音频焦点与故障恢复 |
+| `core-danmaku` | 弹幕与聊天列表、刷新率调度、自适应节能绘制与斗鱼 WebSocket 传输 |
+
+版本号和版本码统一在 [gradle.properties](../apps/android/gradle.properties) 维护。新版应用标识与旧版 Flutter 应用独立安装，私有数据不会自动迁移。
+
+## 环境要求
+
+- [rust-toolchain.toml](../rust-toolchain.toml) 固定的 Rust 工具链及对应目标：`aarch64-linux-android`、`armv7-linux-androideabi`、`i686-linux-android`、`x86_64-linux-android`
+- Python 3.11+（构建脚本、许可收集与 APK 校验）
+- JDK 21+、`ANDROID_HOME`、Android SDK 36、Build Tools 36.0.0、NDK 28.2.13676358
+- 构建 Debug 包时，`PATH` 需提供支持 `libx264`、AAC 与 HLS 的 `ffmpeg`（用于生成本地调试样片）
+
+## 构建与校验
+
+从仓库根目录执行。Windows 先运行 `& ./tools/prepare-windows.ps1`，将命令中的 `sh apps/android/gradlew` 换为 `& ./apps/android/gradlew.bat`。
+
+```sh
+# 添加 Rust Android 目标（首次）
+rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android
+
+# 仅构建单个 ABI 时可加 -Pabis=arm64-v8a；构建正式优化 Rust 库加 -PoptimizedRust=true
+sh apps/android/gradlew -p apps/android -PoptimizedRust=true \
+  :app-tv:assembleDebug :app-mobile:assembleDebug \
+  :app-tv:assembleRelease :app-mobile:assembleRelease \
+  testDebugUnitTest lintDebug
+```
+
+产物输出至 `target/android/build/<module>/outputs/apk/<variant>/`。可使用 [tools/android/verify.py](../tools/android/verify.py) 离线校验 APK 入口、ABI、16 KiB ELF 对齐、随包许可、调试样片隔离与构建信息：
+
+```sh
+# 离线单测校验工具本身
+python3 -B -X utf8 tools/android/test_verify.py
+
+# 校验单个 APK（单架构包传入相同 --abis）
+python3 -X utf8 tools/android/verify.py --app app-tv --variant debug --abis arm64-v8a
+python3 -X utf8 tools/android/verify.py --app app-mobile --variant release --abis arm64-v8a
+```
+
+Debug 包可通过 `--es demo flv`、`--es demo hls`（TV 另支持 `danmaku` 和 `channels`）进入本地合成演示；Release 包不包含任何媒体样片。
+
+## 本地正式签名
+
+`app-tv` 与 `app-mobile` 使用独立签名密钥。未配置 `apps/android/signing/` 时，`assembleRelease` 输出未签名 APK；配置后 Gradle 从 `apps/android/signing/release.properties`（UTF-8，已被 Git 忽略）读取：
+
+- `app-tv.storeFile` / `app-tv.keyAlias`
+- `app-mobile.storeFile` / `app-mobile.keyAlias`
+- 共享口令 `storePassword`，或分别配置 `<模块名>.storePassword`、`<模块名>.keyPassword`
+
+密钥库路径相对于 `apps/android/signing/`。请限制本地文件权限并在仓库外安全备份，正式构建建议使用 `--no-daemon --no-configuration-cache`。
+
+## 第三方声明与随包许可
+
+构建时通过 [tools/android/notices.py](../tools/android/notices.py) 离线收集 Rust 与 Gradle 依赖声明并写入 APK 的 `assets/licenses/`（含 `review.json`、`rust/index.json`、`gradle/index.json` 与 `Cargo.lock`）。
+
+- Rust 侧依赖来自 `Cargo.lock` 与当前工具链的 `rust-docs` 组件（可通过 `rustup component add rust-docs` 安装）。
+- Gradle 侧对照 [tools/package/notices/android.json](../tools/package/notices/android.json) 核对制品摘要和许可正文。新增或升级依赖后需同步补充声明和校验摘要，否则生成或校验任务会失败。
+
+## 功能与架构要点
+
+- **TV 遥控器**：顶部依次为「关注」「推荐」「分类」「历史」，右侧为搜索与设置。观看时上下切台、左键开频道列表、右键/菜单开快捷设置、确认键呼出控制栏、长按确认切换弹幕。
+- **播放器后端**：TV 默认 `MediaCodec`（AVC/AAC FLV），HLS 与手机默认 `Media3`，另可选 `Rust FLV + MediaCodec`（支持 AVC/HEVC，Android 10+ 可按会话手动允许受限的 HEVC 软解回退）。遇到不兼容线路可自动回退或降档。
+- **弹幕与聊天**：Rust 负责过滤与排版，Android 负责字体测量与 Canvas 绘制；刷新率默认「自动」（跟随屏幕），开启自适应节能后可在省电/低电量/发热时临时降低绘制负载。
+- **账号与同步**：TV 仅提供哔哩哔哩扫码登录，手机另支持网页/Cookie 登录和抖音 `ttwid` 配置；凭据默认仅保留内存，主动保存后经 Android Keystore 加密存放在 `noBackupFilesDir`。局域网接收仅在主动开启并停留页面期间监听；JSON、ZIP 与 WebDAV 均先预览再确认合并、覆盖或条件上传。
+- **数据安全**：播放直链、Cookie、同步口令不进入界面日志、历史记录或备份文件。核心业务契约版本（`core_api_version`）由 `simple_live_ffi` 管理，变更不兼容接口时需同步重建原生库与 Kotlin 绑定。

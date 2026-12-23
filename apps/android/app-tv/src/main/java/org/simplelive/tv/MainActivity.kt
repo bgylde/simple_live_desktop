@@ -205,8 +205,7 @@ class MainActivity : ComponentActivity() {
         localChannels = sample == "channels"
         if (savedInstanceState != null) {
             restoreDirectory(savedInstanceState)
-        } else if (sample in listOf("flv", "hls", "danmaku") ||
-            (BuildConfig.HEVC_SAMPLES && sample in listOf("hevc", "hevc-legacy"))) {
+        } else if (sample in listOf("flv", "hls", "danmaku")) {
             pendingLoad = true
             play(null, sample)
         } else {

@@ -98,11 +98,3 @@ internal class ReplaySchedule(private val rate: Int?, seconds: Int = 0) {
         return count
     }
 }
-
-/** 仅固定回放按需安装。输入在工作线程记录，绘制和投递在主线程记录。 */
-internal interface ReplayProbe {
-    fun input(total: Long, cacheBytes: Int)
-    fun delivered(waitMs: Long)
-    fun drawn(intervalMs: Long, visible: Int)
-    fun finished()
-}

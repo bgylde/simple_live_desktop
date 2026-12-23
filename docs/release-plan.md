@@ -80,13 +80,13 @@
 ```
 
 - `version` 是包内展示的版本，`tag` 保留实际标签写法，`assets` 按架构列出可安装或解压运行的文件。校验文件和源码归档留在对应 Release。
-- Android 手机和平板使用 `android`（`com.simple_live.app`），电视使用 `android-tv`（`com.simple_live.tv`）。两者分别维护[签名](android-notices.md#本地正式签名)和递增的 [`versionCode`](https://developer.android.com/studio/publish/versioning)，`versionName` 对齐全局版本。示例中的版本码不限定计算公式。
+- Android 手机和平板使用 `android`（`com.simple_live.app`），电视使用 `android-tv`（`com.simple_live.tv`）。两者分别维护[签名](android.md#本地正式签名)和递增的 [`versionCode`](https://developer.android.com/studio/publish/versioning)，`versionName` 对齐全局版本。示例中的版本码不限定计算公式。
 - iOS 和 HarmonyOS 待正式分发渠道确定后接入。通过应用商店分发时提供对应商店入口。尚无正式版本的平台不列入稳定版下载表。
 
 ## 客户端检查更新
 
 1. 沿用离线模式和启动检查开关。离线时不请求网络，关闭自动检查后仍可在线手动检查。
-2. 核实官方仓库身份，从 GitHub Raw 获取对应清单。可将 jsDelivr 上的同一份清单作为备用。保留[仓库迁移方案](repository-migration.md#r1-过渡版行为)中的身份校验、受控地址、超时和响应大小限制。
+2. 核实官方仓库身份，从 GitHub Raw 获取对应清单。可将 jsDelivr 上的同一份清单作为备用。保留过渡版更新检查中的身份校验、受控地址、超时和响应大小限制。
 3. 按本机平台和架构选择记录。桌面端按语义化版本比较，Android 按当前应用的 `versionCode` 比较。本机版本等于或高于该记录时不弹窗。其他平台的版本不参与判断。
 4. 发现更高版本时，按清单中的标签核对该 Release 的渠道、附件名称、状态和大小。通过后展示本平台版本及更新说明。用户点击「更新」打开对应版本的发布页。地址由已核实的仓库和标签拼出。
 5. 清单不可用、格式不兼容、缺少本机记录或无法核实附件时，不弹出更新提示。手动检查说明无法确认，并在仓库身份已验证时提供人工核对入口。仅有镜像标签不能证明安装包已发布。
@@ -120,7 +120,7 @@
 已发布的桌面版 `1.0.1` 和 `1.0.2` 读取仓库级 `releases/latest`，无法判断是否有本机安装包。开发分支的[更新检查](../apps/simple_live_desktop/src/updates/release.rs)已按平台和架构筛选，但只看最近 8 条 Release。移动端连续发版后，低频更新的桌面平台可能超出查询范围。
 
 1. 用已核实的正式版附件初始化清单，先实现读取清单的客户端和统一下载表。覆盖[现有更新检查测试](../apps/simple_live_desktop/src/updates/release/tests.rs)中的仓库身份、版本和附件校验。
-2. 先发布一次包含新版检查逻辑的 Windows、macOS、Linux 过渡版，并将它设为 Latest。涉及仓库改名时，与[仓库迁移步骤](repository-migration.md#更新与回退)协调。
+2. 先发布一次包含新版检查逻辑的 Windows、macOS、Linux 过渡版，并将它设为 Latest。如后续涉及仓库改名，需与更新地址及回退策略一并协调。
 3. 切换到按需发布。兼容期内局部发布使用 [`--latest=false`](https://cli.github.com/manual/gh_release_create)，让旧客户端优先找到过渡版。旧版的 jsDelivr 标签回退仍可能误报，因此每个发布页都要保留其他平台的下载入口。
 4. Android 手机和平板、TV 分别完成正式签名和升级验证后接入。过渡期结束后恢复将最新正式发布设为 Latest，客户端继续以平台清单为准。
 

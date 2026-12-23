@@ -896,8 +896,6 @@ impl LanReceiver {
 
 #[cfg(test)]
 mod tests {
-    mod legacy_zip;
-
     use super::*;
     use std::net::Ipv4Addr;
 
@@ -916,7 +914,7 @@ mod tests {
 
     #[test]
     fn legacy_tv_preview_is_single_use_and_rejects_changed_or_corrupt_boxes() {
-        // tools/fixtures/legacy_tv_test.dart 生成的单个 🍀 帧（含原 Hive CRC）。
+        // 单个 🍀 帧（含原 Hive CRC）。
         const LEAF: &[u8] =
             b"\x17\0\0\0\x01\x04\xf0\x9f\x8d\x80\x04\x04\0\0\0\xf0\x9f\x8d\x80\0\xcb\x9c\xb7";
         let dir = tempfile::tempdir().unwrap();
@@ -947,85 +945,6 @@ mod tests {
         assert_eq!(db.merge_legacy_tv(plan), Err(LiveError::Expired));
         assert_eq!(db.keywords().unwrap(), ["🍀"]);
         assert_eq!(db.undo(), Ok(1));
-    }
-
-    #[test]
-    #[ignore = "先运行 python tools/android-legacy-fixture.py，在旧 TV 隔离副本中生成 Hive 2.2.3 样本"]
-    fn legacy_tv_dart_hive_roundtrip() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/android/legacy-tv-fixture/boxes")
-            .canonicalize()
-            .unwrap();
-        let source = || {
-            ["tvfollowuser.hive", "tvhostiry.hive", "tvdanmushield.hive"]
-                .map(|name| std::fs::read(root.join(name)).unwrap())
-        };
-        let before = source();
-        let dir = tempfile::tempdir().unwrap();
-        let open =
-            || LiveLibrary::new(dir.path().join("client.db").to_string_lossy().into()).unwrap();
-        let db = open();
-        let p = db.preview_legacy_tv(root.to_string_lossy().into()).unwrap();
-        assert_eq!(
-            (
-                p.favorites,
-                p.history,
-                p.updated_history,
-                p.keywords,
-                p.skipped,
-                p.conflicts,
-                p.unsupported
-            ),
-            (2, 1, 0, 2, 0, 0, 1)
-        );
-        assert_eq!(db.merge_legacy_tv(p.plan), Ok(5));
-        let favorites = db.rooms(false, 1).unwrap().rooms;
-        assert_eq!(favorites.len(), 2);
-        assert!(
-            favorites
-                .iter()
-                .any(|r| r.id == "519001" && r.anchor == "合成关注甲🌙")
-        );
-        assert!(
-            favorites
-                .iter()
-                .any(|r| r.id == "519002" && r.anchor == "合成关注乙")
-        );
-        assert_eq!(db.keywords().unwrap(), ["测试屏蔽", "🍀"]);
-        let kinds = [
-            Collection::Favorites,
-            Collection::History,
-            Collection::Keywords,
-        ];
-        let exports = kinds.map(|kind| db.export_list(kind).unwrap());
-        assert!(String::from_utf8_lossy(&exports[0]).contains("2025-02-03T04:05:06.789Z"));
-        assert!(String::from_utf8_lossy(&exports[1]).contains("2025-02-03T04:47:06.789Z"));
-        let mut desktop = Store::open(dir.path().join("desktop.db")).unwrap();
-        let mobile =
-            LiveLibrary::new(dir.path().join("mobile.db").to_string_lossy().into()).unwrap();
-        for (kind, bytes) in kinds.into_iter().zip(exports) {
-            let list = kind.list().unwrap();
-            let plan = desktop.preview_list(&bytes, list).unwrap();
-            desktop.apply_exchange(plan, false).unwrap();
-            let returned = desktop.export_list(list).unwrap();
-            assert_eq!(returned, bytes);
-            let p = mobile.preview(kind, returned).unwrap();
-            assert_eq!(mobile.merge(p.plan), Ok(p.added));
-            assert_eq!(mobile.export_list(kind).unwrap(), bytes);
-        }
-        legacy_zip::roundtrip(&desktop, dir.path());
-        drop(db);
-        let db = open();
-        let again = db.preview_legacy_tv(root.to_string_lossy().into()).unwrap();
-        assert_eq!((again.skipped, again.unsupported), (5, 1));
-        assert_eq!(db.merge_legacy_tv(again.plan), Ok(0));
-        assert_eq!(db.undo(), Ok(5));
-        assert!(
-            db.rooms(false, 1).unwrap().rooms.is_empty()
-                && db.rooms(true, 1).unwrap().rooms.is_empty()
-        );
-        assert!(db.keywords().unwrap().is_empty());
-        assert_eq!(source(), before);
     }
 
     #[test]

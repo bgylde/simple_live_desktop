@@ -219,9 +219,6 @@ class DanmakuView @JvmOverloads constructor(
 
     fun showDemo(rate: Int = 5, seed: Long = 42L) = select(Feed.Replay(rate.coerceIn(0, 1000), seed))
 
-    internal fun showTimedReplay(rate: Int?, seed: Long, seconds: Int, probe: ReplayProbe) =
-        select(Feed.Replay(rate, seed, seconds, probe))
-
     /** 同房选画质成功时，传入派生新票据所用的旧票据，交接完成后页面才可关闭旧票据。 */
     fun showChat(ticket: PlaybackTicket, previous: PlaybackTicket? = null) {
         val live = feed as? Feed.Live
@@ -249,7 +246,7 @@ class DanmakuView @JvmOverloads constructor(
             if (enabled) options.regex.toList() else emptyList(),
         )
         listConfig = config
-        if (feed == null || (feed is Feed.Replay && replayRows == null)) return
+        if (feed == null || feed is Feed.Replay) return
         val active = session
         if (active != null && (style.enabled || enabled)) active.configureList(config)
         else refresh()
@@ -401,7 +398,7 @@ class DanmakuView @JvmOverloads constructor(
         trimmed = 0
         late = 0
         val source = feed
-        val listEnabled = listener != null && (source is Feed.Live || source is Feed.Replay && replayRows != null)
+        val listEnabled = listener != null && source is Feed.Live
         if (!showing || (!style.enabled && !listEnabled) || source == null ||
             width == 0 || height == 0 || source is Feed.Replay && source.rate == 0
         ) {
@@ -476,7 +473,6 @@ class DanmakuView @JvmOverloads constructor(
 
     private fun accept(batch: Addition) {
         queueMs = SystemClock.uptimeMillis() - batch.arrivedMs
-        (feed as? Feed.Replay)?.probe?.delivered(queueMs)
         if (queueMs > 2000) {
             late += batch.frame.added.size
             batch.rasters?.forEach { it?.release() }
@@ -586,7 +582,6 @@ class DanmakuView @JvmOverloads constructor(
             i++
         }
         if (sprites.size < previousCount) updateContentHeight()
-        (feed as? Feed.Replay)?.probe?.drawn(frameInterval, sprites.size)
         if (sprites.isEmpty()) lastDraw = 0
         refreshRate.prefer(if (playing && animating) preferredHz else 0f)
         if (!playing || sprites.isEmpty()) {

@@ -77,8 +77,6 @@ internal class Preferences(
     // 仅本次 Activity 有效，切换后端后需重新选择。不得从旧设置或外部 Intent 恢复。
     var allowHevcSoftware = false
         private set
-    var allowHevcSampleSoftware = false
-        private set
     val rate get() = number("rate", 5)
     val bufferProfile get() = BufferProfile.entries.firstOrNull {
         it.name == data.getString("bufferProfile", null)
@@ -93,12 +91,12 @@ internal class Preferences(
 
     fun menu(
         demo: Boolean = false, dialogs: TvDialogs = TvDialogs(host), includeMigration: Boolean = false,
-        hevcSample: Boolean = false, parent: (() -> Unit)? = null, changed: () -> Unit = {},
+        parent: (() -> Unit)? = null, changed: () -> Unit = {},
     ) {
         var focus = 0
         fun open() {
-            val items = playbackOptions(dialogs, demo, includeMigration, hevcSample, ::open, changed = changed)
-            dialogs.pick(if (hevcSample) "HEVC 样本 · Rust FLV" else "播放与弹幕", items.map { it.label }) {
+            val items = playbackOptions(dialogs, demo, includeMigration, ::open, changed = changed)
+            dialogs.pick("播放与弹幕", items.map { it.label }) {
                 focus = it
                 items[it].select()
             }
@@ -111,7 +109,7 @@ internal class Preferences(
     /** 主设置页和观看中的快捷设置使用同一组选项，只有快捷设置需要重开上层窗口。 */
     fun playbackOptions(
         dialogs: TvDialogs, demo: Boolean = false, includeMigration: Boolean = false,
-        hevcSample: Boolean = false, onCancel: () -> Unit = {},
+        onCancel: () -> Unit = {},
         pending: () -> () -> Boolean = dialogs::pending, changed: () -> Unit,
     ): List<PlaybackOption> {
         val items = mutableListOf<PlaybackOption>()
@@ -144,19 +142,18 @@ internal class Preferences(
             add(Backend.RUST_FLV to "Rust FLV + MediaCodec · AVC/HEVC")
         }
         val selected = players.indexOfFirst { it.first == backend }
-        if (!hevcSample) option("播放器", players[selected].second.substringBefore(" ·")) {
+        option("播放器", players[selected].second.substringBefore(" ·")) {
             choices("播放器", players.map { it.second }, selected) {
                 val next = players[it].first
                 if (next != backend) {
                     allowHevcSoftware = false
-                    allowHevcSampleSoftware = false
                 }
                 data.edit().putBoolean("codec", next == Backend.MEDIA_CODEC)
                     .putBoolean("rustFlv", next == Backend.RUST_FLV).apply()
                 changed()
             }
         }
-        if (hevcSample || backend != Backend.MEDIA3) {
+        if (backend != Backend.MEDIA3) {
             val profiles = listOf(
                 BufferProfile.LOW_LATENCY to "低延迟",
                 BufferProfile.BALANCED to "均衡",
@@ -171,25 +168,17 @@ internal class Preferences(
                 }
             }
         }
-        if ((BuildConfig.DEBUG && hevcSample) ||
-            (backend == Backend.RUST_FLV && android.os.Build.VERSION.SDK_INT >= 29)) {
-            val label = if (hevcSample) "HEVC 软件解码回退 · 仅本地样本" else "HEVC 软件解码回退"
-            val allowed = if (hevcSample) allowHevcSampleSoftware else allowHevcSoftware
+        if (backend == Backend.RUST_FLV && android.os.Build.VERSION.SDK_INT >= 29) {
             fun setAllowed(value: Boolean) {
-                if (hevcSample) allowHevcSampleSoftware = value else allowHevcSoftware = value
+                allowHevcSoftware = value
                 changed()
             }
-            option(label, if (allowed) "开" else "关") {
-                if (allowed) {
+            option("HEVC 软件解码回退", if (allowHevcSoftware) "开" else "关") {
+                if (allowHevcSoftware) {
                     setAllowed(false)
                 } else {
-                    val scope = when {
-                        android.os.Build.VERSION.SDK_INT < 29 -> "系统没有温控接口，仅允许内置 HEVC 样本。"
-                        hevcSample -> "仅对内置 HEVC 样本生效，设备严重过热时停止软件解码。"
-                        else -> "仅对 Rust FLV 直播生效，设备严重过热时停止软件解码。"
-                    }
                     dialogs.show(AlertDialog.Builder(host).setTitle("允许 HEVC 软件解码回退？")
-                        .setMessage("硬件优先。仅限 8 位、最高 720p 和 30 帧，可能增加发热与功耗。$scope\n\n退出应用或切换播放器后重置。")
+                        .setMessage("硬件优先。仅限 8 位、最高 720p 和 30 帧，可能增加发热与功耗。仅对 Rust FLV 直播生效，设备严重过热时停止软件解码。\n\n退出应用或切换播放器后重置。")
                         .setNegativeButton("取消") { dialog, _ -> dialog.cancel() }
                         .setPositiveButton("本次允许") { _, _ -> setAllowed(true) })
                     dialogs.restoreOnCancel(onCancel)

@@ -1,6 +1,5 @@
 package org.simplelive.tv
 
-import android.content.Intent
 import android.graphics.Color
 import android.view.Gravity
 import android.view.KeyEvent
@@ -61,15 +60,6 @@ internal class SettingsPanel(
         if (BuildConfig.DEBUG) {
             sample("FLV", "flv")
             sample("HLS", "hls")
-            add(Section("弹幕回放", listOf(
-                "离线回放" to "使用模拟消息检查弹幕排版和绘制性能。",
-            ), "打开弹幕回放") {
-                host.startActivity(Intent().setClassName(host, "org.simplelive.tv.DanmakuLabActivity"))
-            })
-        }
-        if (BuildConfig.HEVC_SAMPLES) {
-            sample("HEVC 增强 FLV", "hevc")
-            sample("HEVC 旧式 FLV", "hevc-legacy")
         }
     }
     private val navigation = host.column()

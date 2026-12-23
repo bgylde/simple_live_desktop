@@ -32,9 +32,6 @@ class LivePlayer internal constructor(
     constructor(context: Context, muted: Boolean, onChange: (PlaybackState) -> Unit) :
         this(context, AndroidHevcPlatform(context.applicationContext), muted = muted, onChange = onChange)
 
-    private companion object {
-        val hevcSamples = setOf("demo-hevc.flv", "demo-hevc-legacy.flv")
-    }
     private val app = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
     private val thread = HandlerThread("SimpleLive-Player").apply { start() }
@@ -205,8 +202,7 @@ class LivePlayer internal constructor(
     }
 
     fun demo(asset: String = "demo.flv") {
-        require(asset == "demo.flv" || asset == "demo.m3u8" ||
-            (app.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0 && asset in hevcSamples))
+        require(asset == "demo.flv" || asset == "demo.m3u8")
         command(replace = true) {
             input = Input.Demo(asset)
             networkRetry = null
@@ -445,10 +441,8 @@ class LivePlayer internal constructor(
         startedOutput = true
         try {
             val engine = if (custom) {
-                val legacyDemo = Build.VERSION.SDK_INT < 29 && current is Input.Demo &&
-                    current.asset in hevcSamples && app.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
                 CodecOutput(control, source, stats, events, rustFlv, profile, hevcPlatform,
-                    hevcSoftware, plan.softwareOnly, legacyDemo, muted = muted)
+                    hevcSoftware, plan.softwareOnly, muted = muted)
             } else {
                 val fallback = plan.compatible && backend == Backend.RUST_FLV &&
                     (current !is Input.Room || !current.formats.hlsOnly(plan.index))

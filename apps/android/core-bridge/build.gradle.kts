@@ -20,7 +20,7 @@ android {
 
 val generateBindings = tasks.register<Exec>("generateBindings") {
     workingDir(repo)
-    commandLine(python, "tools/android-native.py", "--language", "kotlin", "--out", generated)
+    commandLine(python, "tools/android/native.py", "--language", "kotlin", "--out", generated)
 }
 tasks.matching { it.name == "preBuild" }.configureEach { dependsOn(generateBindings) }
 
@@ -34,7 +34,7 @@ androidComponents.onVariants { component ->
     val assembleRust = tasks.register<Exec>("assembleRust$suffix") {
         workingDir(repo)
         doFirst {
-            commandLine(python, "tools/android-native.py", "--ndk", ndk.get().asFile,
+            commandLine(python, "tools/android/native.py", "--ndk", ndk.get().asFile,
                 "--profile", profile, "--abis", abis, "--out", destination)
             if (packRelocations) args("--pack-relocations")
         }

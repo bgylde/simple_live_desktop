@@ -6,7 +6,7 @@
 
 **用 Rust 重写的桌面直播客户端，支持 Windows、macOS 和 Linux**
 
-[Android TV 开发版](docs/android-tv.md) · [Android 手机与平板开发版](docs/android-mobile.md) · [移动端实施与验收](docs/mobile-progress.md)
+[Android 手机与 TV 开发版](docs/android.md) · [多平台发布方案](docs/release-plan.md)
 
 [![Windows x64](https://img.shields.io/badge/Windows-x64-0078D4)](#下载与安装)
 [![macOS Apple Silicon](https://img.shields.io/badge/macOS-Apple%20Silicon-333333?logo=apple)](#下载与安装)

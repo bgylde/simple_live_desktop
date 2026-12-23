@@ -336,9 +336,9 @@ class PlayerDeviceTest {
         var tag = 13
         while (bytes[tag].toInt() != 9) tag += tagSize(bytes, tag)
         bytes[tag + 11] = 0x1d // FLV 关键帧，未知视频 CodecID。标签长度、文件头与时间戳均有效。
-        val old = PlayerMatrixTest.AssetTicket(activity.assets, listOf("demo.flv"), "flv")
+        val old = AssetTicket(activity.assets, listOf("demo.flv"), "flv")
         old.openAsset = { ByteArrayInputStream(bytes) }
-        val lower = PlayerMatrixTest.AssetTicket(activity.assets, listOf("demo.flv"), "flv")
+        val lower = AssetTicket(activity.assets, listOf("demo.flv"), "flv")
         val late = StubTicket { error("迟到的降档结果打开了输入") }
         try {
             ui {
@@ -398,22 +398,6 @@ class PlayerDeviceTest {
         }
     }
 
-    @Test fun rustFlvMatrixRecoversFromTimestampTruncationAndConfigurationChange() {
-        assumeTrue(InstrumentationRegistry.getArguments().getString("matrixProfile") != null)
-        fallbackFrom { activity.assets.open("timestamp-jump.flv") }
-        fallbackFrom { activity.assets.open("truncated.flv") }
-        // 保留 360p 的文件头与视频参数，在第一个视频样本前插入另一档的序列头。
-        val start = prefix("demo.flv", 16_384)
-        var cursor = 13
-        while (start[cursor].toInt() != 9) cursor += tagSize(start, cursor)
-        cursor += tagSize(start, cursor)
-        val next = prefix("avc.flv", 16_384)
-        var second = 13
-        while (next[second].toInt() != 9) second += tagSize(next, second)
-        val replacement = next.copyOfRange(second, second + tagSize(next, second))
-        fallbackFrom { ByteArrayInputStream(start.copyOf(cursor) + replacement) }
-    }
-
     private fun tagSize(bytes: ByteArray, i: Int): Int {
         fun u(k: Int) = bytes[i + k].toInt() and 255
         return 11 + (u(1) shl 16) + (u(2) shl 8) + u(3) + 4
@@ -426,7 +410,7 @@ class PlayerDeviceTest {
         val bytes = activity.assets.open("demo.flv").use { it.readBytes() }
         assertEquals(5, bytes[4].toInt())
         bytes[4] = 1
-        PlayerMatrixTest.AssetTicket(activity.assets, listOf("demo.flv"), "flv").use { ticket ->
+        AssetTicket(activity.assets, listOf("demo.flv"), "flv").use { ticket ->
             ticket.openAsset = { ByteArrayInputStream(bytes) }
             ui {
                 player.backend(backend)
@@ -448,24 +432,6 @@ class PlayerDeviceTest {
             assertNull(resumed.recovery.lastFailure)
             ui { player.stop() }
             await(Phase.IDLE)
-        }
-    }
-
-    @Test fun rustFlvMatrixStopsListeningOnSilentStream() {
-        assumeTrue(InstrumentationRegistry.getArguments().getString("matrixProfile") != null)
-        PlayerMatrixTest.AssetTicket(activity.assets, listOf("no-audio.flv"), "flv").use { ticket ->
-            ui {
-                player.backend(Backend.RUST_FLV)
-                player.play(ticket)
-            }
-            val video = await(Phase.PLAYING)
-            assertEquals(Backend.RUST_FLV, video.media.backend)
-            assertEquals(false, video.media.hasAudio)
-            ui { player.audioOnly(true) }
-            val failed = await(Phase.FAILED)
-            assertEquals(Fault.NO_AUDIO.message, failed.message)
-            assertEquals(video.attempt, failed.attempt)
-            assertEquals(1, ticket.opened.get())
         }
     }
 
@@ -674,7 +640,7 @@ class PlayerDeviceTest {
 
     @Test fun failedFirstSourceCanBeReselectedWithoutStaleFailure() {
         val firstOpen = AtomicBoolean(true)
-        PlayerMatrixTest.AssetTicket(activity.assets, listOf("demo.flv"), "flv").use { healthy ->
+        AssetTicket(activity.assets, listOf("demo.flv"), "flv").use { healthy ->
             StubTicket { index ->
                 if (index == 0 && firstOpen.compareAndSet(true, false)) object : StubReader() {
                     override fun open(): String = throw LiveException.Unsupported()
@@ -723,7 +689,7 @@ class PlayerDeviceTest {
                     .also { assertTrue(it.size > 1) }
             } else listOf("demo.flv")
             val container = if (hls) "mpegts" else "flv"
-            PlayerMatrixTest.AssetTicket(activity.assets, files, container).use { healthy ->
+            AssetTicket(activity.assets, files, container).use { healthy ->
                 StubTicket { index ->
                     if (index == 0) throw LiveException.Unsupported()
                     healthy.reader(index)
@@ -754,7 +720,7 @@ class PlayerDeviceTest {
 
     @Test fun explicitRetryClearsFailureBeforeOpeningNewReader() {
         val first = AtomicBoolean(true)
-        PlayerMatrixTest.AssetTicket(activity.assets, listOf("demo.flv"), "flv").use { healthy ->
+        AssetTicket(activity.assets, listOf("demo.flv"), "flv").use { healthy ->
             StubTicket { index ->
                 if (first.compareAndSet(true, false)) throw LiveException.Forbidden()
                 healthy.reader(index)

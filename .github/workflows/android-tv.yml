@@ -4,15 +4,11 @@ on:
   pull_request:
     paths:
       - 'apps/android/**'
-      - 'benchmarks/android/**'
-      - 'benchmarks/power.py'
-      - 'benchmarks/test_power.py'
       - 'crates/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
-      - 'tools/android-*.py'
-      - 'tools/test_android_verify.py'
+      - 'tools/android/**'
       - 'tools/package/notices*'
       - 'tools/package/notices/**'
       - 'THIRD_PARTY_NOTICES.md'
@@ -30,11 +26,9 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: 验证离线采样与报告
+      - name: 验证离线工具检查
         run: |
-          python -B -X utf8 -m unittest discover -s benchmarks/android -p 'test_*.py'
-          python -B -X utf8 benchmarks/test_power.py
-          python -B -X utf8 tools/test_android_verify.py
+          python -B -X utf8 tools/android/test_verify.py
       - name: 准备工具链
         run: |
           echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
@@ -51,5 +45,5 @@ jobs:
           sh apps/android/gradlew -p apps/android --no-daemon -Pabis=arm64-v8a -PoptimizedRust=true \
             :app-tv:assembleDebug :app-mobile:assembleDebug assembleDebugAndroidTest testDebugUnitTest lintDebug
           bridge=target/android/build/core-bridge/outputs/apk/androidTest/debug/core-bridge-debug-androidTest.apk
-          python -X utf8 tools/android-verify.py --require-build-info --bridge-apk "$bridge" --app app-tv --abis arm64-v8a
-          python -X utf8 tools/android-verify.py --require-build-info --bridge-apk "$bridge" --app app-mobile --abis arm64-v8a
+          python -X utf8 tools/android/verify.py --require-build-info --bridge-apk "$bridge" --app app-tv --abis arm64-v8a
+          python -X utf8 tools/android/verify.py --require-build-info --bridge-apk "$bridge" --app app-mobile --abis arm64-v8a
