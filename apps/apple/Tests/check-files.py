@@ -35,6 +35,16 @@ def check_signatures():
         "func merge(plan: ImportPlan)", "func prepareReplacement()", "func replace(plan: ReplacementPlan)",
         "func undo()", "func keywords()", "func saveKeywords(data: Data)", "case keywords",
         "case tags", "case favorites", "case history",
+        "func startLanReceiver(name: String, platform: String, version: String)",
+        "func encodeQr(text: String)",
+        "func sendListWithOverlay(peer: LanPeer, library: LiveLibrary, collection: Collection, overlay: Bool)",
+        "func sendFollowAndTags(peer: LanPeer, library: LiveLibrary, overlay: Bool)",
+        "func sendBiliAccount(peer: LanPeer)",
+        "func verifyLanBiliAccount(account: LanBiliAccount)",
+        "func receiveNext(library: LiveLibrary)",
+        "func peekPending()", "func ignoreNext()", "func displayName() -> String?",
+        "public struct LanDeviceInfo", "public struct LanPendingInfo",
+        "public struct QrMatrix", "public enum LanIncoming",
     ):
         assert token in swift, token
     record = swift.split("public struct ImportSummary {", 1)[1].split("\n}", 1)[0]
@@ -246,10 +256,27 @@ def verify(folder):
     assert db.undo() == 2 and db.keywords() == ["乙"] and db.undo() == 0
 
 
+def verify_lan():
+    qr = ffi.encode_qr("192.168.1.10;10.0.0.2")
+    assert qr.side > 0 and len(qr.modules) == qr.side * qr.side
+    for invalid in ("", "192.168.1.10\n", "a" * 1025):
+        rejects(ffi.LiveError.InvalidInput, lambda value=invalid: ffi.encode_qr(value))
+    receiver = ffi.start_lan_receiver("Check", "ios", "1.0.0")
+    try:
+        status = receiver.status()
+        assert isinstance(status.receiving, bool) and isinstance(status.discovering, bool)
+        assert receiver.peek_pending() is None
+        assert receiver.ignore_next() is False
+    finally:
+        receiver.stop()
+    rejects(ffi.LiveError.Cancelled, receiver.peek_pending)
+
+
 if __name__ == "__main__":
     check_signatures()
+    verify_lan()
     with tempfile.TemporaryDirectory(dir=ROOT / "target/apple") as folder:
         verify(Path(folder))
         verify_edits(Path(folder))
         gc.collect()
-    print("宿主 JSON、ZIP 四表、损坏与超长输入、快照冲突、编辑、清空与撤销、偏好保留、普通词过滤均通过")
+    print("宿主 JSON、ZIP 四表、损坏与超长输入、快照冲突、编辑、清空与撤销、偏好保留、普通词过滤、局域网 FFI 均通过")

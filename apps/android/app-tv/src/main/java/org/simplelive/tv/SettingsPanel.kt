@@ -30,10 +30,10 @@ internal class SettingsPanel(
             "其他平台" to "斗鱼、虎牙和抖音使用访客模式。",
         ), "管理哔哩哔哩账号") { host.account.show {} })
         add(Section("局域网同步与导入", listOf(
-            "局域网同步" to "在同一网络中接收或发送列表。开启接收后，其他设备才能发现本机。",
+            "局域网同步" to "请切换至首页顶部的「同步」栏目扫码或查看本机地址，离开栏目即停止监听。",
             "本地文件" to "从 JSON 列表或 ZIP 备份导入，确认预览后写入。",
             "撤销更改" to "可撤销最近一次列表更改。",
-        ), "选择同步或导入方式") { host.sync.menu {} })
+        ), "打开同步或导入") { host.sync.localMenu({}, openSync = { host.openSyncFromSettings() }) })
         add(Section("遥控器帮助", listOf(
             "浏览直播间" to "方向键移动，按确认键观看，长按卡片管理关注和历史。",
             "观看直播" to "按确认键打开控制栏，长按确认键切换弹幕。",

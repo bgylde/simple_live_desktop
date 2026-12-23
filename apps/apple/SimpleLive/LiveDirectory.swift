@@ -243,6 +243,11 @@ actor RoomStore {
         return try library().listBackup()
     }
 
+    func database() throws -> LiveLibrary {
+        try Task.checkCancellation()
+        return try library()
+    }
+
     enum Change: Sendable {
         case merge(ImportPlan)
         case replace(ImportPlan)

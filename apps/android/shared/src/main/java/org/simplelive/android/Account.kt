@@ -313,3 +313,49 @@ internal class CodeView(activity: Activity) : View(activity) {
         }
     }
 }
+
+/** 通用整数像素二维码绘制视图，供局域网同步等非敏感点阵复用，不经文件或图片缓存。 */
+internal class QrMatrixView(context: android.content.Context) : View(context) {
+    private val paint = Paint().apply { color = Color.BLACK }
+    private var side = 0
+    private var modules: ByteArray? = null
+
+    init {
+        isSaveEnabled = false
+        contentDescription = "局域网同步二维码"
+    }
+
+    fun setMatrix(newSide: Int, newModules: ByteArray) {
+        if (newSide <= 0 || newModules.size != newSide * newSide) return clear()
+        side = newSide
+        modules = newModules
+        visibility = VISIBLE
+        invalidate()
+    }
+
+    fun clear() {
+        modules?.fill(0)
+        modules = null
+        side = 0
+        visibility = GONE
+        invalidate()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val data = modules ?: return
+        val grid = side
+        if (grid <= 0) return
+        val step = minOf(width, height) / grid
+        if (step <= 0) return
+        val offsetX = (width - step * grid) / 2
+        val offsetY = (height - step * grid) / 2
+        canvas.drawColor(Color.WHITE)
+        for (i in data.indices) {
+            if (data[i].toInt() != 0) {
+                val x = (offsetX + i % grid * step).toFloat()
+                val y = (offsetY + i / grid * step).toFloat()
+                canvas.drawRect(x, y, x + step, y + step, paint)
+            }
+        }
+    }
+}

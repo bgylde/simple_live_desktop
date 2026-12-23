@@ -308,6 +308,7 @@ struct AppleSettings: View {
             Section("目录与记录") {
                 Toggle("加载站点封面", isOn: $covers)
                 Toggle("播放后记录历史", isOn: $history)
+                NavigationLink("局域网同步") { LocalSyncView() }
                 NavigationLink("导入与导出") { LibraryFilesView() }
                 Text("关注与历史保存在本机。进入首页不会自动连接直播站点。")
                     .font(.footnote).foregroundStyle(.secondary)

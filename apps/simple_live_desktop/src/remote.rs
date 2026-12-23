@@ -58,6 +58,9 @@ pub(super) enum Command {
     Receive,
     Send(List),
     Deliver(List, bool),
+    SendAccount,
+    DeliverAccount,
+    AcceptAccount,
     Inspect(List),
     Backup,
     Restore(List),
@@ -88,6 +91,7 @@ enum Completed {
     Dav(Option<(String, bool)>, &'static str),
     Listening(Session),
     Connected(Device),
+    Account(String, simple_live_sites::account::Session),
     Preview(Option<Box<Plan>>, Option<Upload>, String),
     Archive(Option<Archive>, Option<Upload>, String),
     Done(String),
@@ -110,6 +114,7 @@ pub(super) struct Remote {
     pending: Pending,
     note: String,
     plan: Option<Box<Plan>>,
+    pending_account: Option<(String, simple_live_sites::account::Session)>,
     upload: Option<Upload>,
     archive: Option<Archive>,
     confirm: Option<Command>,
@@ -129,6 +134,7 @@ fn label(kind: Kind) -> &'static str {
         Kind::Favorites => "关注与标签",
         Kind::Tags => "关注标签",
         Kind::Keywords => "屏蔽词",
+        Kind::BiliAccount => "哔哩哔哩账号",
     }
 }
 
@@ -159,7 +165,9 @@ impl Remote {
             && self.inbox.front().is_some_and(|t| {
                 t.kind == Kind::Tags && t.source == item.source && t.overlay == item.overlay
             }) {
-            self.inbox.pop_front().map(|t| t.data)
+            self.inbox
+                .pop_front()
+                .map(|mut t| std::mem::take(&mut t.data))
         } else {
             None
         };
@@ -181,6 +189,10 @@ impl Remote {
         if self.confirm.take().is_some() {
             return;
         }
+        if let Some((_, session)) = self.pending_account.take() {
+            session.revoke();
+            return;
+        }
         if self.plan.take().is_none() {
             self.archive = None;
         }
@@ -191,6 +203,9 @@ impl Remote {
     }
 
     fn reset(&mut self, mode: Mode) {
+        if let Some((_, session)) = self.pending_account.take() {
+            session.revoke();
+        }
         *self = Self {
             mode,
             url: std::mem::take(&mut self.url),
@@ -263,6 +278,7 @@ impl Home {
             {
                 let r = &self.remote;
                 let cmd = if r.plan.is_some()
+                    || r.pending_account.is_some()
                     || r.confirm.is_some()
                     || r.archive.is_some()
                     || r.upload.is_some()
@@ -401,9 +417,13 @@ impl Home {
             }
             Command::Start if !dav && r.session.is_none() => {
                 self.job(cx, |_, _| {
-                    Session::start()
-                        .map(Completed::Listening)
-                        .map_err(|e| e.to_string())
+                    Session::start_with(lan::Profile {
+                        name: "Simple Live".into(),
+                        platform: std::env::consts::OS.into(),
+                        version: env!("CARGO_PKG_VERSION").into(),
+                    })
+                    .map(Completed::Listening)
+                    .map_err(|e| e.to_string())
                 });
             }
             Command::Stop if !dav => r.reset(Mode::Lan),
@@ -445,6 +465,20 @@ impl Home {
                 let Some((item, tags)) = r.take_incoming() else {
                     return;
                 };
+                if item.kind == Kind::BiliAccount {
+                    let source = item.source.to_string();
+                    let Some(mut cookie) = lan::extract_bili_cookie(&item.data) else {
+                        r.note = "收到的哔哩哔哩账号数据无效".into();
+                        return;
+                    };
+                    self.job(cx, move |_, stop| {
+                        let bytes = std::mem::take(&mut *cookie);
+                        let session = simple_live_sites::account::Session::from_cookie(bytes, stop)
+                            .map_err(|e| e.to_string())?;
+                        Ok(Completed::Account(source, session))
+                    });
+                    return;
+                }
                 self.job(cx, move |db, _| {
                     let s = db.lock().map_err(|_| "数据库不可用")?;
                     let plan = transfer::preview(
@@ -465,6 +499,33 @@ impl Home {
                 self.job(cx, move |db, stop| {
                     transfer::send(db, stop, device, list, overlay)
                 });
+            }
+            Command::SendAccount if !dav && r.peer.is_some() => {
+                if self.account.session.is_none() {
+                    r.note = "请先在设置中登录哔哩哔哩账号".into();
+                } else {
+                    r.confirm = Some(Command::SendAccount);
+                }
+            }
+            Command::DeliverAccount if !dav && r.confirm == Some(Command::SendAccount) => {
+                r.confirm = None;
+                let Some(device) = r.peer.clone() else { return };
+                let Some(session) = self.account.session.clone() else {
+                    r.note = "当前未登录哔哩哔哩账号".into();
+                    return;
+                };
+                self.job(cx, move |_, stop| {
+                    transfer::send_account(session, device, stop)
+                });
+            }
+            Command::AcceptAccount if !dav && r.pending_account.is_some() => {
+                let Some((_, session)) = r.pending_account.take() else {
+                    return;
+                };
+                self.account.replace_session(session, cx);
+                self.resolving.cancel();
+                self.notice = None;
+                self.remote.note = "已切换哔哩哔哩账号".into();
             }
             Command::Inspect(list) if dav && !r.is_zip() => {
                 let (url, auth) = (r.url.clone(), r.authenticated);
@@ -585,11 +646,17 @@ impl Home {
                 .spawn(async move { f(db, &stop) })
                 .await;
             if token.load(Ordering::Acquire) {
+                if let Ok(Completed::Account(_, session)) = res {
+                    session.revoke();
+                }
                 return;
             }
             let _ = this.update(cx, |h, cx| {
                 let r = &mut h.remote;
                 if !r.pending.finish(&token) {
+                    if let Ok(Completed::Account(_, session)) = res {
+                        session.revoke();
+                    }
                     return;
                 }
                 match res {
@@ -601,6 +668,12 @@ impl Home {
                     Ok(Completed::Listening(session)) => h.listen_lan(session, cx),
                     Ok(Completed::Connected(dev)) => {
                         r.peer = Some(dev);
+                        r.note.clear();
+                    }
+                    Ok(Completed::Account(source, session)) => {
+                        if let Some((_, old)) = r.pending_account.replace((source, session)) {
+                            old.revoke();
+                        }
                         r.note.clear();
                     }
                     Ok(Completed::Preview(p, upload, note)) => {
@@ -645,13 +718,23 @@ mod tests {
             item(Kind::Tags, 2),
             item(Kind::Favorites, 3),
             item(Kind::Tags, 4),
+            item(Kind::BiliAccount, 5),
+            item(Kind::Tags, 5),
         ]);
         assert!(r.plan.is_none() && !r.pending.busy());
         assert!(r.take_incoming().unwrap().1.is_some());
         assert!(r.take_incoming().unwrap().1.is_none());
+        let (tags, extra) = r.take_incoming().unwrap();
+        assert_eq!(tags.kind, Kind::Tags);
+        assert!(extra.is_none());
+        let (account, extra) = r.take_incoming().unwrap();
+        assert_eq!(account.kind, Kind::BiliAccount);
+        assert!(extra.is_none());
+        assert_eq!(label(Kind::BiliAccount), "哔哩哔哩账号");
+        assert!(!r.words(Command::SendAccount));
         assert_eq!(r.inbox.len(), 1);
         r.reset(Mode::File);
-        assert!(r.inbox.is_empty() && r.session.is_none());
+        assert!(r.inbox.is_empty() && r.session.is_none() && r.pending_account.is_none());
     }
 
     #[test]

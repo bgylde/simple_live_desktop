@@ -145,7 +145,7 @@ pub struct BiliCode {
     pub modules: Vec<u8>,
 }
 
-fn matrix(payload: &[u8]) -> Result<(i32, Vec<u8>), LiveError> {
+pub(crate) fn qr_matrix(payload: &[u8]) -> Result<(i32, Vec<u8>), LiveError> {
     let code = QrCode::new(payload).map_err(|_| LiveError::Malformed)?;
     let side = code.width() + 8;
     let mut modules = vec![0; side * side];
@@ -163,7 +163,7 @@ impl SiteRequest {
     pub fn bili_begin(&self) -> Result<BiliCode, LiveError> {
         check(&self.cancel)?;
         let qr = QrLogin::create(&self.cancel)?;
-        let (side, modules) = matrix(qr.qr_url().as_bytes())?;
+        let (side, modules) = qr_matrix(qr.qr_url().as_bytes())?;
         check(&self.cancel)?;
         Ok(BiliCode {
             login: Arc::new(BiliLogin {
@@ -226,7 +226,7 @@ impl SiteRequest {
 }
 
 impl BiliLogin {
-    fn pending(session: Session) -> Arc<Self> {
+    pub(crate) fn pending(session: Session) -> Arc<Self> {
         Arc::new(Self {
             qr: None,
             confirmed: Mutex::new(Some(session)),
@@ -236,6 +236,14 @@ impl BiliLogin {
 
 #[uniffi::export]
 impl BiliLogin {
+    pub fn display_name(&self) -> Option<String> {
+        self.confirmed
+            .lock()
+            .ok()?
+            .as_ref()
+            .map(|session| session.name().to_owned())
+    }
+
     /// 无网络操作，仅在宿主确认页面仍处于前台后调用一次。
     pub fn accept(&self) -> Result<(), LiveError> {
         let session = self
@@ -298,7 +306,7 @@ mod tests {
 
     #[test]
     fn qr_uses_a_four_module_quiet_zone() {
-        let (side, modules) = matrix(b"synthetic").unwrap();
+        let (side, modules) = qr_matrix(b"synthetic").unwrap();
         let side = side as usize;
         assert_eq!(side * side, modules.len());
         assert_eq!(modules[side * 4 + 4], 1);

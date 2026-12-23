@@ -50,6 +50,7 @@
                 A20000000000000000000016,
                 A20000000000000000000017, A20000000000000000000018,
                 A20000000000000000000019,
+                A2000000000000000000001A, A2000000000000000000001B,
                 A20000000000000000000002,
             );
             sourceTree = "<group>";
@@ -78,6 +79,8 @@
         A20000000000000000000017 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SimpleLive/LibraryFile.swift; sourceTree = SOURCE_ROOT; };
         A20000000000000000000018 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SimpleLive/LibraryFilesView.swift; sourceTree = SOURCE_ROOT; };
         A20000000000000000000019 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SimpleLive/KeywordEditor.swift; sourceTree = SOURCE_ROOT; };
+        A2000000000000000000001A = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SimpleLive/LocalSyncView.swift; sourceTree = SOURCE_ROOT; };
+        A2000000000000000000001B = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SimpleLive/SyncDeviceView.swift; sourceTree = SOURCE_ROOT; };
 
         A30000000000000000000001 = {
             isa = PBXNativeTarget;
@@ -129,6 +132,7 @@
                 A50000000000000000000011,
                 A50000000000000000000012, A50000000000000000000013,
                 A50000000000000000000014,
+                A50000000000000000000015, A50000000000000000000016,
             );
             runOnlyForDeploymentPostprocessing = 0;
         };
@@ -154,6 +158,8 @@
         A50000000000000000000012 = { isa = PBXBuildFile; fileRef = A20000000000000000000017; };
         A50000000000000000000013 = { isa = PBXBuildFile; fileRef = A20000000000000000000018; };
         A50000000000000000000014 = { isa = PBXBuildFile; fileRef = A20000000000000000000019; };
+        A50000000000000000000015 = { isa = PBXBuildFile; fileRef = A2000000000000000000001A; };
+        A50000000000000000000016 = { isa = PBXBuildFile; fileRef = A2000000000000000000001B; };
     };
     rootObject = A10000000000000000000001;
 }

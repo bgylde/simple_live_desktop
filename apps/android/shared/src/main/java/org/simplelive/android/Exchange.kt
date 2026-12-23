@@ -9,11 +9,13 @@ import android.net.Uri
 import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
+import android.view.WindowManager
 import android.widget.EditText
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import uniffi.simple_live_ffi.Collection as Kind
 import uniffi.simple_live_ffi.ImportSummary
+import uniffi.simple_live_ffi.LanBiliAccount
 import uniffi.simple_live_ffi.LanPeer
 import uniffi.simple_live_ffi.LanReceiver
 import uniffi.simple_live_ffi.LiveException
@@ -116,6 +118,31 @@ internal class Exchange(
                 2 -> importJson()
                 3 -> importZip()
                 4 -> confirmUndo()
+            }
+        }
+        menu.restoreParentOnCancel(parent) {
+            if (pending !== menu) false else {
+                stop()
+                true
+            }
+        }
+    }
+
+    fun localMenu(parent: (() -> Unit)?, openSync: (() -> Unit)? = null) {
+        stop()
+        val labels = buildList {
+            if (openSync != null) add("打开「同步」页面")
+            add("从 JSON 文件导入")
+            add("从 ZIP 备份导入")
+            add("撤销上次列表更改")
+        }
+        val menu = pick("局域网同步与导入", labels) { index ->
+            val adjusted = if (openSync != null) index else index + 1
+            when (adjusted) {
+                0 -> openSync?.invoke()
+                1 -> importJson()
+                2 -> importZip()
+                3 -> confirmUndo()
             }
         }
         menu.restoreParentOnCancel(parent) {
@@ -436,6 +463,68 @@ internal class Exchange(
         library.run(apply, { host.notice("写入失败或本机数据已改变，请重新预览") }) {
             if (it > 0) onChanged(collection)
             host.notice(if (it == 0) "没有需要更改的记录" else "已更新 $it 项")
+        }
+    }
+
+    /** 收到局域网哔哩哔哩账号后先核验，再由用户显式确认切换。窗口启用防截屏保护。 */
+    internal fun confirmBiliAccount(account: LanBiliAccount, onAccepted: () -> Unit = {}) {
+        if (host.isFinishing || host.isDestroyed) {
+            account.close()
+            return
+        }
+        val source = runCatching { account.sourceIp() }.getOrDefault("")
+        val epoch = ++generation
+        val checking = show(
+            AlertDialog.Builder(host).setTitle("收到哔哩哔哩账号")
+                .setMessage("正在核验来自 $source 的账号…")
+                .setNegativeButton("取消") { _, _ -> request.cancel() }
+        ) {
+            if (epoch == generation) request.cancel()
+            account.close()
+        }
+        checking.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        request.run(
+            work = { req -> req.verifyLanBiliAccount(account) },
+            failed = { error ->
+                if (epoch != generation) return@run
+                checking.dismiss()
+                host.notice(
+                    if (error is LiveException.Expired) "账号凭据已失效或已处理"
+                    else "无法核验收到的哔哩哔哩账号"
+                )
+            },
+            discard = { it.close() },
+            release = { account.close() },
+        ) { login ->
+            if (epoch != generation || host.isFinishing || host.isDestroyed) {
+                login.close()
+                return@run
+            }
+            val name = login.displayName().orEmpty().ifBlank { "哔哩哔哩用户" }
+            var accepted = false
+            val dialog = show(
+                AlertDialog.Builder(host).setTitle("切换哔哩哔哩账号？")
+                    .setMessage("收到来自 $source 的哔哩哔哩账号：$name\n\n确认切换为当前登录账号？默认仅本次会话有效，可在账号管理中加密保存。")
+                    .setNegativeButton("取消", null)
+                    .setPositiveButton("确认切换") { _, _ ->
+                        accepted = true
+                        runCatching { login.accept() }.fold(
+                            onSuccess = {
+                                login.close()
+                                host.notice("已切换哔哩哔哩账号")
+                                onAccepted()
+                            },
+                            onFailure = {
+                                login.close()
+                                host.notice("切换账号失败，请重试")
+                            },
+                        )
+                    }
+            ) {
+                if (!accepted) login.close()
+            }
+            dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.requestFocus()
         }
     }
 

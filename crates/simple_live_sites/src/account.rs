@@ -217,6 +217,16 @@ impl Session {
         self.id
     }
 
+    /// 仅供用户显式确认的局域网账号同步使用。只包含只读会话 Cookie，不含 CSRF 或刷新令牌。
+    pub fn sync_cookie(&self) -> Result<Zeroizing<String>> {
+        let ticket = self.credential()?;
+        Ok(Zeroizing::new(format!(
+            "SESSDATA={}; DedeUserID={}",
+            ticket.as_str(),
+            self.id
+        )))
+    }
+
     /// 退出当前账号，所有副本共享的内存凭据立即失效。已保存的系统凭据由 forget 单独删除。
     pub fn revoke(&self) {
         self.ticket
@@ -1037,5 +1047,20 @@ mod tests {
             Session::restore_from(&vault, &api, &cancel).unwrap_err(),
             AccountError::Storage
         );
+    }
+
+    #[test]
+    fn sync_cookie_roundtrips_and_respects_revocation() {
+        let session = Session {
+            id: 42,
+            name: "测试账号".into(),
+            ticket: Arc::new(Mutex::new(Some(Zeroizing::new("sample%2Fok==".into())))),
+        };
+        let cookie = session.sync_cookie().unwrap();
+        let (ticket, expected) = submitted_cookie(&cookie).unwrap();
+        assert_eq!(ticket.as_str(), "sample%2Fok==");
+        assert_eq!(expected, Some(42));
+        session.revoke();
+        assert_eq!(session.sync_cookie().unwrap_err(), AccountError::Expired);
     }
 }

@@ -16,10 +16,14 @@ class SyncInputTest {
         }
     }
 
-    @Test fun roomCodeIsCaseInsensitiveAndNeverParsedAsAnAddress() {
-        assertEquals("A0F57", syncRoomCode(" a0f57\n"))
-        for (invalid in listOf("", "AB12", "123456", " A B23", "Ａ0F57", "a0\u0000b2", "10.0.0.1")) {
-            assertNull(syncRoomCode(invalid))
+    @Test fun lanAddressParserAcceptsPrivateIpv4AndOptionalDefaultPortOnly() {
+        assertEquals("192.168.1.10", parseLanAddress("192.168.1.10"))
+        assertEquals("192.168.1.10", parseLanAddress(" 192.168.1.10:23234 "))
+        assertEquals("10.0.0.5", parseLanAddress("http://10.0.0.5/"))
+        assertEquals("172.16.8.9", parseLanAddress("http://172.16.8.9:23234/"))
+        for (invalid in listOf("", "https://192.168.1.10", "192.168.1.10:8080", "192.168.1.10/info",
+                "127.0.0.1", "8.8.8.8", "device.local", "user@192.168.1.10", "192.168.1.10?a=1")) {
+            assertNull(parseLanAddress(invalid))
         }
     }
 
