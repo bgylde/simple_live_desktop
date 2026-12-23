@@ -9,7 +9,11 @@ use tungstenite::protocol::{
     },
 };
 
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "macos",
+    all(target_os = "linux", not(target_env = "ohos"))
+))]
 #[test]
 fn native_tls_is_only_used_for_the_douyu_chat_endpoint() {
     use tokio_tungstenite::Connector;

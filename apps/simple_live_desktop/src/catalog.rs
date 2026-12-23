@@ -235,6 +235,7 @@ impl Home {
         cx: &mut Context<Self>,
     ) {
         if self.page == Page::Settings {
+            self.close_cookie_dialog();
             self.account.clear(cx);
             self.close_settings_editor();
         }

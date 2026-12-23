@@ -36,10 +36,18 @@ enum Input {
     Hls(Box<Hls>),
 }
 
+enum FlvBatch {
+    First,
+    Active,
+    Eof,
+    Failed(NetError),
+}
+
 /// 由输入线程独占的连接。只保留当前 HTTP 数据块中尚未交给解封装器的后缀。
 pub struct Stream {
     input: Input,
     remaining: Bytes,
+    batch: FlvBatch,
     driver: Driver,
 }
 
@@ -103,6 +111,7 @@ impl Stream {
         Ok(Self {
             input,
             remaining: Bytes::new(),
+            batch: FlvBatch::First,
             driver,
         })
     }
@@ -125,11 +134,60 @@ impl Stream {
         self.read_until(buf, Instant::now() + self.idle_timeout())
     }
 
+    /// Android 的每次短读都会经过一次绑定。首块立即交付，后续 FLV 小块共用
+    /// 一个 16 ms 的合并窗口。HLS 仍由原读取路径管理分片与刷新期限。
+    pub fn read_batched(&mut self, buf: &mut [u8]) -> Result<usize, NetError> {
+        let mut n = self.read(buf)?;
+        let Input::Flv(response) = &mut self.input else {
+            return Ok(n);
+        };
+        if n == 0 {
+            return Ok(0);
+        }
+        if matches!(self.batch, FlvBatch::First) {
+            self.batch = FlvBatch::Active;
+            return Ok(n);
+        }
+        if n == buf.len() {
+            return Ok(n);
+        }
+        // 合并到期只结束本批，不是网络超时。取消仍由驱动检查，不能吞掉断流前的尾包。
+        let now = Instant::now();
+        let until = now + Duration::from_millis(16);
+        self.driver.wait(now + IDLE, async {
+            while n < buf.len() && Instant::now() < until {
+                match tokio::time::timeout_at(until.into(), chunk(response)).await {
+                    Err(_) => break,
+                    Ok(Ok(Some(mut bytes))) => {
+                        let count = bytes.len().min(buf.len() - n);
+                        bytes.copy_to_slice(&mut buf[n..n + count]);
+                        n += count;
+                        self.remaining = bytes;
+                    }
+                    Ok(Ok(None)) => {
+                        self.batch = FlvBatch::Eof;
+                        break;
+                    }
+                    Ok(Err(error)) => {
+                        self.batch = FlvBatch::Failed(error);
+                        break;
+                    }
+                }
+            }
+            Ok(n)
+        })
+    }
+
     pub fn read_until(&mut self, buf: &mut [u8], deadline: Instant) -> Result<usize, NetError> {
         let deadline = deadline.min(Instant::now() + self.idle_timeout());
         check(&self.driver.cancel, deadline)?;
         if buf.is_empty() {
             return Ok(0);
+        }
+        match self.batch {
+            FlvBatch::Eof => return Ok(0),
+            FlvBatch::Failed(error) => return Err(error),
+            _ => {}
         }
         if self.remaining.is_empty() {
             let Some(chunk) = self.driver.wait(deadline, async {

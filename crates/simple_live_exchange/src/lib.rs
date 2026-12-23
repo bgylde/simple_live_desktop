@@ -1,6 +1,8 @@
 //! Simple Live 和 UWP 同步列表的值类型和边界。弹幕引擎仅使用常量，不引入 JSON 或网络代码。
 #![forbid(unsafe_code)]
 
+pub mod share;
+
 pub const MAX_KEYWORDS: usize = 256;
 pub const KEYWORD_UNITS: usize = 64;
 pub const KEYWORD_BYTES: usize = 64 * 1024;
@@ -10,6 +12,44 @@ pub enum List {
     Favorites,
     History,
     Keywords,
+}
+
+/// 旧 Flutter 的 userName 和 face 必须是字符串。单个空格表示缺省，保留 "" 表示明确清空。
+pub const MISSING_ROOM_TEXT: &str = " ";
+
+/// 仅用于对外写出。原始记录仍需先按来源格式校验，不能用占位符掩盖类型错误。
+pub fn export_photo(raw: Option<&str>) -> &str {
+    raw.and_then(exchange_photo).unwrap_or(MISSING_ROOM_TEXT)
+}
+
+/// 列表交换只保留头像路径。尺寸后缀中的 @ 可以保留，不能导出 HTTP 身份信息。
+/// None 表示丢弃不可交换的地址，只有明确提供空字符串才表示清空。
+pub fn exchange_photo(raw: &str) -> Option<&str> {
+    if raw.is_empty() {
+        return Some("");
+    }
+    let value = raw.split(['?', '#']).next().unwrap_or_default().trim();
+    if value.is_empty() || value.len() > 2048 || value.chars().any(char::is_control) {
+        return None;
+    }
+    let has_user = |s: &str| {
+        s.trim_start_matches(['/', '\\'])
+            .split(['/', '\\'])
+            .next()
+            .is_some_and(|authority| authority.contains('@'))
+    };
+    let host_path = value.split_once(':').map_or(value, |(scheme, rest)| {
+        if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") {
+            rest
+        } else {
+            value
+        }
+    });
+    // 图片代理可将源地址嵌入自己的路径，不能只核对代理的主机名。
+    if has_user(host_path) || value.split("://").skip(1).any(has_user) {
+        return None;
+    }
+    Some(value)
 }
 
 pub fn valid_keyword(word: &str) -> bool {
@@ -90,6 +130,82 @@ mod tags;
 #[cfg(feature = "serde_json")]
 pub use tags::{FollowTag, decode_tag, valid_tags};
 
+/// Flutter ZIP 的列表外层对象。保留数组原文供逐条检查，拒绝重复 data 键和位置数组。
+#[cfg(feature = "serde_json")]
+pub fn backup_list(bytes: &[u8]) -> Option<&str> {
+    #[derive(serde::Deserialize)]
+    struct Envelope<'a> {
+        #[serde(borrow)]
+        data: &'a serde_json::value::RawValue,
+    }
+
+    if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+        return None;
+    }
+    let list = serde_json::from_slice::<Envelope<'_>>(bytes)
+        .ok()?
+        .data
+        .get();
+    list.starts_with('[').then_some(list)
+}
+
+/// 解码一条关注或历史记录。先按解转义后的字段名检查重复，再由调用方校验列表格式。
+/// 旧版导入允许缺少部分字段，不能在这里直接套用整表替换的严格约定。
+#[cfg(feature = "serde_json")]
+pub fn decode_room_row(raw: &str) -> Option<serde_json::Value> {
+    use serde::de::{Deserializer, Error, MapAccess, Visitor};
+    use serde_json::{Map, Value};
+
+    struct RoomRow;
+    impl<'de> Visitor<'de> for RoomRow {
+        type Value = Value;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("关注或历史记录对象")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut fields: A) -> Result<Value, A::Error> {
+            let mut row = Map::new();
+            while let Some(name) = fields.next_key::<String>()? {
+                if row.contains_key(&name) {
+                    return Err(A::Error::custom("房间记录有重复字段"));
+                }
+                // 已知字段只接受标量。先检查原始类型，避免 serde_json 的内部标记
+                // 将特殊对象解释成字符串或 null，从而绕过后续的整表校验。
+                let value = if matches!(
+                    name.as_str(),
+                    "siteId"
+                        | "roomId"
+                        | "id"
+                        | "userName"
+                        | "face"
+                        | "tag"
+                        | "addTime"
+                        | "updateTime"
+                ) {
+                    let raw = fields.next_value::<&serde_json::value::RawValue>()?.get();
+                    if raw.starts_with(['{', '[']) {
+                        return Err(A::Error::custom("房间字段不能是对象或数组"));
+                    }
+                    serde_json::from_str(raw).map_err(A::Error::custom)?
+                } else {
+                    fields.next_value()?
+                };
+                row.insert(name, value);
+            }
+            Ok(Value::Object(row))
+        }
+    }
+
+    if raw.len() > 64 * 1024 {
+        return None;
+    }
+    let mut de = serde_json::Deserializer::from_str(raw);
+    let row = de.deserialize_map(RoomRow).ok()?;
+    de.end().ok()?;
+    Some(row)
+}
+
 /// Simple Live 关注或历史记录。局域网和 WebDAV 整份替换共用此严格检查。
 /// 只读导入预览由存储层逐行处理，可以跳过未知记录。
 #[cfg(feature = "serde_json")]
@@ -166,6 +282,69 @@ pub fn decode_keywords(bytes: &[u8]) -> Option<Keywords> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn avatar_paths_keep_size_but_discard_query_fragment_and_user_info() {
+        assert_eq!(
+            exchange_photo(" https://images.invalid/a@128w?variant=1#size "),
+            Some("https://images.invalid/a@128w")
+        );
+        assert_eq!(
+            exchange_photo("//example.invalid/name#anchor"),
+            Some("//example.invalid/name")
+        );
+        for url in [
+            " https:////user@example.invalid/p",
+            " //user@example.invalid/a.jpg",
+            "ftp://user@example.invalid/img",
+            "https://proxy.invalid/resize/https://user@example.invalid/p",
+            "  ",
+            "?size=1",
+            r"HTTPS:\\user@example.invalid\profile",
+            "https://user@example.invalid/a://b",
+            "https://example.invalid/a\nb",
+        ] {
+            assert_eq!(exchange_photo(url), None);
+        }
+        assert_eq!(exchange_photo(""), Some(""));
+        assert!(exchange_photo(&"x".repeat(2049)).is_none());
+    }
+
+    #[test]
+    fn exported_photos_distinguish_missing_or_discarded_values_from_explicit_clears() {
+        for face in [None, Some(" "), Some("//user@example.invalid/a")] {
+            let exported = export_photo(face);
+            assert_eq!(exported, " ");
+            assert_eq!(exchange_photo(exported), None);
+        }
+        assert_eq!(export_photo(Some("")), "");
+        assert_eq!(
+            export_photo(Some("//images.invalid/a@128w?size=1")),
+            "//images.invalid/a@128w"
+        );
+    }
+
+    #[test]
+    fn room_row_requires_one_bounded_object_with_unique_decoded_fields() {
+        assert_eq!(
+            decode_room_row(r#" {"room\u0049d":7,"userName":"甲","extra":null} "#),
+            Some(json!({"roomId":7,"userName":"甲","extra":null}))
+        );
+        for raw in [
+            r#"{"roomId":null,"roomId":"42"}"#,
+            r#"{"roomId":"42","room\u0049d":"42"}"#,
+            r#"{"extra":1,"extra":2}"#,
+            r#"{"siteId":"huya",}"#,
+            "{} {}",
+            "[{}]",
+            "null",
+        ] {
+            assert!(decode_room_row(raw).is_none());
+        }
+        let limit = format!("{{}}{}", " ".repeat(64 * 1024 - 2));
+        assert!(decode_room_row(&limit).is_some());
+        assert!(decode_room_row(&(limit + " ")).is_none());
+    }
 
     #[test]
     fn exchange_dates_match_syncvm_and_reject_invalid_history_before_transfer() {

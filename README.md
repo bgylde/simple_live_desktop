@@ -6,9 +6,13 @@
 
 **用 Rust 重写的桌面直播客户端，支持 Windows、macOS 和 Linux**
 
+[Android 手机与 TV](docs/android.md) · [iOS（iPhone / iPad）](docs/ios.md) · [多平台发布方案](docs/release-plan.md)
+
 [![Windows x64](https://img.shields.io/badge/Windows-x64-0078D4)](#下载与安装)
 [![macOS Apple Silicon](https://img.shields.io/badge/macOS-Apple%20Silicon-333333?logo=apple)](#下载与安装)
 [![Linux x86_64](https://img.shields.io/badge/Linux-x86__64-32658a?logo=linux&logoColor=white)](#下载与安装)
+[![Android & TV](https://img.shields.io/badge/Android%20%26%20TV-universal-3DDC84?logo=android&logoColor=white)](#下载与安装)
+[![iOS](https://img.shields.io/badge/iOS-arm64%20nosign-000000?logo=apple&logoColor=white)](#下载与安装)
 [![Rust](https://img.shields.io/badge/Rust-GPUI-B75735?logo=rust&logoColor=white)](Cargo.toml)
 [![GPL](https://img.shields.io/badge/License-GPL--3.0--only-8A3891?logo=gnu&logoColor=white)](LICENSE)
 
@@ -87,12 +91,15 @@ Simple Live 桌面版由 AI 使用 Rust 编写。在 Windows x64、macOS（Apple
 | macOS · Apple Silicon | `*-macos-arm64.dmg` | 打开磁盘映像，将 `Simple Live.app` 拖入“应用程序” |
 | Linux x86_64 · Debian 格式 | `*-linux-x64.deb` | 在下载目录执行 `sudo apt install ./simple_live_desktop-*-linux-x64.deb` |
 | Linux x86_64 · 便携版 | `*-linux-x64.tar.gz` | 完整解压后运行 `./simple_live_desktop/simple_live_desktop` |
+| Android 手机和平板 | `*-android-universal.apk` | 正式签名通用包，直接安装（最低 Android 7.0） |
+| Android TV | `*-android-tv-universal.apk` | 正式签名通用包，适配遥控器与盒子（最低 Android 6.0） |
+| iOS（iPhone / iPad） | `*-ios-nosign.ipa` | 未签名 IPA（最低 iOS 17.0），需自行签名或侧载安装 |
 
 Linux 支持 Wayland 和 X11。安装包以 Ubuntu 24.04 为构建基线，需要兼容的系统库和 PulseAudio 或 PipeWire 的 PulseAudio 服务。各版本的可用附件以发布页为准。原生 Linux 与 WSL2 的使用和构建步骤见 [Linux 构建指南](docs/build.md#linux-x86_64)。
 
 Windows 安装版可直接覆盖升级，安装程序会更新旧快捷方式。macOS 上的 Flutter 版与 Rust 版同名，若要同时保留，请将两版放在不同文件夹中。
 
-Simple Live 启动后会在后台检查更新。发现新版本时，点击「更新」即可在浏览器打开 GitHub 发布页，自行下载安装包。你也可以在「设置 → 关于」中手动检查更新或关闭启动检查。GitHub 直连失败时，客户端会通过 jsDelivr 查询版本标签。标签可能早于安装包发布，实际版本以发布页为准。离线模式不会联网检查。
+Simple Live 启动后会在后台检查桌面版更新。客户端通过已核实身份的 GitHub 仓库读取 `updates` 分支的 `stable.json`（jsDelivr 同源清单作为备用），并核对当前平台及架构的 Release 附件后提示更新。点击「更新」即可在浏览器打开对应发布页。你也可以在「设置 → 关于」中手动检查或关闭启动检查；清单或附件无法核实时，仅提供发布页入口供人工核对。离线模式不会联网检查。
 
 三个平台的安装包均包含所需的 FFmpeg 动态库。Windows 需要支持 D3D11 的图形设备。播放器在 Windows 上优先使用 D3D11VA，在 macOS 上使用 VideoToolbox，在 Linux 上依次尝试 NVDEC 和 VA-API。遇到兼容性问题可以在设置里切换到软件解码。
 
@@ -114,13 +121,20 @@ Windows 安装包未进行代码签名，macOS 应用使用临时签名，未经
 | 铺满窗口、全屏、小窗 | `W`、`F`、`T`，Linux 的小窗置顶由窗口管理器控制 |
 | 关闭面板、退出全屏或返回 | `Esc` |
 
-### 斗鱼登录画质
+### 账号登录与自动验证
 
-公开直播可匿名播放。需要账号画质时，在已登录的斗鱼网页复制请求头中的 Cookie 值，打开「设置 → 斗鱼」，从剪贴板保存。客户端只将 `acf_*` 和 `dy_did` 字段保存到系统凭据服务，仅在向斗鱼查询清晰度和播放线路时使用。可在同一位置更换或清除。Cookie 相当于登录凭据，请勿分享，导入后请清理剪贴板及其历史记录。
+桌面版（Windows、macOS、Linux）、Android（手机与 TV）及 iOS 均已统一支持哔哩哔哩、斗鱼、虎牙和抖音四个平台的账号管理：
+
+- **Web 登录**：通过临时隔离的原生 WebView（WebView2 / WKWebView / WebKitGTK / Android WebView）访问官方登录页并采集必备 Cookie，关闭即销毁临时会话目录（Android TV 不内嵌 WebView，可通过 B 站扫码、四平台 Cookie 弹框或局域网同步登录）。
+- **扫码登录**：哔哩哔哩使用原生二维码轮询协议；斗鱼、虎牙和抖音在桌面、Android 手机与 iOS 端打开隔离官方登录页扫码。
+- **Cookie 登录**：各端均通过掩码输入弹框手动输入或粘贴本人账号的 Cookie（抖音亦兼容单个访客 `ttwid`），不会直接静默读取剪贴板，也不会回显内容。
+- **自动保存与验证**：登录成功后自动加密保存至本机（桌面端使用系统凭据库中的 32 字节主密钥配合 AES-256-GCM 密封文件 `accounts/*.sealed`，Android 使用 AndroidKeyStore，iOS 使用本机 Keychain），每次启动或回到前台自动核验，退出登录一步清空。
+
+Cookie 等同于登录凭据，请勿分享给他人；提交问题时也不要附带登录二维码或 Cookie。
 
 ### 备份、迁移与同步
 
-在侧栏打开「同步」，可以与 [Simple Live Flutter 版](https://github.com/xiaoyaocz/dart_simple_live) 交换数据。桌面端使用独立数据库，导入前会显示预览。账号请在各设备上单独登录。
+在侧栏打开「同步」，可以与 [Simple Live Flutter 版](https://github.com/xiaoyaocz/dart_simple_live) 交换数据。桌面端使用独立数据库，导入前会显示预览。ZIP、JSON 和 WebDAV 备份均不会包含账号或 Cookie；在可信局域网内，可通过「局域网同步」向对方发送四个平台的账号，接收端需手动确认核验后才会写入。
 
 | 需要做什么 | 操作 |
 | --- | --- |
@@ -145,7 +159,7 @@ Windows 安装包未进行代码签名，macOS 应用使用临时签名，未经
 cargo run --locked --release
 ```
 
-- [构建、测试和标签发布](docs/build.md) · [仓库结构与协作约定](AGENTS.md)
+- [构建、测试和发布](docs/build.md) · [仓库结构与协作约定](AGENTS.md)
 - [提交问题](https://github.com/xiaoyaocz/simple_live_desktop/issues/new/choose)时请附上客户端版本、系统、平台和复现步骤。请勿上传登录二维码、Cookie、带签名的直链、数据库或设置快照。
 - 感谢 [AllLive](https://github.com/xiaoyaocz/AllLive)、[Simple Live](https://github.com/xiaoyaocz/dart_simple_live) 以及 [Streamlink](https://github.com/streamlink/streamlink) 等项目提供的实现与参考。完整许可说明见[第三方声明](THIRD_PARTY_NOTICES.md)。
 

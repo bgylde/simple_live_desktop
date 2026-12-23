@@ -1,0 +1,95 @@
+name: 构建 iOS 未签名包
+
+on:
+  workflow_call:
+    inputs:
+      sha:
+        required: true
+        type: string
+      version:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: iOS (arm64 nosign IPA)
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - name: 校验工作区版本与工具链
+        env:
+          TARGET_VERSION: ${{ inputs.version }}
+        run: |
+          python3 -c "import os, tomllib; v = tomllib.load(open('Cargo.toml', 'rb'))['workspace']['package']['version']; base = os.environ['TARGET_VERSION'].split('-', 1)[0]; assert base == v, f'{base} != {v}'"
+          xcodebuild -version
+          rustup show active-toolchain
+          rustup target add aarch64-apple-ios
+          rustup component add rust-docs
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+          cargo fmt --all --check
+      - name: 验证共享接口与 IPA 校验工具
+        run: |
+          python3 -B -X utf8 tools/ios/test_verify.py
+          cargo test --locked --release -p simple_live_sync -p simple_live_ffi
+      - name: 构建并校验未签名 iOS IPA
+        env:
+          TARGET_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          ipa_name="simple_live-${TARGET_VERSION}-ios-nosign.ipa"
+          mkdir -p target/ios-dist
+          sh tools/ios/build.sh \
+            --profile release \
+            --targets device \
+            --require-docs \
+            --version "$TARGET_VERSION" \
+            --ipa "target/ios-dist/${ipa_name}"
+          report="target/ios-dist/verify.json"
+          python3 -X utf8 tools/ios/verify.py \
+            --ipa "target/ios-dist/${ipa_name}" \
+            --expected-version "$TARGET_VERSION" \
+            --require-unsigned \
+            --require-build-info > "$report"
+          (
+            cd target/ios-dist
+            shasum -a 256 "$ipa_name" > "${ipa_name}.sha256"
+            shasum -a 256 -c "${ipa_name}.sha256"
+          )
+          python3 -c "
+          import json
+          r = json.load(open('$report', encoding='utf-8'))
+          m = r['manifest']
+          meta = {
+              'platform': 'ios',
+              'bundle_id': m['bundle_id'],
+              'version_name': m['version_name'],
+              'version_code': m['version_code'],
+              'unsigned': bool(r['unsigned']),
+              'ipa': '$ipa_name',
+              'sha256': r['sha256'],
+          }
+          open('target/ios-dist/ios-meta.json', 'w', encoding='utf-8').write(
+              json.dumps(meta, indent=2, ensure_ascii=False) + '\n'
+          )
+          "
+          rm -f "$report"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: packages-ios
+          path: target/ios-dist/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

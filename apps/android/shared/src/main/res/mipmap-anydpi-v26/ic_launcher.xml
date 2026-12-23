@@ -1,0 +1,7 @@
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@android:color/white" />
+    <!-- 前景占可见区域约四分之三，避免系统再给白底图套一层边框。 -->
+    <foreground>
+        <inset android:drawable="@drawable/logo" android:inset="25%" />
+    </foreground>
+</adaptive-icon>

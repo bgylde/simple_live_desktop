@@ -203,7 +203,7 @@ fn huya_flv() -> Result<(), SiteError> {
 #[test]
 #[ignore = "外网公开直播和平台硬解设备"]
 fn douyin_flv() -> Result<(), SiteError> {
-    probe(&Douyin, false, true)
+    probe(&Douyin::GUEST, false, true)
 }
 
 #[test]

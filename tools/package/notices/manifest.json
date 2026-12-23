@@ -473,6 +473,39 @@
       }
     },
     {
+      "name": "uniffi",
+      "version": "0.30.0",
+      "license": "MPL-2.0",
+      "repository": "https://github.com/mozilla/uniffi-rs",
+      "commit": "47cb43774d7d4dc2fb13225fb95fb1eb24efa893",
+      "manifest_sha256": "4b07c608790a07ada64e11d75fbaeb26340b55984d96d81737e11accfccb19d3",
+      "texts": {
+        "upstream/uniffi-rs/LICENSE.txt": "1f256ecad192880510e84ad60474eab7589218784b9a50bc7ceee34c2b91f1d5"
+      }
+    },
+    {
+      "name": "uniffi_core",
+      "version": "0.30.0",
+      "license": "MPL-2.0",
+      "repository": "https://github.com/mozilla/uniffi-rs",
+      "commit": "47cb43774d7d4dc2fb13225fb95fb1eb24efa893",
+      "manifest_sha256": "7de7db4f4aa408abd4f6577ad368b0d0a7a07c202c59654f2a7d8c32240dcd26",
+      "texts": {
+        "upstream/uniffi-rs/LICENSE.txt": "1f256ecad192880510e84ad60474eab7589218784b9a50bc7ceee34c2b91f1d5"
+      }
+    },
+    {
+      "name": "uniffi_pipeline",
+      "version": "0.30.0",
+      "license": "MPL-2.0",
+      "repository": "https://github.com/mozilla/uniffi-rs",
+      "commit": "47cb43774d7d4dc2fb13225fb95fb1eb24efa893",
+      "manifest_sha256": "2f71b0623b006afc4f7b55386084c5d93a239a755d2c2ae32b9731d0bd7d2a99",
+      "texts": {
+        "upstream/uniffi-rs/LICENSE.txt": "1f256ecad192880510e84ad60474eab7589218784b9a50bc7ceee34c2b91f1d5"
+      }
+    },
+    {
       "name": "zed-xim-ctext",
       "version": "0.3.0",
       "license": "MIT",

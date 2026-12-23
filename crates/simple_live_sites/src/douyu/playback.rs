@@ -1,7 +1,7 @@
 //! 兼容房间响应自带的线路。当前公开房间通常只有展示信息，实际取流见 web。
 mod web;
 use super::{SITE, WEB, fetch, live, number, positive, restricted, room_entry, text};
-use crate::{Playback, Quality, Room, SiteError, SiteResult, Source, http};
+use crate::{Playback, Quality, Room, SiteError, SiteResult, Source, VideoCodec, http};
 use player_net::LiveStream;
 use reqwest::Url;
 use serde_json::{Value, json};
@@ -101,23 +101,25 @@ fn locked(row: &Value) -> bool {
         })
 }
 
-fn codec_allowed(row: &Value, playlist: bool) -> bool {
-    let mut hevc = None;
+fn declared_codec(row: &Value, playlist: bool) -> SiteResult<VideoCodec> {
+    let mut declared = None;
     for name in ["video_codec", "codec"] {
         if let Some(value) = row.get(name).filter(|v| !v.is_null()) {
-            let Some(codec) = value.as_str().filter(|s| crate::supported_video_codec(s)) else {
-                return false;
-            };
-            let current = ["h265", "hevc", "hvc1", "hev1"]
-                .iter()
-                .any(|s| codec.eq_ignore_ascii_case(s));
-            if hevc.replace(current).is_some_and(|old| old != current) {
-                return false;
+            let codec = value
+                .as_str()
+                .and_then(VideoCodec::declared)
+                .ok_or(SiteError::Unsupported)?;
+            if declared.replace(codec).is_some_and(|old| old != codec) {
+                return Err(SiteError::Unsupported);
             }
         }
     }
     // 保留旧 FLV 响应中没有编码声明的兼容性。清单必须明确声明可解码的视频。
-    !playlist || hevc.is_some()
+    if playlist {
+        declared.ok_or(SiteError::Unsupported)
+    } else {
+        Ok(declared.unwrap_or(VideoCodec::Unknown))
+    }
 }
 
 fn endpoint(raw: &str) -> SiteResult<Url> {
@@ -178,7 +180,13 @@ fn expiry(url: &Url, issued_at: Option<u64>) -> SiteResult<Option<u64>> {
     Ok(expires)
 }
 
-fn source(url: &Url, id: &str, index: usize, issued_at: Option<u64>) -> SiteResult<Source> {
+fn source(
+    url: &Url,
+    id: &str,
+    index: usize,
+    issued_at: Option<u64>,
+    video_codec: VideoCodec,
+) -> SiteResult<Source> {
     let expires = expiry(url, issued_at)?;
     let data = json!({
         "url":url.as_str(),
@@ -200,6 +208,7 @@ fn source(url: &Url, id: &str, index: usize, issued_at: Option<u64>) -> SiteResu
             format!("线路 {index}")
         },
         stream,
+        video_codec,
     })
 }
 
@@ -293,25 +302,26 @@ pub(super) fn tracks(response: &Value, requested: &str) -> SiteResult<Tracks> {
             };
             let playlist = hls(&url);
             // 清单只接受独立提供的完整地址，禁止由 rtmp_url / rtmp_live 拼接。
-            if required_hls.is_some_and(|expected| expected != playlist)
-                || !codec_allowed(row, playlist)
-            {
+            if required_hls.is_some_and(|expected| expected != playlist) {
                 record_failure(&mut reason, SiteError::Unsupported);
                 continue;
             }
-            direct.push((playlist, rate, url));
+            match declared_codec(row, playlist) {
+                Ok(codec) => direct.push((playlist, rate, url, codec)),
+                Err(error) => record_failure(&mut reason, error),
+            }
         }
     }
     // 稳定排序，保留同一协议内的清晰度和 CDN 顺序。失效线路不会占用序号。
-    direct.sort_by_key(|(playlist, _, _)| *playlist);
-    for (_, rate, url) in direct {
+    direct.sort_by_key(|(playlist, ..)| *playlist);
+    for (_, rate, url, codec) in direct {
         if seen.contains(&url) {
             continue;
         }
         let id = rate.to_string();
         let existing = tracks.iter_mut().find(|(q, _)| q.id == id);
         let index = existing.as_ref().map_or(1, |(_, lines)| lines.len() + 1);
-        match source(&url, &id, index, None) {
+        match source(&url, &id, index, None, codec) {
             Ok(line) => {
                 seen.insert(url);
                 if let Some((_, lines)) = existing {
@@ -339,6 +349,7 @@ pub(super) fn tracks(response: &Value, requested: &str) -> SiteResult<Tracks> {
 pub(super) fn load(
     room: &Room,
     requested: Option<&str>,
+    session: Option<&crate::account::AccountSession>,
     cancel: &AtomicBool,
 ) -> SiteResult<Selection> {
     http::check(cancel)?;
@@ -353,7 +364,7 @@ pub(super) fn load(
         Ok(tracks) => select(tracks, requested),
         Err(SiteError::VerificationRequired) => {
             drop(response);
-            web_selection(room, requested, requested.is_some(), cancel)
+            web_selection(room, requested, requested.is_some(), session, cancel)
         }
         Err(error) => Err(error),
     }

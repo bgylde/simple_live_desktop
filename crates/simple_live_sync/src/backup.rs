@@ -1,7 +1,6 @@
 //! 与 Simple Live Flutter 的 backup.zip 互通。只在内存读写四个列表，不解压路径、账号或设置。
 use crate::webdav;
-use serde_json::value::RawValue;
-use simple_live_exchange::{List, valid_tags};
+use simple_live_exchange::{List, backup_list, valid_tags};
 use std::io::{Cursor, Read, Write};
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
@@ -13,6 +12,34 @@ const HISTORIES: &str = "SimpleLive_histories.json";
 const WORDS: &str = "SimpleLive_blocked_word.json";
 const INVALID: &str = "无法读取 Simple Live 备份，请检查 ZIP 文件和列表格式";
 const CREATE: &str = "创建 Simple Live 备份失败";
+
+// zip 4.6 的索引按文件名合并，len() 看不到重复条目。沿已定位的中央目录逐项跳过
+// 文件名、扩展区与注释，核对去重前的条目数。ZIP64 的扩展字段同样由长度字段覆盖。
+fn check_directory(data: &[u8], zip: &ZipArchive<Cursor<&[u8]>>) -> Result<(), &'static str> {
+    const HEADER: &[u8] = b"PK\x01\x02";
+    let offset = usize::try_from(zip.central_directory_start()).map_err(|_| INVALID)?;
+    let mut directory = data.get(offset..).ok_or(INVALID)?;
+    if zip.len() > 32 {
+        return Err(INVALID);
+    }
+    for _ in 0..zip.len() {
+        let (header, tail) = directory.split_at_checked(46).ok_or(INVALID)?;
+        if !header.starts_with(HEADER) {
+            return Err(INVALID);
+        }
+        let size = header[28..34]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&n| usize::from(u16::from_le_bytes(n)))
+            .sum::<usize>();
+        directory = tail.get(size..).ok_or(INVALID)?;
+    }
+    if directory.starts_with(HEADER) {
+        return Err(INVALID);
+    }
+    Ok(())
+}
 
 #[derive(Default)]
 pub struct Backup {
@@ -42,9 +69,7 @@ impl Backup {
             return Err("备份文件超过 32 MiB");
         }
         let mut zip = ZipArchive::new(Cursor::new(data)).map_err(|_| INVALID)?;
-        if zip.len() > 32 {
-            return Err(INVALID);
-        }
+        check_directory(data, &zip)?;
         let mut backup = Self::default();
         for i in 0..zip.len() {
             let name = zip.name_for_index(i).ok_or(INVALID)?;
@@ -73,10 +98,8 @@ impl Backup {
                 return Err(INVALID);
             }
             // 先借用原始 JSON，交由存储层有界逐行解析。配置和 Cookie 不进入预览。
-            let mut map: std::collections::BTreeMap<&str, &RawValue> =
-                serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
-            let list = map.remove("data").ok_or(INVALID)?.get();
-            if !list.starts_with('[') || list.len() > MAX_ENTRY {
+            let list = backup_list(&bytes).ok_or(INVALID)?;
+            if list.len() > MAX_ENTRY {
                 return Err(INVALID);
             }
             *slot = Some(list.as_bytes().to_vec());
@@ -134,6 +157,62 @@ impl Backup {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duplicate_directory_names_cannot_silently_replace_a_list() {
+        // 写入器本身拒绝重复名。构造两个等长的不同名称，再只更改名称所在的字节。
+        let alias = "SimpleLive_followX.json";
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        writer.set_comment("Simple Live 样例");
+        for (name, list) in [(FOLLOWS, "[]"), (alias, "[{}]")] {
+            writer
+                .start_file(name, SimpleFileOptions::default().large_file(true))
+                .unwrap();
+            write!(writer, "{{\"data\":{list}}}").unwrap();
+        }
+        let mut bytes = writer.finish().unwrap().into_inner();
+        let backup = Backup::decode(&bytes).unwrap();
+        assert!(backup.has_other_files);
+        assert_eq!(backup.favorites.as_deref(), Some(b"[]".as_slice()));
+        let offsets: Vec<_> = bytes
+            .windows(alias.len())
+            .enumerate()
+            .filter_map(|(index, name)| (name == alias.as_bytes()).then_some(index))
+            .collect();
+        assert_eq!(offsets.len(), 2);
+        for offset in offsets {
+            bytes[offset..offset + alias.len()].copy_from_slice(FOLLOWS.as_bytes());
+        }
+        assert!(Backup::decode(&bytes).is_err());
+    }
+
+    #[test]
+    fn non_root_entries_never_become_lists_and_directory_limits_apply_to_unknown_files() {
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        for name in [
+            "../SimpleLive_follows.json",
+            "folder/SimpleLive_follows.json",
+            "SimpleLive_Settings.json",
+        ] {
+            writer
+                .start_file(name, SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(br#"{"data":[]}"#).unwrap();
+        }
+        assert!(Backup::decode(&writer.finish().unwrap().into_inner()).is_err());
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        writer
+            .start_file(WORDS, SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(br#"{"data":["example"]}"#).unwrap();
+        for n in 0..32 {
+            writer
+                .start_file(format!("other{n}"), SimpleFileOptions::default())
+                .unwrap();
+        }
+        assert!(Backup::decode(&writer.finish().unwrap().into_inner()).is_err());
+    }
+
     #[test]
     fn reads_flutter_archive_without_extracting_settings_or_accounts() {
         let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
@@ -172,6 +251,9 @@ mod tests {
     fn rejects_broken_wrappers_and_compressed_oversized_data() {
         for contents in [
             b"[]".to_vec(),
+            b"[[]]".to_vec(),
+            br#"{"data":[],"data":[]}"#.to_vec(),
+            br#"{"d\u0061ta":[1],"data":[]}"#.to_vec(),
             br#"{"data":{}}"#.to_vec(),
             vec![b' '; MAX_ENTRY + 128],
         ] {

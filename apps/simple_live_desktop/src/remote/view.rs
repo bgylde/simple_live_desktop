@@ -8,6 +8,18 @@ fn row() -> Div {
     div().flex().flex_wrap().items_center().gap(px(8.))
 }
 
+fn platform_label(platform: &str) -> &str {
+    match platform.to_ascii_lowercase().as_str() {
+        "tv" => "TV",
+        "android" => "Android",
+        "ios" => "iOS",
+        "windows" => "Windows",
+        "macos" => "macOS",
+        "linux" => "Linux",
+        _ => platform,
+    }
+}
+
 impl Home {
     fn sync_btn(&self, name: &'static str, op: Command, cx: &Context<Self>) -> Stateful<Div> {
         self.button(name, name, Action::Remote(op), cx)
@@ -144,6 +156,18 @@ impl Home {
                             .child(btn("发送并覆盖", Command::Deliver(list, true))),
                     )
                 }
+                Command::SendAccount(site) => {
+                    let Some(peer) = &r.peer else { return root };
+                    (
+                        format!(
+                            "通过局域网明文 HTTP 向 {}（{}）发送当前{}账号？请确认处于可信局域网。",
+                            peer.name,
+                            peer.address,
+                            site.display_name()
+                        ),
+                        bar.child(btn("确认发送账号", Command::DeliverAccount(site))),
+                    )
+                }
                 Command::Upload => {
                     let Some(upload) = &r.upload else { return root };
                     (upload.summary.clone(), bar.child(btn("确认上传", cmd)))
@@ -165,6 +189,22 @@ impl Home {
                 self.sync_card()
                     .child(text)
                     .child(bar.child(btn("取消", Command::Cancel))),
+            );
+        }
+        if let Some((source, session)) = &r.pending_account {
+            let site_name = session.site().display_name();
+            return root.child(
+                self.sync_card()
+                    .child(format!("{source} · {site_name}账号"))
+                    .child(format!(
+                        "收到{site_name}账号：{}。确认切换为当前登录账号并自动加密保存到本机？",
+                        session.name()
+                    ))
+                    .child(
+                        row()
+                            .child(btn("确认切换账号", Command::AcceptAccount))
+                            .child(btn("取消", Command::Cancel)),
+                    ),
             );
         }
         if let Some(plan) = &r.plan {
@@ -258,7 +298,14 @@ impl Home {
                     ))
                     .child(
                         row()
-                            .child(btn("预览收到的数据", Command::Receive))
+                            .child(btn(
+                                if item.kind.is_account() {
+                                    "核验并确认"
+                                } else {
+                                    "预览收到的数据"
+                                },
+                                Command::Receive,
+                            ))
                             .child(btn("忽略", Command::Decline)),
                     ),
             );
@@ -279,6 +326,14 @@ impl Home {
             ] {
                 send = send.child(btn(name, Command::Send(list)));
             }
+            for (site, name) in [
+                (SiteId::Bilibili, "哔哩哔哩账号"),
+                (SiteId::Douyu, "斗鱼账号"),
+                (SiteId::Huya, "虎牙账号"),
+                (SiteId::Douyin, "抖音账号"),
+            ] {
+                send = send.child(btn(name, Command::SendAccount(site)));
+            }
             root = root.child(
                 self.sync_card()
                     .child(
@@ -293,7 +348,9 @@ impl Home {
                     )
                     .child(self.sync_hint(format!(
                         "{} · {} · v{}",
-                        peer.address, peer.platform, peer.version
+                        peer.address,
+                        platform_label(&peer.platform),
+                        peer.version
                     )))
                     .child(send),
             );
@@ -379,7 +436,9 @@ impl Home {
                         .id(("device", u32::from(device.address) as usize))
                         .child(div().flex_1().min_w_0().truncate().child(format!(
                             "{} · {} · {}",
-                            device.name, device.platform, device.address
+                            device.name,
+                            platform_label(&device.platform),
+                            device.address
                         )))
                         .child(btn("连接", Command::Connect(device.address))),
                 );

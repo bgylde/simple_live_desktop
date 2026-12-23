@@ -71,6 +71,20 @@ pub struct Draw {
 }
 
 impl Draw {
+    /// 实时条目刚入场时，宿主以 x 为起点，在与 Engine 相同的运动时钟上
+    /// 线性插值至终点。固定弹幕只有到期时才需要下一次唤醒。
+    pub fn trajectory(&self) -> (f32, Duration) {
+        let end = if self.message.kind == Kind::Scroll {
+            1. - self.width
+        } else {
+            self.x
+        };
+        (
+            end,
+            Duration::try_from_secs_f64(self.period).unwrap_or(Duration::MAX),
+        )
+    }
+
     /// 只有压测回放循环复用同一批绘制项，实时消息已在入队时确定颜色。
     pub fn screen_rgb(&self, settings: &Settings) -> u32 {
         if self.repeating && !settings.colored {
@@ -115,7 +129,7 @@ impl Draw {
         let period = Self::period(&self.message, width, viewport);
         if period != self.period {
             // 先用旧周期取得当前进度，再用新周期反推相位，不重播也不提前结束。
-            let progress = self.phase + motion / self.period;
+            let progress = self.progress(motion);
             self.phase = progress - motion / period;
             self.period = period;
         }
@@ -126,8 +140,11 @@ impl Draw {
         self.size = g.size;
         self.line_height = g.line;
     }
+    fn progress(&self, motion: f64) -> f64 {
+        self.phase + motion / self.period
+    }
     pub(crate) fn advance(&mut self, time: f64, width: f32) -> bool {
-        let p = self.phase + time / self.period;
+        let p = self.progress(time);
         if !self.repeating && p >= 1. {
             return false;
         }
@@ -196,6 +213,24 @@ impl Engine {
         self.counts.no_track += 1;
     }
 
+    fn motion_at(&self, now: Duration, prefs: Settings) -> f64 {
+        self.motion
+            + now.saturating_sub(self.elapsed).as_secs_f64() * 10. / f64::from(prefs.duration)
+    }
+
+    /// 宿主能复用上一帧时，只有固定弹幕且尚未到期就无需主动重绘。
+    /// 窗口失效仍使用 screen_due，保证静止的文字也会重新提交。
+    pub fn animation_due(&self, now: Duration, generation: u64, settings: Settings) -> bool {
+        if generation != self.generation || self.active.is_empty() || self.replay.is_some() {
+            return self.screen_due(now, generation);
+        }
+        let motion = self.motion_at(now, settings.normalized());
+        self.active
+            .iter()
+            .any(|d| d.message.kind == Kind::Scroll || d.progress(motion) >= 1.)
+            || self.pending_messages().any(|m| m.at <= now)
+    }
+
     /// 媒体时钟暂停时不移动。调速只改变后续路程，窗口变化按新宽度重新检查碰撞。
     pub fn frame(
         &mut self,
@@ -210,8 +245,7 @@ impl Engine {
         }
         self.advance_chat(now, generation);
         let prefs = settings.normalized();
-        self.motion +=
-            now.saturating_sub(self.elapsed).as_secs_f64() * 10. / f64::from(prefs.duration);
+        self.motion = self.motion_at(now, prefs);
         self.elapsed = self.elapsed.max(now);
         let compact = self.replay.is_some_and(|r| r.compact());
         let g = Geometry::new(view, prefs, compact);

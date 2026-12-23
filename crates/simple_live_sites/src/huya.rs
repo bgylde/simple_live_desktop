@@ -5,6 +5,7 @@ mod template;
 mod tests;
 use crate::{
     Category, Interaction, LiveSite, Page, Quality, Room, SiteError, SiteResult, Source,
+    account::AccountSession,
     fields::{array, number, page_id, positive, required, text},
     http,
 };
@@ -34,6 +35,22 @@ const PARENTS: [(&str, &str); 4] = [("1", "网游"), ("2", "单机"), ("8", "娱
 
 #[derive(Clone, Copy, Default)]
 pub struct Huya;
+
+/// 携带虎牙登录会话的站点适配器，仅在用户登录后使用。
+#[derive(Clone)]
+pub struct HuyaAuth(AccountSession);
+
+impl Huya {
+    pub fn with_session(session: AccountSession) -> HuyaAuth {
+        HuyaAuth(session)
+    }
+}
+
+impl HuyaAuth {
+    fn cookie_header(&self) -> Option<reqwest::header::HeaderValue> {
+        self.0.header_value().ok()
+    }
+}
 
 fn image(value: &Value) -> String {
     crate::fields::image(value, ".msstatic.com").unwrap_or_default()
@@ -75,9 +92,40 @@ fn areas(data: &Value, parent_id: &str, parent_name: &str) -> SiteResult<Vec<Cat
     Ok(result)
 }
 
+fn search_data(keyword: &str, page: u32, version: &str, cancel: &AtomicBool) -> SiteResult<Value> {
+    let keyword = keyword.trim();
+    if keyword.is_empty() || keyword.len() > 384 || keyword.chars().any(char::is_control) {
+        return Err(SiteError::InvalidInput);
+    }
+    page_id(page)?;
+    let (start, count) = search_window(page);
+    http::get(
+        SEARCH,
+        &[
+            ("m", "Search"),
+            ("do", "getSearchContent"),
+            ("q", keyword),
+            ("uid", "0"),
+            ("v", version),
+            ("typ", "-5"),
+            ("livestate", "0"),
+            ("rows", &count.to_string()),
+            ("start", &start.to_string()),
+        ],
+        WEB,
+        cancel,
+    )
+}
+
 fn listing(data: &Value, page: u32, search: bool) -> SiteResult<Page> {
-    let (items, more) = if search {
-        let block = &data["response"]["3"];
+    parse_listing(data, page, search.then_some("3"))
+}
+
+fn parse_listing(data: &Value, page: u32, section: Option<&str>) -> SiteResult<Page> {
+    let search = section.is_some();
+    let anchors = section == Some("1");
+    let (items, more) = if let Some(key) = section {
+        let block = &data["response"][key];
         // 搜索与目录的成功包不同，但显式拒绝和限流都不能被缓存条目遮住。
         for scope in [data, &data["response"], block] {
             match number(&scope["status"]) {
@@ -145,9 +193,15 @@ fn listing(data: &Value, page: u32, search: bool) -> SiteResult<Page> {
             title,
             anchor: text(field("nick", "game_nick"), 64),
             cover: image(field("screenshot", "game_screenshot")),
-            avatar: image(field("avatar180", "game_imgUrl")),
+            avatar: if anchors {
+                image(&entry["game_avatarUrl180"])
+            } else {
+                image(field("avatar180", "game_imgUrl"))
+            },
             online: number(field("totalCount", "game_total_count")).unwrap_or_default(),
-            live: true,
+            live: !anchors
+                || number(&entry["gameLiveOn"]) == Some(1)
+                || entry["gameLiveOn"] == true,
             ..Room::default()
         });
     }
@@ -195,11 +249,15 @@ fn variable(document: &str, marker: &str) -> SiteResult<Value> {
     )
 }
 
-fn page(id: &str, cancel: &AtomicBool) -> SiteResult<String> {
+fn page(
+    id: &str,
+    cookie: Option<reqwest::header::HeaderValue>,
+    cancel: &AtomicBool,
+) -> SiteResult<String> {
     if id.len() > 40 {
         return Err(SiteError::InvalidInput);
     }
-    http::html(WEB, id, cancel)
+    http::html_with_cookie(WEB, id, cookie, cancel)
 }
 
 fn live(value: &Value) -> SiteResult<bool> {
@@ -235,6 +293,7 @@ fn detail(data: &Value, profile: &Value, requested: &str) -> SiteResult<Room> {
         online: number(&data["totalCount"]).unwrap_or_default(),
         live: live(data)?,
         introduction: text(&data["introduction"], 1024),
+        live_started_at: None,
     })
 }
 
@@ -265,7 +324,7 @@ fn streaming(doc: &str, data: &Value, id: u64) -> SiteResult<Value> {
 /// 供弹幕连接独立调用，仅返回公开的 yyid、频道和子频道，避免暴露接口响应与播放地址。
 pub fn huya_channel(room: &str, cancel: &AtomicBool) -> SiteResult<[u64; 3]> {
     let id = positive(room)?;
-    let doc = page(room, cancel)?;
+    let doc = page(room, None, cancel)?;
     let profile = variable(&doc, "var TT_PROFILE_INFO")?;
     if required(&profile["profileRoom"])? != id {
         return Err(SiteError::NotFound);
@@ -289,7 +348,11 @@ fn channel(profile: &Value, stream: &Value) -> Option<[u64; 3]> {
         })
 }
 
-fn load(room: &Room, cancel: &AtomicBool) -> SiteResult<Value> {
+fn load(
+    room: &Room,
+    cookie: Option<reqwest::header::HeaderValue>,
+    cancel: &AtomicBool,
+) -> SiteResult<Value> {
     http::check(cancel)?;
     if room.site != SITE {
         return Err(SiteError::InvalidInput);
@@ -298,7 +361,7 @@ fn load(room: &Room, cancel: &AtomicBool) -> SiteResult<Value> {
         return Err(SiteError::Offline);
     }
     let id = positive(&room.id)?;
-    let doc = page(&room.id, cancel)?;
+    let doc = page(&room.id, cookie, cancel)?;
     streaming(&doc, &variable(&doc, "var TT_ROOM_DATA")?, id)
 }
 
@@ -330,7 +393,7 @@ impl LiveSite for Huya {
         cancel: &AtomicBool,
     ) -> SiteResult<(crate::Playback, Option<Interaction>)> {
         let id = id.trim();
-        let doc = page(id, cancel)?;
+        let doc = page(id, None, cancel)?;
         http::check(cancel)?;
         initial(&doc, id)
     }
@@ -358,33 +421,14 @@ impl LiveSite for Huya {
         rooms(None, page, cancel)
     }
     fn search(&self, keyword: &str, page: u32, cancel: &AtomicBool) -> SiteResult<Page> {
-        let keyword = keyword.trim();
-        if keyword.is_empty() || keyword.len() > 384 || keyword.chars().any(char::is_control) {
-            return Err(SiteError::InvalidInput);
-        }
-        page_id(page)?;
-        let (start, count) = search_window(page);
-        let data = http::get(
-            SEARCH,
-            &[
-                ("m", "Search"),
-                ("do", "getSearchContent"),
-                ("q", keyword),
-                ("uid", "0"),
-                ("v", "4"),
-                ("typ", "-5"),
-                ("livestate", "0"),
-                ("rows", &count.to_string()),
-                ("start", &start.to_string()),
-            ],
-            WEB,
-            cancel,
-        )?;
-        listing(&data, page, true)
+        listing(&search_data(keyword, page, "4", cancel)?, page, true)
+    }
+    fn search_anchors(&self, keyword: &str, page: u32, cancel: &AtomicBool) -> SiteResult<Page> {
+        parse_listing(&search_data(keyword, page, "1", cancel)?, page, Some("1"))
     }
     fn room_detail(&self, id: &str, cancel: &AtomicBool) -> SiteResult<Room> {
         let id = id.trim();
-        let doc = page(id, cancel)?;
+        let doc = page(id, None, cancel)?;
         detail(
             &variable(&doc, "var TT_ROOM_DATA")?,
             &variable(&doc, "var TT_PROFILE_INFO")?,
@@ -392,7 +436,7 @@ impl LiveSite for Huya {
         )
     }
     fn qualities(&self, room: &Room, cancel: &AtomicBool) -> SiteResult<Vec<Quality>> {
-        playback::qualities(&load(room, cancel)?)
+        playback::qualities(&load(room, None, cancel)?)
     }
     fn streams(
         &self,
@@ -400,6 +444,75 @@ impl LiveSite for Huya {
         quality: &Quality,
         cancel: &AtomicBool,
     ) -> SiteResult<Vec<Source>> {
-        playback::sources(&load(room, cancel)?, quality)
+        playback::sources(&load(room, None, cancel)?, quality)
+    }
+}
+
+impl LiveSite for HuyaAuth {
+    fn id(&self) -> &'static str {
+        SITE
+    }
+    fn start_playback(&self, id: &str, cancel: &AtomicBool) -> SiteResult<crate::Playback> {
+        self.start_with_interaction(id, cancel)
+            .map(|(playback, _)| playback)
+    }
+    fn start_with_interaction(
+        &self,
+        id: &str,
+        cancel: &AtomicBool,
+    ) -> SiteResult<(crate::Playback, Option<Interaction>)> {
+        self.0.check_active()?;
+        let id = id.trim();
+        let doc = page(id, self.cookie_header(), cancel)?;
+        http::check(cancel)?;
+        initial(&doc, id)
+    }
+    fn categories(&self, cancel: &AtomicBool) -> SiteResult<Vec<Category>> {
+        self.0.check_active()?;
+        Huya.categories(cancel)
+    }
+    fn category_rooms(
+        &self,
+        category: &Category,
+        page: u32,
+        cancel: &AtomicBool,
+    ) -> SiteResult<Page> {
+        self.0.check_active()?;
+        Huya.category_rooms(category, page, cancel)
+    }
+    fn recommend(&self, page: u32, cancel: &AtomicBool) -> SiteResult<Page> {
+        self.0.check_active()?;
+        Huya.recommend(page, cancel)
+    }
+    fn search(&self, keyword: &str, page: u32, cancel: &AtomicBool) -> SiteResult<Page> {
+        self.0.check_active()?;
+        Huya.search(keyword, page, cancel)
+    }
+    fn search_anchors(&self, keyword: &str, page: u32, cancel: &AtomicBool) -> SiteResult<Page> {
+        self.0.check_active()?;
+        Huya.search_anchors(keyword, page, cancel)
+    }
+    fn room_detail(&self, id: &str, cancel: &AtomicBool) -> SiteResult<Room> {
+        self.0.check_active()?;
+        let id = id.trim();
+        let doc = page(id, self.cookie_header(), cancel)?;
+        detail(
+            &variable(&doc, "var TT_ROOM_DATA")?,
+            &variable(&doc, "var TT_PROFILE_INFO")?,
+            id,
+        )
+    }
+    fn qualities(&self, room: &Room, cancel: &AtomicBool) -> SiteResult<Vec<Quality>> {
+        self.0.check_active()?;
+        playback::qualities(&load(room, self.cookie_header(), cancel)?)
+    }
+    fn streams(
+        &self,
+        room: &Room,
+        quality: &Quality,
+        cancel: &AtomicBool,
+    ) -> SiteResult<Vec<Source>> {
+        self.0.check_active()?;
+        playback::sources(&load(room, self.cookie_header(), cancel)?, quality)
     }
 }

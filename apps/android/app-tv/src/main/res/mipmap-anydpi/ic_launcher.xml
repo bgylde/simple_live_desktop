@@ -1,0 +1,12 @@
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Android 7 的电视桌面按整个图标画布排版，白底需铺满边界。 -->
+    <item>
+        <shape android:shape="rectangle">
+            <size android:width="96dp" android:height="96dp" />
+            <solid android:color="@android:color/white" />
+            <corners android:radius="18dp" />
+        </shape>
+    </item>
+    <item android:width="72dp" android:height="72dp" android:gravity="center"
+        android:drawable="@drawable/logo" />
+</layer-list>

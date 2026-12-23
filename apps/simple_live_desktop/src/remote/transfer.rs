@@ -17,6 +17,9 @@ pub(super) fn preview(
         Kind::History => store.preview_list(data, List::History),
         Kind::Keywords => store.preview_list(data, List::Keywords),
         Kind::Tags => store.preview_tags(data),
+        Kind::BiliAccount | Kind::DouyuAccount | Kind::HuyaAccount | Kind::DouyinAccount => {
+            return Err("请先核验收到的账号".into());
+        }
     }
     .map_err(|_| {
         if k == Kind::Keywords {
@@ -74,6 +77,21 @@ pub(super) fn send(
             .map_err(|e| format!("关注已送达，标签发送失败。{e}"))?;
     }
     Ok(Completed::Done("对方已接收，请在对方设备上核对结果".into()))
+}
+
+pub(super) fn send_account(
+    session: simple_live_sites::account::AccountSession,
+    device: Device,
+    cancel: &AtomicBool,
+) -> Result<Completed, String> {
+    let site = session.site();
+    let kind = lan::Kind::account_kind(site.as_str()).ok_or("不支持的账号平台")?;
+    let cookie = session.sync_cookie().map_err(|e| e.to_string())?;
+    lan::send_account(&device, kind, &cookie, cancel).map_err(|e| e.to_string())?;
+    Ok(Completed::Done(format!(
+        "{}账号已发送，请在对方设备上确认切换",
+        site.display_name()
+    )))
 }
 
 pub(super) fn list(

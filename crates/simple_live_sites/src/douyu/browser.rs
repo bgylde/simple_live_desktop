@@ -1,7 +1,6 @@
 //! 斗鱼网页取流接口的浏览器请求头和账号 Cookie。
 //! 请求头不会改变 rustls 的 TLS 指纹或协商能力。
-use super::cookie;
-use crate::{SiteError, SiteResult, http};
+use crate::{SiteResult, account::AccountSession, http};
 use reqwest::{
     Client,
     header::{self, HeaderMap, HeaderValue},
@@ -11,7 +10,11 @@ use reqwest::{
 pub(super) const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) \
      AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
-fn build(cookie: Option<&str>) -> SiteResult<Client> {
+fn valid_device_id(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 36 && value.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
+fn build(cookie: Option<HeaderValue>) -> SiteResult<Client> {
     let mut headers = HeaderMap::new();
     headers.insert(
         header::ACCEPT,
@@ -21,8 +24,7 @@ fn build(cookie: Option<&str>) -> SiteResult<Client> {
         header::ACCEPT_LANGUAGE,
         HeaderValue::from_static("zh-CN,zh;q=0.9"),
     );
-    if let Some(cookie) = cookie {
-        let mut value = HeaderValue::from_str(cookie).map_err(|_| SiteError::Malformed)?;
+    if let Some(mut value) = cookie {
         value.set_sensitive(true);
         headers.insert(header::COOKIE, value);
     }
@@ -39,10 +41,19 @@ fn build(cookie: Option<&str>) -> SiteResult<Client> {
         .map_err(http::network)
 }
 
-pub(super) fn playback_client() -> SiteResult<(Client, Option<String>)> {
-    // 用户可能同时更换凭据，设备标识和请求头必须取自同一次读取。
-    match cookie::snapshot() {
-        Some(cookie) => Ok((build(Some(&cookie.header))?, cookie.device)),
+pub(super) fn playback_client(
+    session: Option<&AccountSession>,
+) -> SiteResult<(Client, Option<String>)> {
+    // 设备标识和请求头必须取自同一次会话读取。
+    match session {
+        Some(session) => {
+            let cookie = session.header_value()?;
+            let device = ["dy_did", "acf_did"].into_iter().find_map(|key| {
+                let value = session.field(key)?;
+                valid_device_id(value.as_str()).then(|| value.as_str().to_owned())
+            });
+            Ok((build(Some(cookie))?, device))
+        }
         None => Ok((build(None)?, None)),
     }
 }
@@ -70,8 +81,8 @@ mod tests {
         assert!(anonymous.contains("\r\naccept: application/json, text/plain, */*\r\n"));
         assert!(!anonymous.contains("\r\ncookie:"));
 
-        let signed_in =
-            request_headers(build(Some("acf_uid=42; acf_auth=x")).unwrap()).to_ascii_lowercase();
+        let cookie = HeaderValue::from_static("acf_uid=42; acf_auth=x");
+        let signed_in = request_headers(build(Some(cookie)).unwrap()).to_ascii_lowercase();
         assert!(signed_in.contains("\r\ncookie: acf_uid=42; acf_auth=x\r\n"));
     }
 

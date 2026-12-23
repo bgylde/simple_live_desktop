@@ -2,6 +2,8 @@
 
 从包含 `Cargo.toml` 的仓库根目录执行命令。工作区使用 [rustup](https://rustup.rs/) 和 [rust-toolchain.toml](../rust-toolchain.toml) 中的 Rust 版本。首次构建需要联网下载工具链、Cargo 依赖和 FFmpeg 源码。版本号由根目录的 `[workspace.package].version` 统一管理。
 
+[Android 手机与 TV](android.md) 共用独立的 Gradle 工程，[iOS 应用](ios.md) 使用原生 SwiftUI 与 XcodeGen 工程，均由同一根工作区生成共享库。下文的安装与发布流程适用于桌面版。
+
 ## Windows x64
 
 准备 PowerShell 7.2 或更新版本、Visual Studio 的“使用 C++ 的桌面开发”、MSVC x64、Windows SDK 和 C++ Clang 工具。若单独安装 LLVM，可将 `LIBCLANG_PATH` 设为同时含有 `libclang.dll` 与 `clang.exe` 的目录。
@@ -48,6 +50,8 @@ cargo build --release --locked --offline -p simple_live_desktop
 
 修改任一 SVG 后，从仓库根目录执行 `cargo run --locked --release -p simple_live_fluent --example build-icons`，将生成的三张 PNG 和多尺寸 ICO 一并提交。标题栏使用 64 像素 PNG，README 使用 1024 像素透明底 PNG。macOS 打包脚本从 1024 像素的 `simple_live_desktop_macos.png` 生成应用包内的 ICNS。
 
+Android 手机和 TV 共用透明底的 [logo.png](../apps/android/shared/src/main/res/drawable-nodpi/logo.png)，重新生成后用 `simple_live_desktop.png` 更新。Android 7 手机上将 `crates/player-ui/assets/simple_live_desktop_macos.png` 同步到[手机启动图标](../apps/android/app-mobile/src/main/res/mipmap-nodpi/ic_launcher.png)。Android 7 的 [TV 启动图标](../apps/android/app-tv/src/main/res/mipmap-anydpi/ic_launcher.xml)将标志居中放在铺满画布的白色圆角底上，避免桌面图标因透明外边距缩小。Android 8 及以上共用[自适应图标](../apps/android/shared/src/main/res/mipmap-anydpi-v26/ic_launcher.xml)，外形由[系统启动器](https://developer.android.com/develop/ui/compose/system/icon_design_adaptive)决定。应用内标志和电视横幅仍使用透明底图。
+
 ## macOS · Apple Silicon
 
 安装完整 Xcode 并完成首次启动，确认 `xcode-select -p` 指向其开发目录。准备 rustup 与 Python 3.11+。在终端中执行以下命令。
@@ -85,7 +89,7 @@ sudo apt update
 sudo apt install build-essential pkg-config curl ca-certificates clang llvm libclang-dev nasm libssl-dev \
     libva-dev libffmpeg-nvenc-dev libpulse-dev libfontconfig1-dev libfreetype-dev \
     libwayland-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
-    libegl1 libgl1-mesa-dri libvulkan1 mesa-vulkan-drivers fonts-noto-cjk
+    libegl1 libgl1-mesa-dri libvulkan1 mesa-vulkan-drivers fonts-noto-cjk libwebkit2gtk-4.1-dev
 ```
 
 安装 [rustup](https://rustup.rs/) 后从仓库根目录构建。脚本校验与其他平台同一版本的 FFmpeg 源码，构建包含 libswscale、NVDEC 和 VA-API 的共享库。构建不需要连接显卡，运行时硬解依赖主机的驱动和设备权限。
@@ -153,7 +157,7 @@ xvfb-run -a -s '-noreset -screen 0 1600x900x24' /usr/bin/python3 -I -B tools/che
 
 默认数据目录为 `$XDG_DATA_HOME/simple_live_desktop`。若该变量为空或使用相对路径，则回退到 `~/.local/share/simple_live_desktop`。测试时可指定独立的 `--data-dir`。
 
-保存登录和使用 WebDAV 系统凭据需要会话 D-Bus、Secret Service 及已解锁的默认密钥环。缺少密钥环时仍可使用本次扫码会话。WebDAV 可使用 `libsecret-tools` 提供的 `secret-tool`，将下方示例的服务名替换为界面复制的凭据名称，再按提示输入密码。每个 HTTPS 来源只保留一条凭据。
+保存登录和使用 WebDAV 系统凭据需要会话 D-Bus、Secret Service 及已解锁的默认密钥环。各平台账号凭据通过 AES-256-GCM 密封文件存于数据目录 `accounts/*.sealed`，默认密钥环仅保存 1 把 32 字节主密钥。缺少密钥环时仍可完成本次会话登录，退出后不持久保存。WebDAV 可使用 `libsecret-tools` 提供的 `secret-tool`，将下方示例的服务名替换为界面复制的凭据名称，再按提示输入密码。每个 HTTPS 来源只保留一条凭据。
 
 ```sh
 secret-tool store --label='Simple Live WebDAV' \
@@ -175,20 +179,15 @@ cargo run --locked --release -- --offline --data-dir target/test-profile
 - 默认测试不需要旧仓库。少数标有 `#[ignore]` 的旧版互通测试还需要本地 UWP x64 构建，运行时将 `SIMPLE_LIVE_DESKTOP_UWP_DIR` 指向原 UWP 项目目录。媒体样本测试约定从 `target/fixtures/` 读取输入。
 - 客户端默认在 Windows 的 `%LOCALAPPDATA%\simple_live_desktop` 或 macOS 的 `~/Library/Application Support/simple_live_desktop` 存储 `simple_live_desktop.sqlite3`。旧版 Rust 开发目录和系统凭据不会自动迁移。可先从旧版本导出列表，再在新版导入。
 
-## 通过标签发布
+## 发布流程
 
-[发布工作流](../.github/workflows/release.yml) 只响应推送的数字版本标签，例如 `1.0.4`。也兼容带 `v` 前缀的标签，同一版本只推送一种写法。日常分支推送和拉取请求不会触发发布。
+[发布工作流](../.github/workflows/release.yml) 使用 `workflow_dispatch` 作为统一入口，不再响应标签推送。日常分支推送和拉取请求不会触发发布。Windows、macOS、Linux、Android（手机/TV）和 iOS 通过[可复用工作流](../.github/workflows/)并行构建，发布逻辑由 [tools/release.py](../tools/release.py) 校验与生成。
 
-1. 修改工作区版本，运行 `cargo check` 更新本地包的锁文件版本。检查 `Cargo.lock` 及依赖许可变动，完成测试。
-2. 确认准备发行的提交已推送至目标仓库，仓库已启用 GitHub Actions，并允许发布任务使用 `contents: write`。构建任务只需要只读权限。
-3. 在该提交上创建并推送同名版本标签。以下示例对应工作区版本 `1.0.4`，会触发公开发布。
+1. 修改根 [Cargo.toml](../Cargo.toml) 的 `[workspace.package].version`，运行 `cargo check`（或 `cargo metadata`）更新本地包的锁文件版本。若本次包含 Android 正式包，按需在 [gradle.properties](../apps/android/gradle.properties) 递增对应应用的 `simpleLiveMobileVersionCode` 或 `simpleLiveTvVersionCode`。若包含 iOS 包，同步更新 [apps/ios/project.yml](../apps/ios/project.yml) 与 `project.pbxproj` 中的 `MARKETING_VERSION` 并递增 `CURRENT_PROJECT_VERSION`。检查 `Cargo.lock` 及依赖许可变动并完成测试。
+2. 确认准备发行的提交已推送至目标仓库，仓库已启用 GitHub Actions 并允许发布任务使用 `contents: write`（构建任务仅需只读权限）。发布 Android 前需配置 [Android 签名 Secrets](android.md#本地正式签名与-ci-发布)（CI 通过环境变量注入，不写入仓库文件）；iOS 默认打包未签名侧载 IPA（`nosign`），无需证书 Secrets。
+3. 在 GitHub Actions 的 **Run workflow** 中选择目标分支（通常为 `main`），填写版本号（正式版如 `1.1.0`，预发布如 `1.1.0-beta.1`）和更新说明，勾选本次需要构建的平台。正式发布前建议先勾选 `dry_run` 试跑全部所选平台，核验产物、Release 正文与清单预览而不写入标签/Release/`updates` 分支；确认无误后取消 `dry_run` 正式发布。预发布勾选 `prerelease`（只更新 `updates` 分支的 `beta.json`）；旧版过渡期内局部正式发布可取消勾选 `mark_latest`（使用 `--latest=false`）。
 
-```sh
-git tag -a 1.0.4 -m "Simple Live 1.0.4"
-git push origin 1.0.4
-```
-
-Windows、macOS 和 Linux 分别构建、测试并上传暂存附件。三个平台全部成功后，发布任务校验安装包、便携包和三份 FFmpeg 源码归档，再用 GitHub CLI 生成发布说明并创建 Release。标签与工作区版本不一致时，工作流会在编译前失败。
+各平台全部通过后，发布任务在同一固定提交上校验产物与 SHA-256、创建 Release 草稿、合并对应渠道清单并生成包含全平台下载表的正文，核对远端附件均为 `uploaded` 且大小非零后再公开 Release 并推送 `updates` 分支。若清单写入失败，保留原清单，核对同一标签与附件后重跑发布阶段即可。
 
 ### 发布前复核
 

@@ -1,6 +1,6 @@
 use super::{REFERER, array, number};
 use crate::fields::text;
-use crate::{Quality, SiteError, SiteResult, Source, http};
+use crate::{Quality, SiteError, SiteResult, Source, VideoCodec, http};
 use player_net::LiveStream;
 use reqwest::Url;
 use serde_json::{Value, json};
@@ -19,7 +19,7 @@ struct Candidate<'a> {
     qn: u64,
     index: usize,
     hls: bool,
-    hevc: bool,
+    video_codec: VideoCodec,
 }
 
 fn select(info: &Value, requested: Option<u64>) -> SiteResult<(Vec<u64>, Vec<Source>)> {
@@ -65,9 +65,9 @@ fn select(info: &Value, requested: Option<u64>) -> SiteResult<(Vec<u64>, Vec<Sou
                 let Some(name) = codec["codec_name"].as_str() else {
                     continue;
                 };
-                if !crate::supported_video_codec(name) {
+                let Some(video_codec) = VideoCodec::declared(name) else {
                     continue;
-                }
+                };
                 if flag(&codec["drm"]) {
                     protected = true;
                     continue;
@@ -84,9 +84,6 @@ fn select(info: &Value, requested: Option<u64>) -> SiteResult<(Vec<u64>, Vec<Sou
                     protected = true;
                     continue;
                 }
-                let avc = ["avc", "avc1", "h264"]
-                    .iter()
-                    .any(|s| name.eq_ignore_ascii_case(s));
                 let Some(lines) = codec["url_info"].as_array() else {
                     invalid.get_or_insert(SiteError::Malformed);
                     continue;
@@ -101,7 +98,7 @@ fn select(info: &Value, requested: Option<u64>) -> SiteResult<(Vec<u64>, Vec<Sou
                         qn,
                         index: i + 1,
                         hls,
-                        hevc: !avc,
+                        video_codec,
                     });
                 }
             }
@@ -112,7 +109,7 @@ fn select(info: &Value, requested: Option<u64>) -> SiteResult<(Vec<u64>, Vec<Sou
         let mcdn = c.line["host"]
             .as_str()
             .is_some_and(|host| host.contains("mcdn"));
-        (mcdn, c.hls, c.hevc)
+        (mcdn, c.hls, c.video_codec)
     });
     let mut sources = Vec::new();
     let mut seen = HashSet::new();
@@ -126,12 +123,12 @@ fn select(info: &Value, requested: Option<u64>) -> SiteResult<(Vec<u64>, Vec<Sou
             qn,
             index,
             hls,
-            ..
+            video_codec,
         } = candidate;
         let sequence = &mut next[usize::from(hls)];
         let index = index.max(*sequence);
         let path = codec["base_url"].as_str().unwrap_or_default();
-        match source(line, path, qn, index, hls) {
+        match source(line, path, qn, index, hls, video_codec) {
             Ok((route, url)) => {
                 // 只展示实际下发的档位和它明确支持的低档，不能把访客降档前的高档标成可用。
                 tiers.insert(qn);
@@ -200,7 +197,14 @@ pub(super) fn initial(info: &Value) -> SiteResult<(Vec<Quality>, Vec<Source>)> {
     ))
 }
 
-fn source(line: &Value, path: &str, qn: u64, index: usize, hls: bool) -> SiteResult<(Source, Url)> {
+fn source(
+    line: &Value,
+    path: &str,
+    qn: u64,
+    index: usize,
+    hls: bool,
+    video_codec: VideoCodec,
+) -> SiteResult<(Source, Url)> {
     let host = line["host"].as_str().ok_or(SiteError::Malformed)?;
     let extra = match line.get("extra") {
         None | Some(Value::Null) => "",
@@ -271,6 +275,7 @@ fn source(line: &Value, path: &str, qn: u64, index: usize, hls: bool) -> SiteRes
                 format!("线路 {index}")
             },
             stream,
+            video_codec,
         },
         parsed,
     ))

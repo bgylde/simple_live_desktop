@@ -1,0 +1,7 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- 仪器测试从空白宿主挂载单个页面，避免启动首页的真实站点请求。 -->
+        <activity android:name="androidx.activity.ComponentActivity" android:exported="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout" />
+    </application>
+</manifest>

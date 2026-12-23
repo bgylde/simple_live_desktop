@@ -151,6 +151,44 @@ fn idle_live_layer_wakes_for_a_batch_and_clears_the_last_visible_message() {
 
 #[cfg(feature = "client")]
 #[test]
+fn filtering_one_of_two_fixed_messages_invalidates_the_reused_layer() {
+    use simple_live_danmaku::{Kind, Screen};
+    let mut overlay = Overlay::new(0, 42);
+    overlay.external();
+    let at = Duration::ZERO;
+    let fixed = |id, text: &'static str| Message {
+        user: None,
+        id,
+        generation: 1,
+        at,
+        text: text.into(),
+        kind: Kind::Top,
+        style: Default::default(),
+        priority: 0,
+    };
+    overlay.ingest(
+        at,
+        1,
+        &[fixed(1, "保留"), fixed(2, "移除")],
+        Screen::Colored,
+    );
+    {
+        let mut s = overlay.0.borrow_mut();
+        let view = Layout::new(1024., 576., 1., 0., false).danmaku_viewport();
+        s.stats.painted = s
+            .engine
+            .frame(at, 1, view, Settings::default(), |_, _| 50.)
+            .len();
+        assert_eq!(s.stats.painted, 2);
+    }
+    assert!(!overlay.needs_frame(at, 1));
+    assert!(overlay.needs_frame(Duration::from_secs(4), 1));
+    overlay.block(&["移除".into()]);
+    assert!(overlay.needs_frame(at, 1));
+}
+
+#[cfg(feature = "client")]
+#[test]
 fn accepted_messages_count_actual_history_even_with_full_list_and_disabled_overlay() {
     let mut overlay = Overlay::new(0, 42);
     overlay.external();

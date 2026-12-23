@@ -152,9 +152,19 @@ impl LiveSite for Bilibili {
         search::rooms(keyword, page, cancel)
     }
 
+    fn search_anchors(&self, keyword: &str, page: u32, cancel: &AtomicBool) -> SiteResult<Page> {
+        search::anchors(keyword, page, cancel)
+    }
+
     fn live_status(&self, id: &str, cancel: &AtomicBool) -> SiteResult<bool> {
         let (id, info) = room_info(id, cancel)?;
         Ok(catalog::status(&info, id)?.1)
+    }
+
+    fn follow_status(&self, id: &str, cancel: &AtomicBool) -> SiteResult<(bool, Option<i64>)> {
+        let (id, info) = room_info(id, cancel)?;
+        let live = catalog::status(&info, id)?.1;
+        Ok((live, catalog::started_at(&info, live)))
     }
 
     fn room_detail(&self, id: &str, cancel: &AtomicBool) -> SiteResult<Room> {
@@ -185,6 +195,15 @@ impl LiveSite for Bilibili {
         let qn = positive(&quality.id)?;
         let info = play(None, room, &quality.id, cancel)?;
         playback::sources(&info, qn)
+    }
+}
+
+impl Session {
+    fn bili_cookie_header(&self) -> Option<reqwest::header::HeaderValue> {
+        let raw = self.bili_play_cookie().ok()?;
+        let mut value = reqwest::header::HeaderValue::from_str(raw.as_str()).ok()?;
+        value.set_sensitive(true);
+        Some(value)
     }
 }
 
@@ -219,11 +238,30 @@ impl LiveSite for Session {
     }
     fn search(&self, keyword: &str, page: u32, cancel: &AtomicBool) -> SiteResult<Page> {
         self.check_active()?;
-        Bilibili.search(keyword, page, cancel)
+        search::rooms_with_cookie(keyword, page, self.bili_cookie_header(), cancel)
+    }
+    fn search_anchors(&self, keyword: &str, page: u32, cancel: &AtomicBool) -> SiteResult<Page> {
+        self.check_active()?;
+        search::anchors_with_cookie(keyword, page, self.bili_cookie_header(), cancel)
+    }
+    fn start_with_interaction(
+        &self,
+        id: &str,
+        cancel: &AtomicBool,
+    ) -> SiteResult<(crate::Playback, Option<crate::Interaction>)> {
+        let playback = self.start_playback(id, cancel)?;
+        Ok((
+            playback,
+            self.bili_chat_auth().map(crate::Interaction::Bilibili),
+        ))
     }
     fn room_detail(&self, id: &str, cancel: &AtomicBool) -> SiteResult<Room> {
         self.check_active()?;
         Bilibili.room_detail(id, cancel)
+    }
+    fn follow_status(&self, id: &str, cancel: &AtomicBool) -> SiteResult<(bool, Option<i64>)> {
+        self.check_active()?;
+        Bilibili.follow_status(id, cancel)
     }
     fn qualities(&self, room: &Room, cancel: &AtomicBool) -> SiteResult<Vec<Quality>> {
         playback::qualities(&play(Some(self), room, "10000", cancel)?)

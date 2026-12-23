@@ -12,12 +12,13 @@ pub use guest::DouyinGuest;
 pub use interaction::DouyinChat;
 
 use crate::{
-    Category, LiveSite, Page, Playback, Quality, Room, SiteError, SiteResult, Source,
+    Category, Interaction, LiveSite, Page, Playback, Quality, Room, RoomEntry, SiteError,
+    SiteResult, Source, VideoCodec,
     fields::{array, image, number, page_id, positive, required, text},
     http,
 };
 use player_net::LiveStream;
-use reqwest::Url;
+use reqwest::{Url, header::HeaderValue};
 use serde_json::{Value, json};
 use std::{collections::HashSet, sync::atomic::AtomicBool};
 
@@ -31,8 +32,69 @@ const RECOMMENDED: &str = "720,1";
 const LIST_SIZE: u32 = 15;
 const SEARCH_SIZE: u32 = 10;
 
-#[derive(Clone, Copy, Default)]
-pub struct Douyin;
+/// SDK 和直链都可能因 FLV 优先而改变菜单顺序。只比较直链表中已有明确等级的 ID。
+pub(super) fn quality_rank(id: &str) -> Option<u64> {
+    direct::LEVELS
+        .iter()
+        .rev()
+        .position(|&(known, _, _)| known == id)
+        .map(|index| index as u64)
+}
+
+#[derive(Clone, Default)]
+pub struct Douyin {
+    ttwid: Option<HeaderValue>,
+    session: Option<crate::account::AccountSession>,
+}
+
+impl Douyin {
+    pub const GUEST: Self = Self {
+        ttwid: None,
+        session: None,
+    };
+
+    /// 使用统一账号会话（完整登录态或访客 ttwid）。
+    pub fn with_session(session: crate::account::AccountSession) -> Self {
+        let ttwid = session
+            .field("ttwid")
+            .and_then(|v| guest::visitor_cookie(v.as_str()));
+        Self {
+            ttwid,
+            session: Some(session),
+        }
+    }
+
+    /// 仅显式配置的当前访客使用。访客标识只发往本站直播间及其同源互动接口。
+    pub fn with_ttwid(input: Vec<u8>) -> SiteResult<Self> {
+        let input = zeroize::Zeroizing::new(input);
+        let raw = std::str::from_utf8(&input).map_err(|_| SiteError::InvalidInput)?;
+        let value = raw.strip_prefix("ttwid=").unwrap_or(raw);
+        if value.trim_end_matches('=').is_empty() || value.trim_end_matches('=').contains('=') {
+            return Err(SiteError::InvalidInput);
+        }
+        let cookie = guest::visitor_cookie(value).ok_or(SiteError::InvalidInput)?;
+        Ok(Self {
+            ttwid: Some(cookie),
+            session: None,
+        })
+    }
+
+    fn request_cookie(&self) -> Option<HeaderValue> {
+        if let Some(session) = &self.session
+            && !session.is_visitor_only()
+            && let Ok(header) = session.header_value()
+        {
+            return Some(header);
+        }
+        self.ttwid.clone()
+    }
+
+    fn is_logged_in(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|s| s.is_active() && !s.is_visitor_only())
+    }
+}
 
 fn denied(s: &str) -> bool {
     let s = s.to_ascii_lowercase();
@@ -115,7 +177,7 @@ fn check_page_access(doc: &str) -> SiteResult<()> {
 
 /// 页面有多个分块，初始 roomStore 可能是空壳。仅解出带目标字段的 JSON 字符串，
 /// 再用流式反序列化读取该字段。不把脚本后缀或 HTML 当作可执行内容。
-fn embedded(doc: &str, field: &str) -> SiteResult<Value> {
+pub(crate) fn embedded(doc: &str, field: &str) -> SiteResult<Value> {
     check_page_access(doc)?;
     let marker = format!("\"{field}\"");
     let mut empty = false;
@@ -529,9 +591,14 @@ fn room_info(doc: &str, expected: u64) -> SiteResult<Value> {
     Ok(info)
 }
 
-fn web_room(id: &str, cancel: &AtomicBool, resolve: bool) -> SiteResult<Value> {
+fn web_room(
+    id: &str,
+    cancel: &AtomicBool,
+    resolve: bool,
+    visitor: Option<&HeaderValue>,
+) -> SiteResult<Value> {
     let expected = positive(id)?;
-    let doc = http::html(WEB, id, cancel)?;
+    let (doc, _) = guest::page(id, cancel, visitor)?;
     let mut info = room_info(&doc, expected)?;
     if resolve && number(&info["room"]["status"]) == Some(2) {
         resolve_streams(&doc, &mut info)?;
@@ -605,7 +672,7 @@ fn protected(room: &Value) -> bool {
         || number(&room["paid_live_data"]["paid_type"]).is_some_and(|n| n != 0)
 }
 
-fn source(raw: &str, id: &str, index: usize) -> SiteResult<Source> {
+fn source(raw: &str, id: &str, index: usize, video_codec: VideoCodec) -> SiteResult<Source> {
     // 只升级到原主机 HTTPS，不改路径、查询串或签名。
     if raw.len() > 8192
         || raw.contains('\\')
@@ -679,13 +746,8 @@ fn source(raw: &str, id: &str, index: usize) -> SiteResult<Source> {
             format!("线路 {index}")
         },
         stream,
+        video_codec,
     })
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum VideoCodec {
-    Avc,
-    Hevc,
 }
 
 /// 编码声明只用于筛选和排序，仍由解封装器验证载荷。不同键声明冲突时不猜测。
@@ -710,18 +772,10 @@ fn declared_codec(line: &Value) -> SiteResult<Option<VideoCodec>> {
             .into_iter()
             .filter_map(move |key| scope.get(key))
     }) {
-        let name = name
+        let codec = name
             .as_str()
-            .filter(|name| crate::supported_video_codec(name))
+            .and_then(VideoCodec::declared)
             .ok_or(SiteError::Unsupported)?;
-        let codec = if ["h264", "avc", "avc1"]
-            .iter()
-            .any(|v| name.eq_ignore_ascii_case(v))
-        {
-            VideoCodec::Avc
-        } else {
-            VideoCodec::Hevc
-        };
         if declared
             .replace(codec)
             .is_some_and(|previous| previous != codec)
@@ -832,7 +886,7 @@ fn tracks(info: &Value) -> SiteResult<Vec<(Quality, Vec<Source>)>> {
         let mut urls = HashSet::new();
         let mut priority = None;
         for (hls, codec, address) in candidates {
-            match source(address, id, lines.len() + 1) {
+            match source(address, id, lines.len() + 1, codec) {
                 Ok(s) if s.stream.is_hls() == hls => {
                     let key = address
                         .strip_prefix("https://")
@@ -874,7 +928,11 @@ fn tracks(info: &Value) -> SiteResult<Vec<(Quality, Vec<Source>)>> {
     }
 }
 
-fn playback(room: &Room, cancel: &AtomicBool) -> SiteResult<Vec<(Quality, Vec<Source>)>> {
+fn playback(
+    room: &Room,
+    cancel: &AtomicBool,
+    visitor: Option<&HeaderValue>,
+) -> SiteResult<Vec<(Quality, Vec<Source>)>> {
     http::check(cancel)?;
     if room.site != SITE || room.id.len() > 16 {
         return Err(SiteError::InvalidInput);
@@ -882,10 +940,14 @@ fn playback(room: &Room, cancel: &AtomicBool) -> SiteResult<Vec<(Quality, Vec<So
     if !room.live {
         return Err(SiteError::Offline);
     }
-    tracks(&web_room(&room.id, cancel, true)?)
+    tracks(&web_room(&room.id, cancel, true, visitor)?)
 }
 
 fn initial(info: &Value) -> SiteResult<Playback> {
+    initial_sources(info).map(|(playback, _)| playback)
+}
+
+fn initial_sources(info: &Value) -> SiteResult<(Playback, Vec<Source>)> {
     let room = metadata(info, false)?;
     if !room.live {
         return Err(SiteError::Offline);
@@ -893,17 +955,45 @@ fn initial(info: &Value) -> SiteResult<Playback> {
     let mut variants = tracks(info)?;
     let first = variants.first_mut().ok_or(SiteError::Unsupported)?;
     let sources = std::mem::take(&mut first.1);
-    let qualities = variants.into_iter().map(|(q, _)| q).collect();
-    Ok(Playback {
-        room,
-        qualities,
-        sources,
-    })
+    let mut qualities = Vec::with_capacity(variants.len());
+    let mut additional = Vec::new();
+    for (quality, lines) in variants {
+        qualities.push(quality);
+        additional.extend(lines);
+    }
+    Ok((
+        Playback {
+            room,
+            qualities,
+            sources,
+        },
+        additional,
+    ))
 }
 
-fn with_interaction(info: &Value) -> SiteResult<(Playback, Option<DouyinChat>)> {
-    let playback = initial(info)?;
-    Ok((playback, DouyinChat::from_room(info)))
+fn with_interaction(info: &Value) -> SiteResult<(Playback, Option<DouyinChat>, Vec<Source>)> {
+    let (playback, additional) = initial_sources(info)?;
+    Ok((playback, DouyinChat::from_room(info), additional))
+}
+
+fn guest_playback(
+    id: &str,
+    cookie_header: Option<&HeaderValue>,
+    allow_logged_in: bool,
+    cancel: &AtomicBool,
+) -> SiteResult<(Playback, Option<Interaction>, Vec<Source>)> {
+    let id = web_id(id, cancel)?;
+    let (doc, cookie) = guest::page(&id, cancel, cookie_header)?;
+    let mut info = room_info(&doc, positive(&id)?)?;
+    if number(&info["room"]["status"]) == Some(2) {
+        resolve_streams(&doc, &mut info)?;
+    }
+    let (session, chat, additional) = with_interaction(&info)?;
+    let chat = chat.map(Interaction::Douyin).or_else(|| {
+        DouyinGuest::from_page(&doc, &info, cookie?, allow_logged_in).map(Interaction::DouyinFetch)
+    });
+    http::check(cancel)?;
+    Ok((session, chat, additional))
 }
 
 fn web_id(id: &str, cancel: &AtomicBool) -> SiteResult<String> {
@@ -938,8 +1028,13 @@ fn web_id(id: &str, cancel: &AtomicBool) -> SiteResult<String> {
     Ok(stable_id(&info)?.to_string())
 }
 
-fn lookup(id: &str, cancel: &AtomicBool, resolve: bool) -> SiteResult<Value> {
-    web_room(&web_id(id, cancel)?, cancel, resolve)
+fn lookup(
+    id: &str,
+    cancel: &AtomicBool,
+    resolve: bool,
+    visitor: Option<&HeaderValue>,
+) -> SiteResult<Value> {
+    web_room(&web_id(id, cancel)?, cancel, resolve, visitor)
 }
 
 impl LiveSite for Douyin {
@@ -971,7 +1066,8 @@ impl LiveSite for Douyin {
         if keyword.is_empty() || keyword.len() > 384 || keyword.chars().any(char::is_control) {
             return Err(SiteError::InvalidInput);
         }
-        let bytes = http::bytes(
+        let cookie = self.is_logged_in().then(|| self.request_cookie()).flatten();
+        let bytes = http::bytes_with_cookie(
             SEARCH,
             &[
                 ("device_platform", "webapp"),
@@ -985,6 +1081,7 @@ impl LiveSite for Douyin {
                 ("count", &SEARCH_SIZE.to_string()),
             ],
             "https://www.douyin.com/",
+            cookie,
             cancel,
         )?;
         let result = listing(&response(&bytes)?, page, true)?;
@@ -993,15 +1090,18 @@ impl LiveSite for Douyin {
     }
 
     fn room_detail(&self, id: &str, cancel: &AtomicBool) -> SiteResult<Room> {
-        metadata(&lookup(id, cancel, false)?, false)
+        let cookie = self.request_cookie();
+        metadata(&lookup(id, cancel, false, cookie.as_ref())?, false)
     }
 
     fn live_status(&self, id: &str, cancel: &AtomicBool) -> SiteResult<bool> {
-        live_state(&lookup(id, cancel, false)?["room"], false)
+        let cookie = self.request_cookie();
+        live_state(&lookup(id, cancel, false, cookie.as_ref())?["room"], false)
     }
 
     fn start_playback(&self, id: &str, cancel: &AtomicBool) -> SiteResult<Playback> {
-        let session = initial(&lookup(id, cancel, true)?)?;
+        let cookie = self.request_cookie();
+        let session = initial(&lookup(id, cancel, true, cookie.as_ref())?)?;
         http::check(cancel)?;
         Ok(session)
     }
@@ -1010,23 +1110,22 @@ impl LiveSite for Douyin {
         &self,
         id: &str,
         cancel: &AtomicBool,
-    ) -> SiteResult<(Playback, Option<crate::Interaction>)> {
-        let id = web_id(id, cancel)?;
-        let (doc, cookie) = guest::page(&id, cancel)?;
-        let mut info = room_info(&doc, positive(&id)?)?;
-        if number(&info["room"]["status"]) == Some(2) {
-            resolve_streams(&doc, &mut info)?;
-        }
-        let (session, chat) = with_interaction(&info)?;
-        let chat = chat.map(crate::Interaction::Douyin).or_else(|| {
-            DouyinGuest::from_page(&doc, &info, cookie?).map(crate::Interaction::DouyinFetch)
-        });
-        http::check(cancel)?;
-        Ok((session, chat))
+    ) -> SiteResult<(Playback, Option<Interaction>)> {
+        let cookie = self.request_cookie();
+        guest_playback(id, cookie.as_ref(), self.is_logged_in(), cancel)
+            .map(|(session, chat, _)| (session, chat))
+    }
+
+    fn open_ticket(&self, id: &str, cancel: &AtomicBool) -> SiteResult<(RoomEntry, Vec<Source>)> {
+        let cookie = self.request_cookie();
+        let (session, chat, additional) =
+            guest_playback(id, cookie.as_ref(), self.is_logged_in(), cancel)?;
+        Ok((RoomEntry::Playable(session, chat), additional))
     }
 
     fn qualities(&self, room: &Room, cancel: &AtomicBool) -> SiteResult<Vec<Quality>> {
-        Ok(playback(room, cancel)?
+        let cookie = self.request_cookie();
+        Ok(playback(room, cancel, cookie.as_ref())?
             .into_iter()
             .map(|(q, _)| q)
             .collect())
@@ -1038,7 +1137,8 @@ impl LiveSite for Douyin {
         quality: &Quality,
         cancel: &AtomicBool,
     ) -> SiteResult<Vec<Source>> {
-        playback(room, cancel)?
+        let cookie = self.request_cookie();
+        playback(room, cancel, cookie.as_ref())?
             .into_iter()
             .find(|(q, _)| q.id == quality.id)
             .map(|(_, lines)| lines)

@@ -22,7 +22,7 @@ pub fn adapter(index: usize) -> Option<Arc<dyn LiveSite>> {
         0 => Some(Arc::new(simple_live_sites::Bilibili)),
         1 => Some(Arc::new(simple_live_sites::Douyu)),
         2 => Some(Arc::new(simple_live_sites::Huya)),
-        3 => Some(Arc::new(simple_live_sites::Douyin)),
+        3 => Some(Arc::new(simple_live_sites::Douyin::GUEST)),
         _ => None,
     }
 }

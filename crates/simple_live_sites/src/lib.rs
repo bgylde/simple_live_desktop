@@ -8,20 +8,61 @@ mod douyu;
 mod fields;
 mod http;
 mod huya;
+mod quality;
 pub mod share;
 
+pub use account::{
+    AccountError, AccountHub, AccountProfile, AccountSession, AccountState, BiliChatAuth,
+    LoginPoll, QrLogin, SealedAccountStore, SiteId, WebLoginSpec,
+};
 pub use douyin::{DirectoryCover, Douyin, DouyinChat, DouyinGuest};
-pub use douyu::Douyu;
-pub use douyu::cookie as douyu_cookie;
-pub use huya::{Huya, huya_channel};
+pub use douyu::{Douyu, DouyuAuth};
+pub use huya::{Huya, HuyaAuth, huya_channel};
+pub use quality::lower_playback_quality;
 
-use std::{fmt, sync::atomic::AtomicBool};
+use std::{fmt, sync::Arc, sync::atomic::AtomicBool};
 
-/// 这里只筛选站点声明的编码。实际格式、位深和硬件支持由视频解码器核验。
-pub(crate) fn supported_video_codec(codec: &str) -> bool {
-    ["h264", "avc", "avc1", "hevc", "h265", "hvc1", "hev1"]
-        .iter()
-        .any(|name| name.eq_ignore_ascii_case(codec))
+/// 按站点和可选已登录会话构造统一站点适配器。
+pub fn authenticated_site(site: SiteId, session: Option<AccountSession>) -> Arc<dyn LiveSite> {
+    match (site, session) {
+        (SiteId::Bilibili, Some(s)) if s.site() == SiteId::Bilibili => Arc::new(s),
+        (SiteId::Bilibili, _) => Arc::new(Bilibili),
+        (SiteId::Douyu, Some(s)) if s.site() == SiteId::Douyu => Arc::new(Douyu::with_session(s)),
+        (SiteId::Douyu, _) => Arc::new(Douyu),
+        (SiteId::Huya, Some(s)) if s.site() == SiteId::Huya => Arc::new(Huya::with_session(s)),
+        (SiteId::Huya, _) => Arc::new(Huya),
+        (SiteId::Douyin, Some(s)) if s.site() == SiteId::Douyin => {
+            Arc::new(Douyin::with_session(s))
+        }
+        (SiteId::Douyin, _) => Arc::new(Douyin::GUEST),
+    }
+}
+
+/// 只用于线路排序。实际格式、位深和硬件支持由解封装器与解码器核验。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum VideoCodec {
+    Avc,
+    Hevc,
+    Unknown,
+}
+
+impl VideoCodec {
+    /// 明确声明了不支持的编码时拒绝该线路，缺少声明能否播放由各站点决定。
+    fn declared(name: &str) -> Option<Self> {
+        if ["h264", "avc", "avc1"]
+            .iter()
+            .any(|s| name.eq_ignore_ascii_case(s))
+        {
+            Some(Self::Avc)
+        } else if ["hevc", "h265", "hvc1", "hev1"]
+            .iter()
+            .any(|s| name.eq_ignore_ascii_case(s))
+        {
+            Some(Self::Hevc)
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -37,6 +78,8 @@ pub struct Room {
     pub online: u64,
     pub live: bool,
     pub introduction: String,
+    /// 平台给出的本场直播开始时间，Unix 秒。只在请求结果中使用。
+    pub live_started_at: Option<i64>,
 }
 
 /// 按子分区扁平排列，父分区 ID 和名称用于分组显示。
@@ -65,6 +108,7 @@ pub struct Quality {
 pub struct Source {
     pub label: String,
     pub stream: player_net::LiveStream,
+    pub video_codec: VideoCodec,
 }
 
 /// 同一轮查询获得的开播数据。第一档为站点实际下发的档位。
@@ -76,6 +120,7 @@ pub struct Playback {
 
 /// 随进房响应传递的互动参数，只保留在当前会话，不写入房间元数据或历史。
 pub enum Interaction {
+    Bilibili(BiliChatAuth),
     Douyin(DouyinChat),
     DouyinFetch(DouyinGuest),
     Huya([u64; 3]),
@@ -159,6 +204,11 @@ pub trait LiveSite: Send + Sync {
     ) -> SiteResult<Page>;
     fn recommend(&self, page: u32, cancel: &AtomicBool) -> SiteResult<Page>;
     fn search(&self, keyword: &str, page: u32, cancel: &AtomicBool) -> SiteResult<Page>;
+    /// 主播搜索可返回未开播的房间，不能用直播间标题搜索代替。
+    fn search_anchors(&self, _: &str, _: u32, cancel: &AtomicBool) -> SiteResult<Page> {
+        http::check(cancel)?;
+        Err(SiteError::Unsupported)
+    }
     fn room_detail(&self, id: &str, cancel: &AtomicBool) -> SiteResult<Room>;
     /// 关注列表只需要开播状态。站点可省略额外的身份、头像等请求。
     fn live_status(&self, id: &str, cancel: &AtomicBool) -> SiteResult<bool> {
@@ -167,6 +217,10 @@ pub trait LiveSite: Send + Sync {
             return Err(SiteError::Malformed);
         }
         Ok(room.live)
+    }
+    /// 开播时长必须来自同一次状态查询，缺少开播时间时不追加请求。
+    fn follow_status(&self, id: &str, cancel: &AtomicBool) -> SiteResult<(bool, Option<i64>)> {
+        Ok((self.live_status(id, cancel)?, None))
     }
     /// 同一响应能提供多种数据的站点覆盖此方法，后续换档仍获取新地址。
     fn start_playback(&self, id: &str, cancel: &AtomicBool) -> SiteResult<Playback> {
@@ -200,6 +254,11 @@ pub trait LiveSite: Send + Sync {
     fn open_room(&self, id: &str, cancel: &AtomicBool) -> SiteResult<RoomEntry> {
         self.start_with_interaction(id, cancel)
             .map(|(playback, chat)| RoomEntry::Playable(playback, chat))
+    }
+    /// 仅供本次播放票据使用。若进房响应已授权其他档位，按原顺序附上对应线路。
+    /// 每条线路保留站点下发的 quality_id，禁止为填充这份列表发起额外请求。
+    fn open_ticket(&self, id: &str, cancel: &AtomicBool) -> SiteResult<(RoomEntry, Vec<Source>)> {
+        self.open_room(id, cancel).map(|entry| (entry, Vec::new()))
     }
     fn qualities(&self, room: &Room, cancel: &AtomicBool) -> SiteResult<Vec<Quality>>;
     fn streams(

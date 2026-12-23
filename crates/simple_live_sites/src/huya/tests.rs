@@ -3,6 +3,17 @@ use serde_json::json;
 
 const DOC: &str = include_str!("../../tests/fixtures/huya.html");
 
+#[test]
+fn anchor_search_uses_the_user_group_and_its_live_flag() {
+    let data = json!({"response":{"1":{"docs":[
+        {"room_id":7,"game_nick":"甲","gameLiveOn":false},
+        {"room_id":8,"game_nick":"乙","gameLiveOn":true}
+    ]}, "3":{"docs":[]}}});
+    let page = parse_listing(&data, 1, Some("1")).unwrap();
+    assert_eq!(page.rooms[1].anchor, "乙");
+    assert!(!page.rooms[0].live && page.rooms[1].live);
+}
+
 fn fixture_stream(doc: &str, id: u64) -> SiteResult<Value> {
     streaming(doc, &variable(doc, "var TT_ROOM_DATA")?, id)
 }
@@ -101,6 +112,8 @@ fn bounded_json_prefix_does_not_execute_script() {
     let stream = fixture_stream(DOC, 1234).unwrap();
     let q = playback::qualities(&stream).unwrap();
     assert_eq!(q.len(), 2);
+    let ids: Vec<_> = q.iter().map(|quality| quality.id.clone()).collect();
+    assert_eq!(crate::lower_playback_quality(SITE, "0", &ids), Some("2000"));
     let items = playback::sources(&stream, &q[1]).unwrap();
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].stream.quality_id(), "2000");
@@ -137,7 +150,22 @@ fn extra_huya_cdn_is_usable_without_broadening_redirects() {
     line["sCdnType"] = json!("CX");
     line["sFlvAntiCode"] = json!("wsTime=f4865700&amp;wsSecret=fixture");
     let quality = playback::qualities(&stream).unwrap().remove(0);
-    assert_eq!(playback::sources(&stream, &quality).unwrap().len(), 1);
+    let sources = playback::sources(&stream, &quality).unwrap();
+    assert_eq!(sources.len(), 1);
+    assert_eq!(sources[0].video_codec, crate::VideoCodec::Unknown);
+    for (name, expected) in [
+        ("264", crate::VideoCodec::Avc),
+        ("265", crate::VideoCodec::Hevc),
+        ("other", crate::VideoCodec::Unknown),
+    ] {
+        stream["data"][0]["gameStreamInfoList"][1]["sFlvAntiCode"] = json!(format!(
+            "wsTime=f4865700&amp;wsSecret=fixture&amp;codec={name}"
+        ));
+        assert_eq!(
+            playback::sources(&stream, &quality).unwrap()[0].video_codec,
+            expected
+        );
+    }
 }
 
 #[test]

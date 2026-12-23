@@ -6,6 +6,17 @@ fn fixture() -> Value {
 }
 
 #[test]
+fn anchor_search_excludes_replay_from_live_status() {
+    let data = json!({"code":0, "data":{"relateUser":[
+        {"anchorInfo":{"rid":11,"nickName":"甲","isLive":"1","roomType":0}},
+        {"anchorInfo":{"rid":12,"nickName":"乙","isLive":1,"roomType":1}}
+    ]}});
+    let page = listing(&data, 1, List::Anchors).unwrap();
+    assert_eq!(page.rooms[0].anchor, "甲");
+    assert!(page.rooms[0].live && !page.rooms[1].live);
+}
+
+#[test]
 fn pages_ignore_non_room_cards_and_convert_heat() {
     let f = fixture();
     let area = categories(&f["categories"]).unwrap();
@@ -507,6 +518,11 @@ fn explicit_hls_is_same_origin_deduplicated_and_behind_flv() {
     assert_eq!(tracks[0].1[1].stream.line_id(), "2");
     assert!(tracks[1].1[0].stream.is_hls());
     assert_eq!(tracks[1].1[0].stream.quality_id(), "0");
+    assert_eq!(tracks[0].1[0].video_codec, crate::VideoCodec::Unknown);
+    assert_eq!(tracks[0].1[1].video_codec, crate::VideoCodec::Avc);
+    assert_eq!(tracks[1].1[0].video_codec, crate::VideoCodec::Hevc);
+    let ids: Vec<_> = tracks.iter().map(|(q, _)| q.id.clone()).collect();
+    assert_eq!(crate::lower_playback_quality(SITE, "1", &ids), None);
     assert!(!format!("{tracks:?}").contains("private_fixture"));
     response["room"]["multirates"][2]["live_url"] =
         json!("https://fixture.douyucdn.cn/old.flv?deadline=1");

@@ -1,4 +1,4 @@
-//! 抖音公开房间的一次性访客上下文。只向同源的只读接口发送本次响应里的 ttwid。
+//! 抖音公开房间的一次性访客上下文。仅允许一个 ttwid，来自本次响应或用户显式配置。
 use super::{WEB, check_access, embedded, http, number, positive};
 use crate::{SiteError, SiteResult};
 use reqwest::{
@@ -34,8 +34,14 @@ fn session_cookie(headers: &HeaderMap) -> Option<HeaderValue> {
             .strip_prefix("ttwid=")
     });
     let value = values.next()?;
-    if values.next().is_some()
-        || value.is_empty()
+    if values.next().is_some() {
+        return None;
+    }
+    visitor_cookie(value)
+}
+
+pub(super) fn visitor_cookie(value: &str) -> Option<HeaderValue> {
+    if value.is_empty()
         || value.len() > 1024
         || !value
             .bytes()
@@ -43,21 +49,29 @@ fn session_cookie(headers: &HeaderMap) -> Option<HeaderValue> {
     {
         return None;
     }
-    let mut cookie = HeaderValue::from_str(&format!("ttwid={value}")).ok()?;
+    let raw = zeroize::Zeroizing::new(format!("ttwid={value}"));
+    let mut cookie = HeaderValue::from_str(&raw).ok()?;
     cookie.set_sensitive(true);
     Some(cookie)
 }
 
-pub(super) fn page(id: &str, cancel: &AtomicBool) -> SiteResult<(String, Option<HeaderValue>)> {
+pub(super) fn page(
+    id: &str,
+    cancel: &AtomicBool,
+    visitor: Option<&HeaderValue>,
+) -> SiteResult<(String, Option<HeaderValue>)> {
     positive(id)?;
     http::wait(cancel, async {
-        let response = http::client()?
+        let mut request = http::client()?
             .get(format!("{WEB}{id}"))
-            .header(header::REFERER, WEB)
-            .send()
-            .await
-            .map_err(http::network)?;
-        let cookie = session_cookie(response.headers());
+            .header(header::REFERER, WEB);
+        if let Some(cookie) = visitor {
+            request = request.header(header::COOKIE, cookie.clone());
+        }
+        let response = request.send().await.map_err(http::network)?;
+        let cookie = visitor
+            .cloned()
+            .or_else(|| session_cookie(response.headers()));
         let bytes = http::read_body(response, cancel).await?;
         Ok((
             String::from_utf8(bytes).map_err(|_| SiteError::Malformed)?,
@@ -67,7 +81,12 @@ pub(super) fn page(id: &str, cancel: &AtomicBool) -> SiteResult<(String, Option<
 }
 
 impl DouyinGuest {
-    pub(super) fn from_page(doc: &str, info: &Value, cookie: HeaderValue) -> Option<Self> {
+    pub(super) fn from_page(
+        doc: &str,
+        info: &Value,
+        cookie: HeaderValue,
+        allow_logged_in: bool,
+    ) -> Option<Self> {
         let room = &info["room"];
         let id = positive(room["id_str"].as_str()?).ok()?;
         if number(&room["status"]) != Some(2)
@@ -96,7 +115,9 @@ impl DouyinGuest {
         }
         let user = embedded(doc, "userStore").ok()?;
         let odin = &user["odin"];
-        if number(&odin["is_login"]).is_some_and(|v| v != 0) || odin["is_login"] == true {
+        let is_logged_in =
+            number(&odin["is_login"]).is_some_and(|v| v != 0) || odin["is_login"] == true;
+        if is_logged_in && !allow_logged_in {
             return None;
         }
         let visitor = positive(odin["user_unique_id"].as_str()?).ok()?;
@@ -116,7 +137,7 @@ impl DouyinGuest {
         {
             return Err(SiteError::InvalidInput);
         }
-        // 字段与 rust-srec 的公开 IM 握手及原房间协议对照。没有用户账号或浏览器 Cookie。
+        // 字段与 rust-srec 的公开 IM 握手及原房间协议对照。不携带用户账号及其他 Cookie。
         let response = self
             .client
             .get(FETCH)
@@ -190,11 +211,16 @@ mod tests {
         assert_eq!(cookie, "ttwid=public-test");
         let doc = r#"self.__pace_f.push([1,"2:{\"userStore\":{\"odin\":{\"is_login\":0,\"user_unique_id\":\"41\"}}}"])"#;
         let mut info = serde_json::json!({"room":{"status":2,"id_str":"67"}});
-        let read = |v: &Value| DouyinGuest::from_page(doc, v, cookie.clone());
+        let read = |v: &Value| DouyinGuest::from_page(doc, v, cookie.clone(), false);
         assert_eq!(
             format!("{:?}", read(&info).unwrap()),
             "DouyinGuest([redacted])"
         );
+        // 登录态页面只有在 allow_logged_in == true 时才建立抓取会话。
+        let logged_doc = r#"self.__pace_f.push([1,"2:{\"userStore\":{\"odin\":{\"is_login\":1,\"user_unique_id\":\"41\"}}}"])"#;
+        let clean_info = serde_json::json!({"room":{"status":2,"id_str":"67"}});
+        assert!(DouyinGuest::from_page(logged_doc, &clean_info, cookie.clone(), false).is_none());
+        assert!(DouyinGuest::from_page(logged_doc, &clean_info, cookie.clone(), true).is_some());
         info["im_info"] = serde_json::json!({"room_id":"89"});
         assert!(read(&info).is_none());
         info["im_info"] = serde_json::json!({"need_sign":true});

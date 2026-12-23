@@ -1,0 +1,15 @@
+<resources>
+    <style name="LiveTheme" parent="android:style/Theme.Material.NoActionBar.Fullscreen">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowBackground">#0A111F</item>
+        <item name="android:colorAccent">#53CDFF</item>
+        <item name="android:alertDialogTheme">@style/LiveDialog</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowActionModeOverlay">true</item>
+    </style>
+    <style name="LiveDialog" parent="android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#67D5FF</item>
+        <item name="android:colorBackgroundFloating">#142338</item>
+        <item name="android:colorControlHighlight">#3A82A6</item>
+    </style>
+</resources>

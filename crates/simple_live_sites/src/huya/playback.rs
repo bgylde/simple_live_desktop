@@ -1,5 +1,5 @@
 use super::{WEB, array, number, text};
-use crate::{Quality, SiteError, SiteResult, Source, http};
+use crate::{Quality, SiteError, SiteResult, Source, VideoCodec, http};
 use player_net::LiveStream;
 use reqwest::Url;
 use serde_json::{Value, json};
@@ -101,6 +101,15 @@ fn source(line: &Value, ratio: &str, index: usize) -> SiteResult<Source> {
     if ratio != "0" {
         parsed.query_pairs_mut().append_pair("ratio", ratio);
     }
+    // 模板展开时显式请求 264。完整的旧式线路可能没有编码信息，不能根据档位猜测。
+    let video_codec = parsed.query_pairs().find(|(key, _)| key == "codec").map_or(
+        VideoCodec::Unknown,
+        |(_, value)| match value.as_ref() {
+            "264" => VideoCodec::Avc,
+            "265" => VideoCodec::Hevc,
+            _ => VideoCodec::Unknown,
+        },
+    );
     let data = json!({
         "url":parsed.as_str(),
         "headers":{"User-Agent":http::USER_AGENT,"Referer":WEB},
@@ -122,6 +131,7 @@ fn source(line: &Value, ratio: &str, index: usize) -> SiteResult<Source> {
     Ok(Source {
         label: format!("线路 {index}"),
         stream,
+        video_codec,
     })
 }
 

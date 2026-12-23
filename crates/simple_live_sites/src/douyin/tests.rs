@@ -1,5 +1,26 @@
 use super::*;
 
+#[test]
+fn custom_ttwid_is_scoped_to_a_single_visitor() {
+    assert!(Douyin::GUEST.ttwid.is_none());
+    for raw in ["one%7Ctwo", "ttwid=one%7Ctwo"] {
+        let visitor = Douyin::with_ttwid(raw.as_bytes().to_vec()).unwrap();
+        let field = visitor.ttwid.unwrap();
+        assert!(field.is_sensitive());
+        assert_eq!(field, "ttwid=one%7Ctwo");
+    }
+    for raw in [
+        "",
+        "ttwid=",
+        "sessionid=test",
+        "ttwid=test; x=1",
+        "a\r\nb",
+        "a b",
+    ] {
+        assert!(Douyin::with_ttwid(raw.as_bytes().to_vec()).is_err());
+    }
+}
+
 // 只保留解析必需的字段，避免保存线上访客身份、签名地址和完整网页。
 fn frame(value: Value) -> String {
     let payload = serde_json::to_string(&format!("2:[\"$\",{value}]\n")).unwrap();
@@ -612,8 +633,15 @@ fn interaction_is_bound_to_the_exact_playback_room_and_is_optional() {
     info["im_info"] = json!({"im_push_url":url,"room_id":456});
     let doc = frame(json!({"roomStore":{"roomInfo":info}}));
     let parsed = room_info(&doc, 123).unwrap();
-    let (video, chat) = with_interaction(&parsed).unwrap();
+    let (video, chat, additional) = with_interaction(&parsed).unwrap();
     assert_eq!(video.room.id, "123");
+    assert_eq!(
+        additional
+            .iter()
+            .map(|s| s.stream.quality_id())
+            .collect::<Vec<_>>(),
+        ["sd", "origin"]
+    );
     let chat = chat.unwrap();
     assert_eq!(chat.as_str(), url);
     assert_eq!(format!("{chat:?}"), "DouyinChat([redacted])");
@@ -629,7 +657,7 @@ fn interaction_is_bound_to_the_exact_playback_room_and_is_optional() {
         json!({"websocketKey":["im_push_url",url]}),
     ] {
         info["im_info"] = untrusted;
-        let (video, optional) = with_interaction(&info).unwrap();
+        let (video, optional, _) = with_interaction(&info).unwrap();
         assert!(!video.sources.is_empty());
         assert!(optional.is_none());
     }
@@ -642,8 +670,58 @@ fn interaction_is_bound_to_the_exact_playback_room_and_is_optional() {
     assert_eq!(with_interaction(&info).err(), Some(SiteError::Offline));
     let stop = AtomicBool::new(true);
     assert_eq!(
-        Douyin.start_with_interaction("123", &stop).err(),
+        Douyin::GUEST.start_with_interaction("123", &stop).err(),
         Some(SiteError::Cancelled)
+    );
+    assert_eq!(
+        Douyin::GUEST.open_ticket("123", &stop).err(),
+        Some(SiteError::Cancelled)
+    );
+}
+
+#[test]
+fn ticket_retains_only_authorized_lines_in_the_original_order() {
+    let mut info = stream_info();
+    info["web_rid"] = "123".into();
+    let path = sdk_path(&info).unwrap().unwrap();
+    let raw = &mut info.pointer_mut(path).unwrap()["stream_data"];
+    *raw = serde_json::from_str(raw.as_str().unwrap()).unwrap();
+    raw["data"]["origin"]["login_required"] = true.into();
+    let sd = &mut raw["data"]["sd"];
+    sd["main"]["hls"] = "https://pull.douyincdn.com/live/s.m3u8?sign=example".into();
+    sd["backup"] = json!({
+        "flv": "https://pull.douyincdn.com/live/stale.flv?expire=1",
+        "sdk_params": {"VCodec": "h264"}
+    });
+    let (playback, _, extra) = with_interaction(&info).unwrap();
+    let ids: Vec<_> = playback.qualities.iter().map(|q| q.id.clone()).collect();
+    assert_eq!(crate::lower_playback_quality(SITE, "hd", &ids), Some("sd"));
+    assert_eq!(crate::lower_playback_quality(SITE, "origin", &ids), None);
+    assert_eq!(
+        playback
+            .qualities
+            .iter()
+            .map(|q| q.id.as_str())
+            .collect::<Vec<_>>(),
+        ["hd", "sd"]
+    );
+    assert_eq!(playback.sources.len(), 2);
+    assert!(
+        playback
+            .sources
+            .iter()
+            .all(|s| s.stream.quality_id() == "hd")
+    );
+    assert_eq!(extra.len(), 2);
+    assert!(extra.iter().all(|s| s.stream.quality_id() == "sd"));
+    assert!(!extra[0].stream.is_hls());
+    assert!(extra[1].stream.is_hls());
+    assert_eq!(extra[1].stream.line_id(), "2");
+    assert!(!format!("{extra:?}").contains("sign="));
+    info["room"]["verify_center_decision_conf"] = json!({});
+    assert_eq!(
+        with_interaction(&info).err(),
+        Some(SiteError::VerificationRequired)
     );
 }
 
@@ -659,7 +737,13 @@ fn h264_ordering_expiry_and_redaction() {
     assert_eq!(result[0].1[1].stream.quality_id(), "hd");
     assert!(!format!("{result:?}").contains("sign="));
     assert_eq!(
-        source("https://pull.douyincdn.com/live/x.flv?expire=1", "hd", 1).unwrap_err(),
+        source(
+            "https://pull.douyincdn.com/live/x.flv?expire=1",
+            "hd",
+            1,
+            VideoCodec::Unknown
+        )
+        .unwrap_err(),
         SiteError::Expired
     );
     for url in [
@@ -668,7 +752,7 @@ fn h264_ordering_expiry_and_redaction() {
         "https://name@pull.douyincdn.com/live/a.flv",
         "https://pull.douyincdn.com/live/a.mpd",
     ] {
-        assert!(source(url, "hd", 1).is_err());
+        assert!(source(url, "hd", 1, VideoCodec::Unknown).is_err());
     }
 }
 
@@ -750,13 +834,15 @@ fn mixed_codec_prefers_usable_avc_and_never_invents_a_fallback() {
     let result = initial(&info).unwrap();
     assert_eq!(result.qualities.len(), 1);
     assert_eq!(result.sources.len(), 2);
+    assert_eq!(result.sources[0].video_codec, VideoCodec::Avc);
+    assert_eq!(result.sources[1].video_codec, VideoCodec::Hevc);
     assert_eq!(
         result.sources[0].stream,
-        source(backup, "hd", 1).unwrap().stream
+        source(backup, "hd", 1, VideoCodec::Avc).unwrap().stream
     );
     assert_eq!(
         result.sources[1].stream,
-        source(main, "hd", 2).unwrap().stream
+        source(main, "hd", 2, VideoCodec::Hevc).unwrap().stream
     );
     info.pointer_mut(path).unwrap()["stream_data"]["data"]["hd"]["backup"]["login_required"] =
         true.into();
@@ -767,7 +853,7 @@ fn mixed_codec_prefers_usable_avc_and_never_invents_a_fallback() {
         assert_eq!(result.sources.len(), 1);
         assert_eq!(
             result.sources[0].stream,
-            source(main, "hd", 1).unwrap().stream
+            source(main, "hd", 1, VideoCodec::Hevc).unwrap().stream
         );
     }
     info.pointer_mut(path).unwrap()["stream_data"]["data"]["hd"]["main"]["is_paid"] = true.into();
@@ -808,7 +894,7 @@ fn expired_avc_does_not_preempt_live_hevc_and_restrictions_take_priority() {
         assert_eq!(session.sources.len(), 1);
         assert_eq!(
             session.sources[0].stream,
-            source(fresh, "hd", 1).unwrap().stream
+            source(fresh, "hd", 1, VideoCodec::Unknown).unwrap().stream
         );
 
         info.pointer_mut(path).unwrap()["stream_data"]["data"]["hd"][hevc]["flv"] =
@@ -862,7 +948,13 @@ fn public_flv_sources_pin_initial_and_redirect_domains() {
             .with_public_cdn(&["douyinliving.com", "douyincdn.com"])
             .unwrap();
         for scheme in ["http", "https"] {
-            let candidate = source(&format!("{scheme}://{path}"), "hd", index).unwrap();
+            let candidate = source(
+                &format!("{scheme}://{path}"),
+                "hd",
+                index,
+                VideoCodec::Unknown,
+            )
+            .unwrap();
             assert_eq!(candidate.stream, allowed);
             assert_ne!(candidate.stream, initial);
         }
@@ -877,7 +969,7 @@ fn public_flv_sources_pin_initial_and_redirect_domains() {
         "https://node.douyincdn.com/live/f.flv#fragment",
         "//node.douyincdn.com/live/f.flv",
     ] {
-        assert!(source(bad, "hd", 1).is_err());
+        assert!(source(bad, "hd", 1, VideoCodec::Unknown).is_err());
     }
 }
 
@@ -885,11 +977,11 @@ fn public_flv_sources_pin_initial_and_redirect_domains() {
 fn invalid_input_and_cancellation_do_no_io() {
     let cancel = AtomicBool::new(false);
     assert_eq!(
-        Douyin.recommend(0, &cancel).err(),
+        Douyin::GUEST.recommend(0, &cancel).err(),
         Some(SiteError::InvalidInput)
     );
     assert_eq!(
-        Douyin.search(" ", 1, &cancel).err(),
+        Douyin::GUEST.search(" ", 1, &cancel).err(),
         Some(SiteError::InvalidInput)
     );
     assert_eq!(
@@ -897,27 +989,36 @@ fn invalid_input_and_cancellation_do_no_io() {
         Some(SiteError::InvalidInput)
     );
     assert_eq!(
-        Douyin.room_detail("3/../5", &cancel).err(),
+        Douyin::GUEST.room_detail("3/../5", &cancel).err(),
         Some(SiteError::InvalidInput)
     );
     let stop = AtomicBool::new(true);
-    assert_eq!(Douyin.categories(&stop).err(), Some(SiteError::Cancelled));
     assert_eq!(
-        Douyin.room_detail("1", &stop).err(),
-        Some(SiteError::Cancelled)
-    );
-    assert_eq!(Douyin.recommend(1, &stop).err(), Some(SiteError::Cancelled));
-    assert_eq!(Douyin.recommend(2, &stop).err(), Some(SiteError::Cancelled));
-    assert_eq!(
-        Douyin.search("音乐", 2, &stop).err(),
+        Douyin::GUEST.categories(&stop).err(),
         Some(SiteError::Cancelled)
     );
     assert_eq!(
-        Douyin.start_playback("1", &stop).err(),
+        Douyin::GUEST.room_detail("1", &stop).err(),
         Some(SiteError::Cancelled)
     );
     assert_eq!(
-        Douyin.start_playback("../a", &cancel).err(),
+        Douyin::GUEST.recommend(1, &stop).err(),
+        Some(SiteError::Cancelled)
+    );
+    assert_eq!(
+        Douyin::GUEST.recommend(2, &stop).err(),
+        Some(SiteError::Cancelled)
+    );
+    assert_eq!(
+        Douyin::GUEST.search("音乐", 2, &stop).err(),
+        Some(SiteError::Cancelled)
+    );
+    assert_eq!(
+        Douyin::GUEST.start_playback("1", &stop).err(),
+        Some(SiteError::Cancelled)
+    );
+    assert_eq!(
+        Douyin::GUEST.start_playback("../a", &cancel).err(),
         Some(SiteError::InvalidInput)
     );
 }
@@ -970,7 +1071,8 @@ fn public_room_stream_data_is_a_reference_not_a_signed_payload() {
         source(
             "http://fixture.douyinliving.com.invalid/live/f.flv",
             "hd",
-            1
+            1,
+            VideoCodec::Unknown
         )
         .is_err()
     );
@@ -978,7 +1080,8 @@ fn public_room_stream_data_is_a_reference_not_a_signed_payload() {
         source(
             "https://fixture.douyinliving.com/x.flv?wsTime=1&expire=4102444800",
             "hd",
-            1
+            1,
+            VideoCodec::Unknown
         )
         .unwrap_err(),
         SiteError::Expired
@@ -1059,10 +1162,10 @@ fn public_directory_first_page() {
             page.has_more
         );
     };
-    check(Douyin.recommend(1, &stop).unwrap());
-    let cats = Douyin.categories(&stop).unwrap();
+    check(Douyin::GUEST.recommend(1, &stop).unwrap());
+    let cats = Douyin::GUEST.categories(&stop).unwrap();
     check(
-        Douyin
+        Douyin::GUEST
             .category_rooms(cats.first().expect("no partitions"), 1, &stop)
             .unwrap(),
     );
@@ -1071,7 +1174,9 @@ fn public_directory_first_page() {
 #[test]
 #[ignore = "单次公开推荐页结构核对。只输出字段计数，不访问脚本和房间"]
 fn public_directory_shape() -> SiteResult<()> {
-    Douyin.recommend(1, &AtomicBool::new(false)).map(|_| ())
+    Douyin::GUEST
+        .recommend(1, &AtomicBool::new(false))
+        .map(|_| ())
 }
 
 pub(super) fn directory_shape(doc: &str, page: &Page, partition: u64, kind: u64) -> SiteResult<()> {
@@ -1131,7 +1236,7 @@ pub(super) fn directory_shape(doc: &str, page: &Page, partition: u64, kind: u64)
 #[ignore = "单次匿名检查推荐第二页。遇到验证或拒绝时只报告状态，不重试"]
 fn public_directory_next_page() {
     let stop = AtomicBool::new(false);
-    match Douyin.recommend(2, &stop) {
+    match Douyin::GUEST.recommend(2, &stop) {
         Ok(page) => eprintln!("cards={} more={}", page.rooms.len(), page.has_more),
         Err(
             e @ (SiteError::Forbidden | SiteError::RateLimited | SiteError::VerificationRequired),
@@ -1144,14 +1249,14 @@ fn public_directory_next_page() {
 #[ignore = "真实续载要求首批可继续且第二批有新房间。站点拒绝即失败，不重试"]
 fn public_directory_continuation() -> SiteResult<()> {
     let stop = AtomicBool::new(false);
-    check_continuation(|page| Douyin.recommend(page, &stop))
+    check_continuation(|page| Douyin::GUEST.recommend(page, &stop))
 }
 
 #[test]
 #[ignore = "显式单独检查首个公开父分区的前两批，必须有真实增量"]
 fn public_category_continuation() -> SiteResult<()> {
     let stop = AtomicBool::new(false);
-    let categories = Douyin.categories(&stop)?;
+    let categories = Douyin::GUEST.categories(&stop)?;
     eprintln!(
         "categories={} parents={}",
         categories.len(),
@@ -1164,7 +1269,7 @@ fn public_category_continuation() -> SiteResult<()> {
         .iter()
         .find(|item| item.id == item.parent_id && item.id != RECOMMENDED)
         .ok_or(SiteError::NotFound)?;
-    check_continuation(|page| Douyin.category_rooms(category, page, &stop))
+    check_continuation(|page| Douyin::GUEST.category_rooms(category, page, &stop))
 }
 
 fn check_continuation(load: impl Fn(u32) -> SiteResult<Page>) -> SiteResult<()> {
@@ -1189,7 +1294,7 @@ fn check_continuation(load: impl Fn(u32) -> SiteResult<Page>) -> SiteResult<()> 
 #[test]
 #[ignore = "单次公开直播搜索，只输出状态与数量，不访问房间或重试"]
 fn public_search_first_page() -> SiteResult<()> {
-    let page = Douyin.search("音乐", 1, &AtomicBool::new(false))?;
+    let page = Douyin::GUEST.search("音乐", 1, &AtomicBool::new(false))?;
     eprintln!("search_cards={} more={}", page.rooms.len(), page.has_more);
     assert!(!page.rooms.is_empty());
     Ok(())
@@ -1201,7 +1306,7 @@ fn public_flv_header() {
     use std::sync::Arc;
     let id = std::env::var("SIMPLE_LIVE_DESKTOP_DOUYIN_ROOM").expect("请显式指定公开房间");
     let stop = Arc::new(AtomicBool::new(false));
-    let (session, chat) = Douyin
+    let (session, chat) = Douyin::GUEST
         .start_with_interaction(&id, &stop)
         .unwrap_or_else(|e| panic!("playback={}", e.kind()));
     eprintln!(
@@ -1251,33 +1356,36 @@ fn douyin_public() {
         }
     }
     let stop = Arc::new(AtomicBool::new(false));
-    if let Some(cats) = report("categories", Douyin.categories(&stop)) {
+    if let Some(cats) = report("categories", Douyin::GUEST.categories(&stop)) {
         eprintln!("categories={}", cats.len());
         assert!(!cats.is_empty());
-        if let Some(page) = report("partition", Douyin.category_rooms(&cats[0], 1, &stop)) {
+        if let Some(page) = report(
+            "partition",
+            Douyin::GUEST.category_rooms(&cats[0], 1, &stop),
+        ) {
             eprintln!("partition={}", page.rooms.len());
         }
     }
-    if let Some(page) = report("recommended", Douyin.recommend(1, &stop)) {
+    if let Some(page) = report("recommended", Douyin::GUEST.recommend(1, &stop)) {
         eprintln!("recommended={}", page.rooms.len());
     }
-    if let Some(page) = report("search", Douyin.search("音乐", 1, &stop)) {
+    if let Some(page) = report("search", Douyin::GUEST.search("音乐", 1, &stop)) {
         eprintln!("search={}", page.rooms.len());
     }
     let id =
         std::env::var("SIMPLE_LIVE_DESKTOP_DOUYIN_ROOM").unwrap_or_else(|_| "416144012050".into());
-    let Some(room) = report("detail", Douyin.room_detail(&id, &stop)) else {
+    let Some(room) = report("detail", Douyin::GUEST.room_detail(&id, &stop)) else {
         return;
     };
     eprintln!("detail=ok live={}", room.live);
     if !room.live {
         return;
     }
-    let Some(q) = report("qualities", Douyin.qualities(&room, &stop)) else {
+    let Some(q) = report("qualities", Douyin::GUEST.qualities(&room, &stop)) else {
         return;
     };
     eprintln!("qualities={}", q.len());
-    let Some(lines) = report("streams", Douyin.streams(&room, &q[0], &stop)) else {
+    let Some(lines) = report("streams", Douyin::GUEST.streams(&room, &q[0], &stop)) else {
         return;
     };
     eprintln!("streams={}", lines.len());

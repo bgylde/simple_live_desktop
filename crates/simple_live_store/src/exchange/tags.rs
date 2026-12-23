@@ -2,6 +2,9 @@
 use super::*;
 use std::collections::HashSet;
 
+#[cfg(test)]
+mod tests;
+
 #[derive(PartialEq, Eq)]
 pub(super) struct Group {
     id: String,
@@ -13,11 +16,91 @@ pub(super) struct Plan {
     pub(super) groups: Vec<Group>,
     pub(super) standalone: bool,
     additions: usize,
-    changes: usize,
+    merge_updates: usize,
+    insertable: usize,
+    extendable: usize,
+    overlay_updates: usize,
     pub(super) removals: usize,
 }
 
 impl Plan {
+    pub(super) fn merge_updates(&self) -> usize {
+        self.merge_updates
+    }
+
+    pub(super) fn has_changes(&self, policy: Policy) -> bool {
+        self.changes(policy) != 0
+    }
+
+    fn changes(&self, policy: Policy) -> usize {
+        match policy {
+            // 联合导入只给本次新增的关注分组，这些关注已在主列表计数。
+            Policy::Add if self.standalone => self.insertable + self.extendable,
+            Policy::Add => self.insertable,
+            Policy::Overlay if self.groups.is_empty() => 0,
+            Policy::Overlay => self.additions + self.overlay_updates + self.removals,
+            Policy::Merge | Policy::ReplaceConflicts => self.additions + self.merge_updates,
+        }
+    }
+
+    fn combine(
+        &mut self,
+        db: &Connection,
+        rows: &mut Preview,
+        mut local: Vec<Group>,
+    ) -> Result<()> {
+        self.standalone = false;
+        if self.groups.is_empty() {
+            return Ok(());
+        }
+        // 显式成员优先。不能先用冲突的内嵌标签写入再改回，否则重放同一份数据会
+        // 生成多余的空组、挪动成员顺序并消耗撤销。未列出的成员仍沿用内嵌标签。
+        let explicit: HashMap<_, _> = self
+            .groups
+            .iter()
+            .flat_map(|g| g.members.iter().map(move |user| (user, &g.name)))
+            .collect();
+        for change in &mut rows.changes {
+            let user = format!("{}_{}", change.site, change.room_id);
+            if let Some(&tag) = explicit.get(&user) {
+                change.fields.tag = Some(tag.clone());
+                if let Some(old) = &change.old {
+                    change.merge = preview::updates(db, old, &change.fields)?;
+                }
+            }
+        }
+        let count = rows.changes.len();
+        rows.changes.retain(|c| c.old.as_ref() != Some(&c.fields));
+        let unchanged = count - rows.changes.len();
+        rows.conflicts -= unchanged;
+        rows.skipped += unchanged;
+        rows.breakdown.unchanged += unchanged;
+
+        // 关注表不变时，联合覆盖会补回仍在关注、但分组文件未列出的成员。
+        // 只在比较时排除这些成员及仅由它们形成的组，带空组的来源仍能正常覆盖。
+        if rows.overlay_removals != Some(0)
+            || !rows.changes.is_empty()
+            || !self.has_changes(Policy::Overlay)
+        {
+            return Ok(());
+        }
+        let favorites = db.prepare(
+            "SELECT user_id FROM favorite_members m JOIN favorites f ON m.user_id=f.site||'_'||f.room_id",
+        )?.query_map([], |row| row.get::<_, String>(0))?.collect::<rusqlite::Result<HashSet<_>>>()?;
+        let names: HashSet<_> = self.groups.iter().map(|g| &g.name).collect();
+        local.retain_mut(|g| {
+            let was_empty = g.members.is_empty();
+            g.members
+                .retain(|user| explicit.contains_key(user) || !favorites.contains(user));
+            was_empty || !g.members.is_empty() || names.contains(&g.name)
+        });
+        if local == self.groups {
+            self.overlay_updates = 0;
+            self.removals = 0;
+        }
+        Ok(())
+    }
+
     // 仅新增时先写标签，避免导入关注时为同名分组生成另一枚 ID。
     pub(super) fn add_missing_groups(&self, db: &Connection) -> Result<()> {
         let mut insert = db.prepare("INSERT OR IGNORE INTO favorite_tags(id,tag) VALUES(?,?)")?;
@@ -51,7 +134,7 @@ fn groups(db: &Connection) -> Result<Vec<Group>> {
     Ok(result)
 }
 
-fn parse_groups(data: &[u8]) -> Result<Vec<Group>> {
+fn parse_groups(data: &[u8]) -> Result<(Vec<Group>, usize)> {
     let mut groups: Vec<Group> = vec![];
     let mut names = HashMap::new();
     let mut ids = HashSet::new();
@@ -80,7 +163,8 @@ fn parse_groups(data: &[u8]) -> Result<Vec<Group>> {
             }
         }
     }
-    Ok(groups)
+    let duplicates = ids.len() - groups.len();
+    Ok((groups, duplicates))
 }
 
 impl Store {
@@ -123,42 +207,121 @@ impl Store {
     }
 
     pub fn preview_tags(&self, data: &[u8]) -> Result<Preview> {
-        let groups = parse_groups(data)?;
+        self.preview_groups(data, None)
+    }
+
+    /// 本机标签编辑器保存完整顺序。只允许基于当前快照的编辑，不能用旧页面覆盖同步结果。
+    pub fn save_local_tags(&mut self, expected: &[u8], data: &[u8]) -> Result<()> {
+        let plan = self.preview_tags(data)?;
+        ensure!(plan.duplicates() == 0, "标签名重复");
+        ensure!(
+            self.export_for_preview(&plan)?.0 == expected,
+            "本地标签已更改"
+        );
+        if data != b"[]" {
+            self.apply_sync(plan, true)?;
+            return Ok(());
+        }
+
+        // 只有明确编辑到空数组才允许删除最后一组。同步和文件导入继续拒绝空覆盖。
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        ensure!(revision(&tx)? == plan.revision, "本地标签已更改");
+        if expected != b"[]" {
+            reset_log(&tx)?;
+            snapshot(&tx)?;
+            let changes = tx.execute("DELETE FROM favorite_tags", [])?;
+            tx.execute("INSERT INTO undo_tags_ready VALUES(1,?)", [changes])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn preview_groups(&self, data: &[u8], favorites: Option<&mut Preview>) -> Result<Preview> {
+        let (groups, duplicates) = parse_groups(data)?;
         let tx = self.db.unchecked_transaction()?;
-        let local: HashMap<_, _> = self::groups(&tx)?
-            .into_iter()
-            .map(|group| (group.name.clone(), group))
+        let local = self::groups(&tx)?;
+        let names: HashMap<_, _> = local.iter().map(|g| (g.name.as_str(), g)).collect();
+        let ids: HashSet<_> = local.iter().map(|g| g.id.as_str()).collect();
+        let owners: HashMap<_, _> = local
+            .iter()
+            .flat_map(|g| g.members.iter().map(move |user| (user, g.name.as_str())))
             .collect();
-        let added = groups
-            .iter()
-            .filter(|g| !local.contains_key(&g.name))
-            .count();
-        let skipped = groups
-            .iter()
-            .filter(|g| local.get(&g.name) == Some(g))
-            .count();
+        let mut added = 0;
+        let mut skipped = 0;
+        let mut merge_updates = 0;
+        let mut insertable = 0;
+        let mut extendable = 0;
+        for group in &groups {
+            let Some(&before) = names.get(group.name.as_str()) else {
+                added += 1;
+                // 仅新增不抢占已有 ID。普通合并会给重键的本地组重新分配 ID。
+                if !ids.contains(group.id.as_str()) {
+                    insertable += 1;
+                }
+                continue;
+            };
+            if before == group {
+                skipped += 1;
+                continue;
+            }
+            // 合并按来源指定的成员逐一分配，既不排序也不删除未提及的成员。
+            // “全部”与 assign 一致，代表取消分组。
+            let target = (group.name != "全部").then_some(group.name.as_str());
+            if before.id != group.id
+                || group
+                    .members
+                    .iter()
+                    .any(|u| owners.get(u).copied() != target)
+            {
+                merge_updates += 1;
+            }
+            if group.members.iter().any(|u| !owners.contains_key(u)) {
+                extendable += 1;
+            }
+        }
         let conflicts = groups.len() - added - skipped;
         let removals = local.len() - (groups.len() - added);
+        // 仅分组顺序不同时，显式覆盖仍会按来源重建顺序。
+        let overlay_updates = if added == 0 && conflicts == 0 && removals == 0 {
+            groups.iter().zip(&local).filter(|(a, b)| a != b).count()
+        } else {
+            conflicts
+        };
+        let mut plan = Plan {
+            groups,
+            standalone: true,
+            additions: added,
+            merge_updates,
+            insertable,
+            extendable,
+            overlay_updates,
+            removals,
+        };
+        if let Some(rows) = favorites {
+            ensure!(rows.revision == revision(&tx)?, "数据库已改变，请重新预览");
+            plan.combine(&tx, rows, local)?;
+        }
         let preview = Preview {
             added,
             conflicts,
-            skipped,
-            upload_removals: Some(added),
+            skipped: skipped + duplicates,
+            breakdown: Breakdown {
+                duplicates,
+                unchanged: skipped,
+                ..Breakdown::default()
+            },
+            upload_removals: Some(added + duplicates),
             history: false,
             source: Source::Snapshot,
             session: self.session.clone(),
             revision: revision(&tx)?,
             changes: vec![],
             keywords: None,
-            overlay_removals: (!groups.is_empty()).then_some(removals),
+            overlay_removals: (!plan.groups.is_empty()).then_some(removals),
             keep: vec![],
-            tags: Some(Plan {
-                groups,
-                standalone: true,
-                additions: added,
-                changes: added + conflicts,
-                removals,
-            }),
+            tags: Some(plan),
         };
         tx.commit()?;
         Ok(preview)
@@ -167,15 +330,8 @@ impl Store {
     /// 对同时收到的关注和标签只生成一次确认和一个撤销点。
     pub fn preview_favorites_with_tags(&self, favorites: &[u8], tags: &[u8]) -> Result<Preview> {
         let mut preview = self.preview_data(favorites, false)?;
-        let tag_preview = self.preview_tags(tags)?;
-        ensure!(
-            preview.revision == tag_preview.revision,
-            "数据库已改变，请重新预览"
-        );
-        preview.tags = tag_preview.tags.map(|plan| Plan {
-            standalone: false,
-            ..plan
-        });
+        let tag_preview = self.preview_groups(tags, Some(&mut preview))?;
+        preview.tags = tag_preview.tags;
         Ok(preview)
     }
 }
@@ -189,7 +345,8 @@ pub(super) fn assign(db: &Connection, user: &str, tag: &str) -> Result<()> {
             .execute([tag])?;
         db.prepare_cached(
             "INSERT INTO favorite_members(user_id,tag) VALUES(?,?)
-            ON CONFLICT(user_id) DO UPDATE SET tag=excluded.tag",
+            ON CONFLICT(user_id) DO UPDATE SET tag=excluded.tag
+            WHERE favorite_members.tag!=excluded.tag",
         )?
         .execute([user, tag])?;
     }
@@ -215,11 +372,7 @@ pub(super) fn apply(db: &Connection, plan: Option<Plan>, policy: Policy) -> Resu
     let mut changes = 0;
     if let Some(plan) = plan {
         let overlay = policy == Policy::Overlay && !plan.groups.is_empty();
-        changes = match policy {
-            Policy::Add => plan.additions,
-            Policy::Overlay if overlay => plan.changes + plan.removals,
-            _ => plan.changes,
-        };
+        changes = plan.changes(policy);
         // 标签快照有时只有空标签或缺失部分成员。联合覆盖时保留随关注传来的内嵌标签。
         let fallback = if overlay && !plan.standalone {
             db.prepare("SELECT user_id,tag FROM favorite_members m JOIN favorites f ON m.user_id=f.site||'_'||f.room_id")?
@@ -238,8 +391,12 @@ pub(super) fn apply(db: &Connection, plan: Option<Plan>, policy: Policy) -> Resu
                     "UPDATE favorite_tags SET id=lower(hex(randomblob(16))) WHERE id=? AND tag!=?",
                 )?
                 .execute([&group.id, &group.name])?;
-                db.prepare_cached("INSERT INTO favorite_tags(id,tag) VALUES(?,?) ON CONFLICT(tag) DO UPDATE SET id=excluded.id")?
-                    .execute([&group.id,&group.name])?;
+                db.prepare_cached(
+                    "INSERT INTO favorite_tags(id,tag) VALUES(?,?)
+                     ON CONFLICT(tag) DO UPDATE SET id=excluded.id
+                     WHERE favorite_tags.id!=excluded.id",
+                )?
+                .execute([&group.id, &group.name])?;
             }
             for member in group.members {
                 if policy == Policy::Add {

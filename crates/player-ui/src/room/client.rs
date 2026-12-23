@@ -167,6 +167,9 @@ impl PlayerHost {
                 }
                 use simple_live_sites::Interaction as Params;
                 let chat = match (station.room.site.as_str(), station.chat_params.as_ref()) {
+                    ("bilibili", Some(Params::Bilibili(auth))) => {
+                        Some(Chat::bilibili_auth(&station.room.id, auth))
+                    }
                     ("bilibili", _) => Some(Chat::connect(&station.room.id)),
                     ("huya", Some(Params::Huya(channel))) => {
                         Some(Chat::huya_channel(&station.room.id, *channel))

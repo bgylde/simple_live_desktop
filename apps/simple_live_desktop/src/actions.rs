@@ -53,7 +53,10 @@ impl Home {
             w.set_window_title(APP_NAME);
         }
         if matches!(action, Action::SubmitQuery)
-            && (self.input.composing() || self.form.editing() || self.remote.field.is_some())
+            && (self.input.composing()
+                || self.form.editing()
+                || self.remote.field.is_some()
+                || self.account.cookie_editing())
         {
             return;
         }
@@ -85,6 +88,13 @@ impl Home {
             self.resolving.cancel();
             self.notice = None;
         }
+        if self.account.cookie_editing() && matches!(action, Action::Back) {
+            self.close_cookie_dialog();
+            return;
+        }
+        if !matches!(action, Action::Account(_)) {
+            self.close_cookie_dialog();
+        }
         if !matches!(action, Action::Remote(_)) {
             self.close_remote_editor();
         }
@@ -113,7 +123,7 @@ impl Home {
                 }
                 self.input.focus.focus(w, cx);
             }
-            Action::Account(op) => self.login(op, cx),
+            Action::Account(op) => self.login(op, w, cx),
             Action::Back => self.go_back(cx),
             Action::Page(p) => {
                 if self.pane(w).overlay {
@@ -187,6 +197,12 @@ impl Home {
         self.catalog.stop_motion();
         if self.catalog.fixture {
             self.catalog_key(event, w);
+        }
+        if self.account.cookie_editing() {
+            if self.cookie_dialog_key(event, w, cx) {
+                cx.stop_propagation();
+            }
+            return;
         }
         let key = event.keystroke.key.as_str();
         if self.pane_key(event, w, cx) {

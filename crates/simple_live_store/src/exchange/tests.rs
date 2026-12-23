@@ -2,6 +2,8 @@ use super::*;
 use crate::Room;
 use tempfile::{TempDir, tempdir};
 
+mod preview;
+
 // 与 UWP FavoriteVM.Output（Simple Live）及 SyncVM.SendHistory 的 JsonProperty 命名和时间后缀一致。
 const FAVORITES: &str = r#"[
     {"siteId":"huya","id":"huya_007","roomId":"007","userName":"甲","face":"https://img.example/1.png","addTime":"2026-12-17 13:14:15.12"},
@@ -342,10 +344,65 @@ fn bounded_rows_reject_extra_input_and_skip_oversized_records() {
 fn keep_image_size_suffix_and_discard_query_and_userinfo() {
     assert_eq!(
         photo("https://images.example/a.jpg@128w?x=1#y"),
-        "https://images.example/a.jpg@128w"
+        Some("https://images.example/a.jpg@128w")
     );
-    assert_eq!(photo("https://user@example.invalid/a.jpg"), "");
-    assert_eq!(photo("//account@example.invalid/image"), "");
+    assert_eq!(photo("https://user@example.invalid/a.jpg"), None);
+    assert_eq!(photo("//account@example.invalid/image"), None);
+}
+
+#[test]
+fn discarded_avatar_does_not_clear_existing_photo_but_explicit_empty_does() -> Result<()> {
+    let (_dir, mut db, path) = sample(FAVORITES);
+    assert_eq!(write_file(&mut db, &path, false, false), 2);
+    let current_face = |db: &Store| -> Result<Value> {
+        let rows: Vec<Value> = serde_json::from_slice(&db.export_data(false)?)?;
+        Ok(rows.iter().find(|r| r["id"] == "huya_007").unwrap()["face"].clone())
+    };
+    let before = current_face(&db)?;
+    assert_eq!(before, "https://img.example/1.png");
+    for face in ["//user@example.invalid/a", "?private", "  "] {
+        let raw = json!([{"siteId":"huya","roomId":"007","face":face}]);
+        let plan = db.preview_data(&serde_json::to_vec(&raw)?, false)?;
+        assert!(!plan.has_merge_changes());
+        assert_eq!(db.apply_sync(plan, false)?, 0);
+        assert_eq!(current_face(&db)?, before);
+    }
+    let changed =
+        br#"[{"siteId":"huya","roomId":"007","userName":"new","face":"//user@example.invalid/a"}]"#;
+    let plan = db.preview_data(changed, false)?;
+    assert_eq!(db.apply_sync(plan, false)?, 1);
+    assert_eq!(current_face(&db)?, before);
+    let clear = br#"[{"siteId":"huya","roomId":"007","face":""}]"#;
+    let plan = db.preview_data(clear, false)?;
+    assert_eq!(db.apply_sync(plan, false)?, 1);
+    assert_eq!(current_face(&db)?, "");
+    Ok(())
+}
+
+#[test]
+fn legacy_placeholders_preserve_existing_details_and_do_not_become_display_names() -> Result<()> {
+    let (_dir, mut db, path) = sample(FAVORITES);
+    assert_eq!(write_file(&mut db, &path, false, false), 2);
+    let before = db.export_data(false)?;
+    let same = br#"[{"siteId":"huya","roomId":"007","userName":" ","face":" "}]"#;
+    let plan = db.preview_data(same, false)?;
+    assert_eq!(plan.unchanged(), 1);
+    assert_eq!(db.apply_sync(plan, false)?, 0);
+    assert_eq!(db.export_data(false)?, before);
+    let clear = br#"[{"siteId":"huya","roomId":"007","userName":"","face":""}]"#;
+    let plan = db.preview_data(clear, false)?;
+    assert_eq!(db.apply_sync(plan, false)?, 1);
+    let favorites = db.favorites(0, 2)?;
+    let cleared = favorites.iter().find(|room| room.id == "007").unwrap();
+    assert!(cleared.anchor.is_empty() && cleared.avatar.is_empty());
+
+    let new = br#"[{"siteId":"huya","roomId":"008","userName":" ","face":" "}]"#;
+    let plan = db.preview_data(new, false)?;
+    assert_eq!(db.apply_sync(plan, false)?, 1);
+    let added = &db.favorites(0, 1)?[0];
+    assert_eq!(added.id, "008");
+    assert!(added.anchor.is_empty() && added.avatar.is_empty());
+    Ok(())
 }
 
 fn current_words(db: &Store) -> Vec<String> {
@@ -386,6 +443,53 @@ fn keyword_file_roundtrip_preview_undo_keep_unrelated_settings() -> Result<()> {
         serde_json::from_str::<Value>(&db.setting(PREFERENCES)?.unwrap())?["volume"],
         51
     );
+    Ok(())
+}
+
+#[test]
+fn clearing_local_keywords_preserves_other_filters_and_can_be_undone_after_reopen() -> Result<()> {
+    let (dir, mut db, _) = sample("[]");
+    let mut prefs = json!({
+        "keyword":"旧词", "patterns":["^测试.*"], "keep_super_chat":false,
+        "special_filters":{"gift":true, "words":["其他"]}, "volume":37
+    });
+    db.set_setting(PREFERENCES, &prefs.to_string())?;
+    let before = current_words(&db);
+    assert_eq!(before, ["旧词"]);
+    assert!(db.clear_keywords(&[]).is_err());
+    assert_eq!(current_words(&db), before);
+    db.clear_keywords(&before)?;
+    assert_eq!(db.export_list(List::Keywords)?, b"[]");
+    prefs["keywords"] = json!([]);
+    prefs["keyword"] = Value::Null;
+    let settings = |db: &Store| -> Result<Value> {
+        Ok(serde_json::from_str(&db.setting(PREFERENCES)?.unwrap())?)
+    };
+    assert_eq!(settings(&db)?, prefs);
+    db.clear_keywords(&[])?; // 空表重复保存不能吞掉删除操作的撤销记录。
+    drop(db);
+    let mut db = Store::open(dir.path().join("client.db"))?;
+    assert!(current_words(&db).is_empty());
+    assert_eq!(db.undo_exchange()?, 1);
+    prefs["keyword"] = json!("旧词");
+    prefs["keywords"] = json!(before);
+    assert_eq!(settings(&db)?, prefs);
+    assert_eq!(db.undo_exchange()?, 0);
+    Ok(())
+}
+
+#[test]
+fn empty_keyword_import_cannot_clear_or_replace_the_last_undo() -> Result<()> {
+    let (_dir, mut db, file) = sample("[]");
+    let plan = db.preview_list(br#"["local"]"#, List::Keywords)?;
+    db.apply_exchange(plan, true)?;
+    let plan = db.preview_list_file(&file, List::Keywords)?;
+    assert!(db.apply_exchange(plan, true).is_err());
+    let plan = db.preview_list_file(&file, List::Keywords)?;
+    assert!(db.apply_sync(plan, true).is_err());
+    assert_eq!(current_words(&db), ["local"]);
+    assert_eq!(db.undo_exchange()?, 1);
+    assert!(current_words(&db).is_empty());
     Ok(())
 }
 

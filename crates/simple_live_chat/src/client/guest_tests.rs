@@ -201,7 +201,7 @@ fn observe(site: &dyn LiveSite, target: fn(u64) -> Target, index: usize) {
         "confirmed=true danmaku={normal} popularity={popularity} paid={paid} dropped={}",
         chat.dropped()
     );
-    if matches!(target, Target::Bilibili(_)) {
+    if matches!(target, Target::Bilibili(..)) {
         assert!(popularity > 0, "未收到心跳确认");
     }
     assert!(normal > 0, "没有可展示弹幕");
@@ -301,7 +301,7 @@ fn public_bilibili_host_comparison() -> Result<(), Error> {
 fn public_bilibili_messages() {
     let index =
         usize::from(std::env::var("SIMPLE_LIVE_DESKTOP_BILIBILI_SECOND").as_deref() == Ok("1"));
-    observe(&Bilibili, Target::Bilibili, index)
+    observe(&Bilibili, |id| Target::Bilibili(id, None), index)
 }
 
 // 仅限手工复验，先确认当前握手及心跳，再在同一间公开直播对照 UWP
@@ -342,10 +342,12 @@ async fn observe_bili(
 ) -> Result<Sample, Error> {
     let (chat, events, _cancel) = Chat::channel();
     let http = public_client()?;
-    let (mut ws, Feed::Bilibili(mut decoder)) =
-        timeout(OPEN, connect_bilibili(&http, room, &events, hosts, wire))
-            .await
-            .map_err(|_| Error::Timeout)??
+    let (mut ws, Feed::Bilibili(mut decoder)) = timeout(
+        OPEN,
+        connect_bilibili(&http, room, None, &events, hosts, wire),
+    )
+    .await
+    .map_err(|_| Error::Timeout)??
     else {
         return Err(Error::Protocol);
     };

@@ -20,6 +20,10 @@ use tokio_tungstenite::{
     tungstenite::{self, Message, client::IntoClientRequest, protocol::WebSocketConfig},
 };
 
+pub(super) mod host;
+#[cfg(test)]
+mod host_tests;
+
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 const OPEN: Duration = Duration::from_secs(8);
 const HEARTBEAT: Duration = Duration::from_secs(30);
@@ -33,7 +37,7 @@ const DOUYU: &str = "wss://danmuproxy.douyu.com:8506/";
 const HUYA: &str = "wss://cdnws.api.huya.com/";
 
 pub(super) enum Target {
-    Bilibili(u64),
+    Bilibili(u64, Option<simple_live_sites::BiliChatAuth>),
     Huya(u64, Option<Vec<u8>>),
     Douyu(u64),
     Douyin(douyin::Endpoint),
@@ -42,6 +46,7 @@ pub(super) enum Target {
 pub(super) enum Transport {
     Socket(Target),
     DouyinFetch(simple_live_sites::DouyinGuest),
+    DouyuHost(u64, host::Channel),
 }
 
 enum Feed {
@@ -57,16 +62,17 @@ enum Push {
 
 pub(super) fn run(transport: Transport, events: Events, cancel: oneshot::Receiver<()>) {
     let Ok(rt) = Builder::new_current_thread().enable_all().build() else {
-        events.state.send_replace(State::Failed(Error::Unavailable));
+        events.set_state(State::Failed(Error::Unavailable));
         return;
     };
     rt.block_on(until_cancelled(cancel, async {
         let result = match transport {
             Transport::Socket(room) => reconnect(room, &events).await,
             Transport::DouyinFetch(guest) => douyin::follow(guest, &events).await,
+            Transport::DouyuHost(id, wire) => wire.run(id, &events).await,
         };
         if let Err(error) = result {
-            events.state.send_replace(State::Failed(error));
+            events.set_state(State::Failed(error));
         }
     }));
     // 丢弃连接及请求，不等待可能仍在系统 getaddrinfo 中的阻塞任务。
@@ -104,7 +110,7 @@ async fn reconnect(mut room: Target, events: &Events) -> Result<(), Error> {
             match timeout(OPEN, connect(&http, &mut room, events, &mut bili_hosts)).await {
                 Ok(Ok((mut ws, mut decoder))) => {
                     can_retry = true;
-                    events.state.send_replace(State::Connected);
+                    events.set_state(State::Connected);
                     let mut activity = Activity::new();
                     let error = match &mut decoder {
                         Feed::Bilibili(d) => listen(&mut ws, d, events, &mut activity).await,
@@ -118,20 +124,28 @@ async fn reconnect(mut room: Target, events: &Events) -> Result<(), Error> {
         if !can_retry {
             return Err(error);
         }
-        if stable {
-            attempts = 0;
-        }
-        let jitter = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .subsec_nanos();
-        let Some(delay) = backoff(error, attempts, jitter) else {
-            return Err(error);
-        };
-        attempts += 1;
-        events.state.send_replace(State::Reconnecting);
-        sleep(delay).await;
+        retry_push(events, &mut attempts, error, stable).await?;
     }
+}
+
+async fn retry_push(
+    events: &Events,
+    attempts: &mut usize,
+    error: Error,
+    stable: bool,
+) -> Result<(), Error> {
+    if stable {
+        *attempts = 0;
+    }
+    let jitter = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .subsec_nanos();
+    let delay = backoff(error, *attempts, jitter).ok_or(error)?;
+    *attempts += 1;
+    events.set_state(State::Reconnecting);
+    sleep(delay).await;
+    Ok(())
 }
 
 // 注册后的静默超时可能超过 30 秒（斗鱼为 60 秒）。必须在稳定期后
@@ -163,12 +177,20 @@ pub(super) fn backoff(error: Error, attempts: usize, jitter: u32) -> Option<Dura
 }
 
 pub(super) async fn request(http: &Client, url: &str) -> Result<Value, Error> {
-    let mut res = http
-        .get(url)
-        .header("Referer", ORIGIN)
-        .send()
-        .await
-        .map_err(http_error)?;
+    request_with_cookie(http, url, None).await
+}
+
+async fn request_with_cookie(
+    http: &Client,
+    url: &str,
+    cookie: Option<reqwest::header::HeaderValue>,
+) -> Result<Value, Error> {
+    let mut req = http.get(url).header("Referer", ORIGIN);
+    if let Some(mut cookie) = cookie {
+        cookie.set_sensitive(true);
+        req = req.header(reqwest::header::COOKIE, cookie);
+    }
+    let mut res = req.send().await.map_err(http_error)?;
     match res.status().as_u16() {
         200 => {}
         408 | 500 | 502..=504 => return Err(Error::Network),
@@ -301,8 +323,8 @@ async fn connect(
     events: &Events,
     bili_hosts: &mut BiliHosts,
 ) -> Result<(Socket, Feed), Error> {
-    let room = match target {
-        Target::Bilibili(id) => *id,
+    let (room, bili_auth) = match target {
+        Target::Bilibili(id, auth) => (*id, auth.as_ref()),
         Target::Huya(id, first) => {
             // 首连无需再次下载房间页。旧频道只可消费一次，后续连接重新查询。
             let registration = match first.take() {
@@ -324,30 +346,56 @@ async fn connect(
             return Ok((ws, Feed::Push(Push::Douyin)));
         }
     };
-    connect_bilibili(http, room, events, bili_hosts, protocol::Wire::Current).await
+    connect_bilibili(
+        http,
+        room,
+        bili_auth,
+        events,
+        bili_hosts,
+        protocol::Wire::Current,
+    )
+    .await
 }
 
 async fn connect_bilibili(
     http: &Client,
     room: u64,
+    auth: Option<&simple_live_sites::BiliChatAuth>,
     events: &Events,
     bili_hosts: &mut BiliHosts,
     wire: protocol::Wire,
 ) -> Result<(Socket, Feed), Error> {
-    let nav = request(http, NAV).await?;
+    let cookie = auth.and_then(|a| a.header_value());
+    let nav = request_with_cookie(http, NAV, cookie.clone()).await?;
     let unix = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| Error::Unavailable)?
         .as_secs();
-    let info = request(http, &info_url(&nav, room, unix)?).await?;
+    let info_endpoint = info_url(&nav, room, unix)?;
+    let (info, uid, buvid_opt) = match auth {
+        Some(a) => match request_with_cookie(http, &info_endpoint, cookie).await {
+            Ok(info) => (info, a.uid, a.buvid.clone()),
+            Err(Error::Denied) => {
+                // 凭据失效或被风控时回退一次匿名弹幕握手，保证不断流。
+                (request(http, &info_endpoint).await?, 0, None)
+            }
+            Err(e) => return Err(e),
+        },
+        None => (request(http, &info_endpoint).await?, 0, None),
+    };
     let data = &info["data"];
     let host = bili_hosts.select(&data["host_list"])?;
     let key = token(&data["token"])?;
-    let visitor = request(http, VISITOR).await?;
-    let buvid = token(&visitor["data"]["b_3"])?;
+    let buvid = match buvid_opt {
+        Some(b) if !b.is_empty() => b,
+        _ => {
+            let visitor = request(http, VISITOR).await?;
+            token(&visitor["data"]["b_3"])?.to_owned()
+        }
+    };
     bili_hosts.record(host);
     let mut ws = socket(&format!("wss://{host}/sub"), Some(ORIGIN)).await?;
-    let bytes = wire.registration(room, key, buvid);
+    let bytes = wire.registration(room, uid, key, &buvid);
     ws.send(Message::Binary(bytes.into()))
         .await
         .map_err(ws_error)?;
@@ -388,9 +436,17 @@ async fn socket(url: &str, origin: Option<&str>) -> Result<Socket, Error> {
     let stream = TcpStream::connect((host, req.uri().port_u16().unwrap_or(443)))
         .await
         .map_err(|_| Error::Network)?;
-    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[cfg(any(
+        windows,
+        target_os = "macos",
+        all(target_os = "linux", not(target_env = "ohos"))
+    ))]
     let connector = Some(chat_tls(host)?);
-    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(
+        windows,
+        target_os = "macos",
+        all(target_os = "linux", not(target_env = "ohos"))
+    )))]
     let connector = None;
     // 单次 TLS 握手，校验证书链与主机名，不跟随 WebSocket 重定向。
     let (ws, _) = client_async_tls_with_config(req, stream, Some(ws_config()), connector)
@@ -399,7 +455,11 @@ async fn socket(url: &str, origin: Option<&str>) -> Result<Socket, Error> {
     Ok(ws)
 }
 
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "macos",
+    all(target_os = "linux", not(target_env = "ohos"))
+))]
 fn chat_tls(host: &str) -> Result<tokio_tungstenite::Connector, Error> {
     use tokio_tungstenite::Connector;
     if host == "danmuproxy.douyu.com" {
@@ -425,12 +485,23 @@ fn chat_tls(host: &str) -> Result<tokio_tungstenite::Connector, Error> {
     Ok(Connector::Rustls(tls.into()))
 }
 
+fn upgrade_error(code: u16) -> Error {
+    match code {
+        408 | 500 | 502..=504 => Error::Network,
+        _ => Error::Denied,
+    }
+}
+
+fn close_error(code: u16) -> Error {
+    match code {
+        1000 | 1008 | 4000..=4999 => Error::Denied,
+        _ => Error::Network,
+    }
+}
+
 fn ws_error(e: tungstenite::Error) -> Error {
     match e {
-        tungstenite::Error::Http(response) => match response.status().as_u16() {
-            408 | 500 | 502..=504 => Error::Network,
-            _ => Error::Denied,
-        },
+        tungstenite::Error::Http(response) => upgrade_error(response.status().as_u16()),
         tungstenite::Error::Io(err) if err.kind() == std::io::ErrorKind::InvalidData => {
             Error::Protocol
         }
@@ -458,12 +529,7 @@ async fn payload(ws: &mut Socket) -> Result<Option<tungstenite::Bytes>, Error> {
         Message::Close(frame) => {
             // tungstenite 已排入 Close 回执。对端可能已断开，回写错误不能掩盖拒绝码。
             let _ = timeout(RESPONSE, ws.flush()).await;
-            match frame {
-                Some(f) if matches!(u16::from(f.code), 1000 | 1008 | 4000..=4999) => {
-                    Err(Error::Denied)
-                }
-                _ => Err(Error::Network),
-            }
+            Err(close_error(frame.map_or(0, |f| f.code.into())))
         }
         // tungstenite 收到 Ping 后已经排入 Pong。
         Message::Ping(_) => {
@@ -492,20 +558,33 @@ async fn open_huya(ws: &mut Socket, registration: Vec<u8>) -> Result<(), Error> 
     }
 }
 
-async fn register_douyu(ws: &mut Socket, id: u64) -> Result<(), Error> {
+trait PushSocket {
+    async fn write(&mut self, message: Message) -> Result<(), Error>;
+    async fn read(&mut self) -> Result<Option<tungstenite::Bytes>, Error>;
+}
+
+impl PushSocket for Socket {
+    async fn write(&mut self, message: Message) -> Result<(), Error> {
+        self.send(message).await.map_err(ws_error)
+    }
+
+    async fn read(&mut self) -> Result<Option<tungstenite::Bytes>, Error> {
+        payload(self).await
+    }
+}
+
+async fn register_douyu(ws: &mut impl PushSocket, id: u64) -> Result<(), Error> {
     for request in douyu::registration(id) {
-        ws.send(Message::Binary(request.into()))
-            .await
-            .map_err(ws_error)?;
+        ws.write(Message::Binary(request.into())).await?;
     }
     Ok(())
 }
 
-async fn open_douyu(ws: &mut Socket, id: u64, events: &Events) -> Result<(), Error> {
+async fn open_douyu(ws: &mut impl PushSocket, id: u64, events: &Events) -> Result<(), Error> {
     register_douyu(ws, id).await?;
     // connect 的 OPEN 限时同时覆盖注册确认。确认不等于已经收到可展示的聊天。
     loop {
-        if let Some(bytes) = payload(ws).await?
+        if let Some(bytes) = ws.read().await?
             && douyu::receive(&bytes, id, false, |m| events.publish(m))?.registered
         {
             return Ok(());
@@ -525,19 +604,22 @@ async fn open_douyin(ws: &mut Socket, events: &Events) -> Result<(), Error> {
     }
 }
 
-async fn receive_douyin(ws: &mut Socket, events: &Events, bytes: &[u8]) -> Result<(), Error> {
+async fn receive_douyin(
+    ws: &mut impl PushSocket,
+    events: &Events,
+    bytes: &[u8],
+) -> Result<(), Error> {
     let (_, ack) = douyin::receive(bytes, |message| events.publish(message))?;
     if let Some(ack) = ack {
-        timeout(RESPONSE, ws.send(Message::Binary(ack.into())))
+        timeout(RESPONSE, ws.write(Message::Binary(ack.into())))
             .await
-            .map_err(|_| Error::Timeout)?
-            .map_err(ws_error)?;
+            .map_err(|_| Error::Timeout)??;
     }
     Ok(())
 }
 
 async fn listen_push(
-    ws: &mut Socket,
+    ws: &mut impl PushSocket,
     events: &Events,
     site: &Push,
     activity: &mut Activity,
@@ -558,7 +640,7 @@ async fn listen_push(
 }
 
 async fn push_loop(
-    ws: &mut Socket,
+    ws: &mut impl PushSocket,
     events: &Events,
     site: &Push,
     period: Duration,
@@ -572,13 +654,13 @@ async fn push_loop(
             biased;
             _ = sleep_until(idle) => return Error::Timeout,
             _ = sleep_until(next) => {
-                match timeout(RESPONSE, ws.send(pulse.clone())).await {
+                match timeout(RESPONSE, ws.write(pulse.clone())).await {
                     Ok(Ok(())) => next = Instant::now() + period,
-                    Ok(Err(error)) => return ws_error(error),
+                    Ok(Err(error)) => return error,
                     Err(_) => return Error::Timeout,
                 }
             }
-            result = payload(ws) => {
+            result = ws.read() => {
                 match result {
                     Ok(Some(bytes)) => {
                         let publish = |message| events.publish(message);

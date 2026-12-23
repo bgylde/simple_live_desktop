@@ -2,7 +2,7 @@
 //! https://github.com/streamlink/streamlink/blob/master/src/streamlink/plugins/douyu.py
 //! 只解析平台返回的 JSON。可选登录凭据仅用于下方两个固定的斗鱼接口。
 use super::{
-    Selection, WEB, codec_allowed, endpoint, hls, locked, number, source, split_flv, text,
+    Selection, WEB, declared_codec, endpoint, hls, locked, number, source, split_flv, text,
 };
 use crate::{
     Quality, Room, SiteError, SiteResult,
@@ -234,7 +234,7 @@ fn address(body: &Value, selected: &str) -> SiteResult<Url> {
     }
     let raw = split_flv(body).ok_or(SiteError::Malformed)?;
     let url = endpoint(&raw)?;
-    if hls(&url) || !codec_allowed(body, false) {
+    if hls(&url) {
         return Err(SiteError::Unsupported);
     }
     Ok(url)
@@ -247,9 +247,15 @@ fn line(
     index: usize,
     started: u64,
 ) -> SiteResult<crate::Source> {
-    let mut line = source(url, selected, index, Some(started))?;
-    // 斗鱼 hs-h5 / hw-h5 通过 302 分配 HTTPS FLV 边缘节点。与虎牙 TX 一样，
-    // 只授权给本次返回的特定线路，跨域跳转由 player-net 移除原站请求头。
+    let mut line = source(
+        url,
+        selected,
+        index,
+        Some(started),
+        declared_codec(body, false)?,
+    )?;
+    // 这两条 H5 线路会通过 302 分配不同的 HTTPS FLV 边缘节点。只允许各自
+    // 已验证的域，不合并白名单。player-net 跨域时移除原站请求头。
     line.stream = match body["rtmp_cdn"].as_str() {
         Some("hs-h5") => line.stream.with_public_cdn(&["bytefcdnrd.com"]),
         Some("hw-h5") => line.stream.with_public_cdn(&["livehwc4.com"]),
@@ -348,10 +354,11 @@ pub(in crate::douyu) fn web_selection(
     room: &Room,
     requested: Option<&str>,
     alternatives_needed: bool,
+    account: Option<&crate::account::AccountSession>,
     cancel: &AtomicBool,
 ) -> SiteResult<Selection> {
     http::wait(cancel, async {
-        let (client, device) = browser::playback_client()?;
+        let (client, device) = browser::playback_client(account)?;
         let visitor = match device {
             Some(id) => id,
             None => {
@@ -442,11 +449,46 @@ mod tests {
         assert_eq!(address(&body, "0").err(), Some(SiteError::Unsupported));
         let url = address(&body, "4").unwrap();
         assert_eq!(url.query(), Some("x=a+b==&tag=1"));
-        assert!(!source(&url, "4", 1, None).unwrap().stream.is_hls());
+        let primary = line(&body, "4", &url, 1, 4_102_444_800).unwrap();
+        assert!(!primary.stream.is_hls());
+        assert_eq!(primary.video_codec, crate::VideoCodec::Unknown);
+        body["video_codec"] = json!("AVC");
+        assert_eq!(
+            line(&body, "4", &url, 1, 4_102_444_800)
+                .unwrap()
+                .video_codec,
+            crate::VideoCodec::Avc
+        );
+        body["codec"] = json!("hevc");
+        assert_eq!(
+            line(&body, "4", &url, 1, 4_102_444_800).err(),
+            Some(SiteError::Unsupported)
+        );
         body["rtmp_url"] = json!("https://fixture.douyucdn2.cn.invalid");
         assert_eq!(address(&body, "4").err(), Some(SiteError::Unsupported));
         body["multirates"][3]["diamondFan"] = json!(1);
         assert_eq!(qualities(&body).err(), Some(SiteError::Forbidden));
+    }
+
+    #[test]
+    fn public_cdn_is_scoped_to_the_returned_h5_route() {
+        let url = endpoint("https://fixture.douyucdn2.cn/live.flv").unwrap();
+        let stream = |route: &str| {
+            line(&json!({"rtmp_cdn":route}), "4", &url, 1, 4_102_444_800)
+                .unwrap()
+                .stream
+        };
+        let direct = stream("");
+        assert_eq!(stream("hw-h5-extra"), direct);
+        assert_eq!(stream("hw"), direct);
+        assert_eq!(
+            stream("hw-h5"),
+            direct.clone().with_public_cdn(&["livehwc4.com"]).unwrap()
+        );
+        assert_eq!(
+            stream("hs-h5"),
+            direct.with_public_cdn(&["bytefcdnrd.com"]).unwrap()
+        );
     }
 
     #[test]
@@ -583,6 +625,22 @@ mod tests {
     }
 
     #[test]
+    fn fallback_uses_the_video_codec_declared_by_the_selected_cdn() {
+        let mut primary = web_body("scdnculinsy", "primary.douyucdn.cn");
+        primary["video_codec"] = json!("avc");
+        primary["codec"] = json!("hevc");
+        let mut alternate = web_body("hw-h5", "alternate.douyucdn2.cn");
+        alternate["video_codec"] = json!("hevc");
+        let mock = Mock::new(&[("0", "", primary), ("4", "hw-h5", alternate)]);
+        let cancel = AtomicBool::new(false);
+        let selected = http::wait(&cancel, selection(&mock, None, false, now())).unwrap();
+        assert_eq!(selected.sources.len(), 1);
+        assert_eq!(selected.sources[0].video_codec, crate::VideoCodec::Hevc);
+        assert_eq!(selected.sources[0].stream.quality_id(), "4");
+        assert_eq!(selected.sources[0].label, "线路 1");
+    }
+
+    #[test]
     fn unplayable_alternative_does_not_hide_a_later_declared_cdn() {
         let mock = Mock::new(&[
             (
@@ -691,26 +749,5 @@ mod tests {
             let selected = http::wait(&cancel, selection(&mock, None, true, now())).unwrap();
             assert_eq!(selected.sources.len(), 1);
         }
-    }
-
-    #[test]
-    fn public_cdn_is_scoped_to_the_returned_h5_route() {
-        let url = endpoint("https://fixture.douyucdn2.cn/live.flv").unwrap();
-        let stream = |route: &str| {
-            line(&json!({"rtmp_cdn":route}), "4", &url, 1, now())
-                .unwrap()
-                .stream
-        };
-        let direct = stream("");
-        assert_eq!(stream("hw-h5-extra"), direct);
-        assert_eq!(stream("hw"), direct);
-        assert_eq!(
-            stream("hw-h5"),
-            direct.clone().with_public_cdn(&["livehwc4.com"]).unwrap()
-        );
-        assert_eq!(
-            stream("hs-h5"),
-            direct.with_public_cdn(&["bytefcdnrd.com"]).unwrap()
-        );
     }
 }

@@ -867,6 +867,7 @@ fn idle_screen_wakes_only_for_the_right_generation_and_due_messages() {
     let settings = Settings::default();
     assert_eq!(engine.frame(due, 1, FULL, settings, width).len(), 1);
     assert!(engine.screen_due(due, 1));
+    assert!(engine.animation_due(due, 1, settings));
     assert!(!engine.screen_due(due, 0));
     let end = due + Duration::from_secs(12);
     assert!(engine.frame(end, 1, FULL, settings, width).is_empty());
@@ -887,6 +888,44 @@ fn idle_screen_wakes_only_for_the_right_generation_and_due_messages() {
     assert!(!engine.screen_due(end, 1));
     assert!(engine.screen_due(end, 2));
     assert!(Engine::replay(200, 42).screen_due(now, 0));
+    assert!(Engine::replay(200, 42).animation_due(now, 0, settings));
+}
+
+#[test]
+fn fixed_overlay_reuses_the_frame_until_input_or_expiry_on_the_motion_clock() {
+    let mut engine = Engine::default();
+    engine.select(1);
+    let ms = Duration::from_millis;
+    let normal = Settings::default();
+    let fast = Settings {
+        duration: 5,
+        ..normal
+    };
+    let top = Message {
+        kind: Kind::Top,
+        ..msg(1, "顶部")
+    };
+    let bottom = Message {
+        kind: Kind::Bottom,
+        at: ms(1000),
+        ..msg(2, "底部")
+    };
+    assert_eq!(engine.ingest(ms(0), &[top, bottom]), 2);
+    assert!(engine.animation_due(ms(0), 1, normal));
+    assert_eq!(engine.frame(ms(0), 1, FULL, normal, width).len(), 1);
+    assert!(engine.screen_due(ms(999), 1));
+    assert!(!engine.animation_due(ms(999), 1, normal));
+    assert!(!engine.animation_due(ms(1000), 0, normal));
+    assert!(engine.animation_due(ms(1000), 2, normal));
+    assert!(engine.animation_due(ms(1000), 1, normal));
+    assert_eq!(engine.frame(ms(1000), 1, FULL, normal, width).len(), 2);
+    assert!(!engine.animation_due(ms(2499), 1, fast));
+    assert!(engine.animation_due(ms(2500), 1, fast));
+    assert_eq!(engine.frame(ms(2500), 1, FULL, fast, width).len(), 1);
+    assert!(!engine.animation_due(ms(2999), 1, fast));
+    assert!(engine.animation_due(ms(3000), 1, fast));
+    assert!(engine.frame(ms(3000), 1, FULL, fast, width).is_empty());
+    assert!(!engine.animation_due(ms(3000), 1, fast));
 }
 
 #[test]
@@ -947,4 +986,77 @@ fn synthetic_loop_can_still_preview_white_text_on_pause() {
     assert!(batch.iter().any(|d| d.screen_rgb(&prefs) != 0xffffff));
     prefs.colored = false;
     assert!(batch.iter().all(|d| d.screen_rgb(&prefs) == 0xffffff));
+}
+
+#[test]
+fn tv_pattern_changes_are_atomic_and_distinct_from_plain_keywords() {
+    let mut engine = Engine::default();
+    engine.select(1);
+    engine.block("a.b");
+    assert_eq!(
+        engine.ingest(
+            Duration::ZERO,
+            &[msg(1, "a.b"), msg(2, "axb"), msg(3, "666")]
+        ),
+        3
+    );
+    assert!(engine.set_patterns(&["^6{3,}$".into()]));
+    assert_eq!(
+        engine.pending_messages().map(|m| m.id).collect::<Vec<_>>(),
+        [2]
+    );
+    assert_eq!(engine.counts().blocked, 2);
+
+    for pattern in [
+        "(?=abc)",
+        "(a)\\1",
+        "",
+        &"文".repeat(KEYWORD_UNITS + 1),
+        "a{6000000}",
+    ] {
+        assert!(!engine.set_patterns(&[pattern.into()]));
+    }
+    assert!(!engine.set_patterns(&vec!["x".into(); MAX_KEYWORDS + 1]));
+    assert_eq!(
+        engine.ingest(Duration::ZERO, &[msg(4, "6666"), msg(5, "a.b")]),
+        2
+    );
+    assert_eq!(engine.counts().blocked, 4);
+    assert!(engine.set_patterns(&[]));
+    assert_eq!(engine.ingest(Duration::ZERO, &[msg(6, "6666")]), 1);
+    assert_eq!(engine.queued(), 2);
+}
+
+#[test]
+fn native_interpolation_agrees_with_track_motion_for_each_placement() {
+    for kind in [Kind::Scroll, Kind::Top, Kind::Bottom] {
+        for measured in [48., WIDE] {
+            if kind != Kind::Scroll && measured == WIDE {
+                continue;
+            }
+            let mut engine = Engine::default();
+            engine.select(1);
+            assert_eq!(
+                engine.ingest(
+                    Duration::ZERO,
+                    &[Message {
+                        kind,
+                        ..msg(1, "测试")
+                    }]
+                ),
+                1
+            );
+            let start =
+                &engine.frame(Duration::ZERO, 1, ONE, Settings::default(), |_, _| measured)[0];
+            let x0 = start.x;
+            let (x1, duration) = start.trajectory();
+            let mid = &engine.frame(duration / 2, 1, ONE, Settings::default(), width)[0];
+            assert!((mid.x - (x0 + x1) * 0.5).abs() < 0.01);
+            assert!(
+                engine
+                    .frame(duration, 1, ONE, Settings::default(), width)
+                    .is_empty()
+            );
+        }
+    }
 }

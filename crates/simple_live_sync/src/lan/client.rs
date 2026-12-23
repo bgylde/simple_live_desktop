@@ -153,6 +153,32 @@ pub fn send(
     )
 }
 
+/// 发送平台会话 Cookie 至已确认的局域网对端。发送缓冲退出即清零。
+pub fn send_account(
+    device: &Device,
+    kind: Kind,
+    cookie: &str,
+    cancel: &AtomicBool,
+) -> Result<(), Error> {
+    if !kind.is_account() {
+        return Err(Error::InvalidData);
+    }
+    let target = SocketAddrV4::new(device.address, HTTP_PORT);
+    if !local(device.address) {
+        return Err(Error::InvalidAddress);
+    }
+    let payload = zeroize::Zeroizing::new(serde_json::json!({ "cookie": cookie }).to_string());
+    let mut data = Vec::with_capacity(payload.len());
+    data.extend_from_slice(payload.as_bytes());
+    drop(payload);
+    run(cancel, transmit(device, target, kind, data, false, cancel))
+}
+
+/// 发送哔哩哔哩会话 Cookie 至已确认的局域网对端。发送缓冲退出即清零。
+pub fn send_bili_account(device: &Device, cookie: &str, cancel: &AtomicBool) -> Result<(), Error> {
+    send_account(device, Kind::BiliAccount, cookie, cancel)
+}
+
 pub(super) async fn transmit(
     device: &Device,
     target: SocketAddrV4,
@@ -161,6 +187,7 @@ pub(super) async fn transmit(
     overlay: bool,
     cancel: &AtomicBool,
 ) -> Result<(), Error> {
+    let data = zeroize::Zeroizing::new(data);
     if !kind.valid(&data) {
         return Err(Error::InvalidData);
     }
@@ -174,12 +201,16 @@ pub(super) async fn transmit(
         return Err(Error::Cancelled);
     }
     let path = kind.endpoint();
-    let overlay = u8::from(overlay);
+    let url = if kind.is_account() {
+        format!("http://{target}{path}")
+    } else {
+        format!("http://{target}{path}?overlay={}", u8::from(overlay))
+    };
     let result = request(
         client
-            .post(format!("http://{target}{path}?overlay={overlay}"))
+            .post(url)
             .header("Content-Type", "application/json; charset=utf-8")
-            .body(data),
+            .body(data.as_slice().to_vec()),
     )
     .await?;
     if result["status"] == true {

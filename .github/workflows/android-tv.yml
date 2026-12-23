@@ -1,0 +1,49 @@
+name: Android TV 与手机本地包检查
+
+on:
+  pull_request:
+    paths:
+      - 'apps/android/**'
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'tools/android/**'
+      - 'tools/package/notices*'
+      - 'tools/package/notices/**'
+      - 'THIRD_PARTY_NOTICES.md'
+      - '.github/workflows/android-tv.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: 验证离线工具检查
+        run: |
+          python -B -X utf8 tools/android/test_verify.py
+      - name: 准备工具链
+        run: |
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
+          rustup target add aarch64-linux-android
+          rustup component add rust-docs
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+      - name: 验证共享接口
+        run: cargo test --locked --release -p simple_live_ffi
+      - name: 构建与检查 TV、手机及共享模块
+        run: |
+          sh apps/android/gradlew -p apps/android --no-daemon -Pabis=arm64-v8a -PoptimizedRust=true \
+            :app-tv:assembleDebug :app-mobile:assembleDebug assembleDebugAndroidTest testDebugUnitTest lintDebug
+          bridge=target/android/build/core-bridge/outputs/apk/androidTest/debug/core-bridge-debug-androidTest.apk
+          python -X utf8 tools/android/verify.py --require-build-info --bridge-apk "$bridge" --app app-tv --abis arm64-v8a
+          python -X utf8 tools/android/verify.py --require-build-info --bridge-apk "$bridge" --app app-mobile --abis arm64-v8a

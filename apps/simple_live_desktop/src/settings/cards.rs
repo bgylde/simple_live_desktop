@@ -40,7 +40,6 @@ impl Home {
             let group = match row {
                 Row::Combo(Field::Theme) => Some("常规"),
                 Row::NewWindow => Some("播放"),
-                Row::DouyuCookie => Some("斗鱼"),
                 Row::Danmaku => Some("互动"),
                 Row::About => Some("关于"),
                 _ => None,
@@ -55,7 +54,6 @@ impl Home {
                     .into(),
                 Row::CheckUpdates if self.offline => "离线模式下无法检查更新".into(),
                 Row::CheckUpdates => self.updates.status().unwrap_or(help).to_owned().into(),
-                Row::DouyuCookie => self.form.douyu.help().into(),
                 _ => help.into(),
             };
             let p = self.palette;
@@ -109,11 +107,6 @@ impl Home {
                     Row::Combo(field) => content.child(self.options(name, field, cx)),
                     Row::FontSize | Row::Limit => content.child(self.number_box(row, w, cx)),
                     Row::Keywords => content.h(px(42.)),
-                    Row::DouyuCookie => content
-                        .when(width < 480., |el| {
-                            el.flex_col().items_start().py(px(8.)).h(px(96.))
-                        })
-                        .child(self.douyu_cookie_controls(cx)),
                     Row::About => content
                         .child(
                             self.button("show-log", "运行日志", row.action(), cx)
@@ -139,13 +132,29 @@ impl Home {
                         } else {
                             "检查更新"
                         };
-                        content.child(
-                            self.button("check-updates", label, row.action(), cx)
-                                .aria_description(help)
-                                .bg(p.hover)
-                                .when(checking || self.offline, |el| el.opacity(0.55))
-                                .child(label),
-                        )
+                        content
+                            .when(
+                                !self.offline && self.updates.manual_page().is_some(),
+                                |el| {
+                                    el.child(
+                                        self.button(
+                                            "release-page",
+                                            "发布页",
+                                            Action::Setting(Command::Releases),
+                                            cx,
+                                        )
+                                        .bg(p.hover)
+                                        .child("发布页"),
+                                    )
+                                },
+                            )
+                            .child(
+                                self.button("check-updates", label, row.action(), cx)
+                                    .aria_description(help)
+                                    .bg(p.hover)
+                                    .when(checking || self.offline, |el| el.opacity(0.55))
+                                    .child(label),
+                            )
                     }
                     Row::Import => content.child(
                         self.button("import", "选择快照", row.action(), cx)
@@ -166,11 +175,7 @@ impl Home {
             }
             let last = matches!(
                 row,
-                Row::MouseBack
-                    | Row::Muted
-                    | Row::DouyuCookie
-                    | Row::Keywords
-                    | Row::AutoUpdateCheck
+                Row::MouseBack | Row::Muted | Row::Keywords | Row::AutoUpdateCheck
             );
             let mut card = div()
                 .px(px(10.))

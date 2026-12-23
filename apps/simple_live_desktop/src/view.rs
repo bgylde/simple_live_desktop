@@ -106,8 +106,6 @@ impl Home {
                     a,
                     Action::Remove(_)
                         | Action::Account(_)
-                        | Action::Setting(settings::Command::Activate(settings::Row::DouyuCookie))
-                        | Action::Setting(settings::Command::ForgetDouyuCookie)
                         | Action::OffAir(_)
                         | Action::Append(_)
                         | Action::RetryList(_)
@@ -1063,6 +1061,9 @@ impl Render for Home {
                             .when(!p.high_contrast, |el| el.shadow_md())
                             .occlude(),
                     )
+                })
+                .when(self.account.cookie_editing(), |el| {
+                    el.child(self.cookie_dialog_view(window, cx))
                 }),
         );
         frame.children(resize_handles(window))

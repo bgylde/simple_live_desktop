@@ -43,15 +43,25 @@ pub(crate) fn number(value: &Value) -> Option<u64> {
         })
 }
 
-pub(crate) fn positive(input: &str) -> SiteResult<u64> {
-    if !input.bytes().all(|c| c.is_ascii_digit()) || input.len() > 20 {
-        return Err(SiteError::InvalidInput);
+/// 移动端只展示平台提供的有效开播时刻。旧接口的日期字符串使用北京时间。
+pub(crate) fn live_started_at(value: &Value, live: bool) -> Option<i64> {
+    if !live {
+        return None;
     }
-    input
-        .parse::<u64>()
-        .ok()
-        .filter(|id| *id != 0)
-        .ok_or(SiteError::InvalidInput)
+    let seconds = if let Some(timestamp) = number(value) {
+        i64::try_from(timestamp).ok()?
+    } else {
+        let local =
+            chrono::NaiveDateTime::parse_from_str(value.as_str()?, "%Y-%m-%d %H:%M:%S").ok()?;
+        local.and_utc().timestamp() - 8 * 3600
+    };
+    (1_262_304_000..4_102_444_800)
+        .contains(&seconds)
+        .then_some(seconds)
+}
+
+pub(crate) fn positive(input: &str) -> SiteResult<u64> {
+    simple_live_exchange::share::positive_id(input).ok_or(SiteError::InvalidInput)
 }
 
 pub(crate) fn array(value: &Value) -> SiteResult<&[Value]> {

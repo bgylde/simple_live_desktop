@@ -6,8 +6,12 @@ pub const PREFERENCES: &str = "player.preferences.v1";
 pub const PREFERENCE_BYTES: usize = 64 * 1024;
 
 pub(super) struct Plan {
-    local: Vec<String>,
-    incoming: Vec<String>,
+    pub(super) local: Vec<String>,
+    pub(super) incoming: Vec<String>,
+}
+
+pub(super) fn local(db: &Connection) -> Result<Vec<String>> {
+    Ok(read_keywords(&settings(db)?))
 }
 
 pub fn read_keywords(settings: &Value) -> Vec<String> {
@@ -83,6 +87,21 @@ fn save(db: &Connection, mut value: Value, words: &[String]) -> Result<()> {
 }
 
 impl Store {
+    /// 仅供本地编辑器明确删除最后一个词。导入和同步仍须通过非空覆盖检查。
+    pub fn clear_keywords(&mut self, expected: &[String]) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let prefs = settings(&tx)?;
+        ensure!(read_keywords(&prefs) == expected, "本地词表已更改");
+        if !expected.is_empty() {
+            reset_log(&tx)?;
+            save_with_undo(&tx, prefs, expected, &[])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// 对照同一版本的本地列表生成上传副本和将被移除的远端行数。None 表示不能完整核对。
     pub fn export_for_preview(&self, preview: &Preview) -> Result<(Vec<u8>, Option<usize>)> {
         ensure!(
@@ -148,7 +167,7 @@ impl Store {
         let parsed = decode_keywords(data)
             .ok_or_else(|| anyhow::anyhow!("要求不超过 {MAX_KEYWORDS} 个有效屏蔽词"))?;
         let tx = self.db.unchecked_transaction()?;
-        let local = read_keywords(&settings(&tx)?);
+        let local = local(&tx)?;
         let incoming = parsed.words;
         let added = incoming.iter().filter(|w| !local.contains(w)).count();
         let conflicts = local.iter().filter(|w| !incoming.contains(w)).count();
@@ -156,6 +175,11 @@ impl Store {
             added,
             conflicts,
             skipped: parsed.duplicates + incoming.len() - added,
+            breakdown: Breakdown {
+                duplicates: parsed.duplicates,
+                unchanged: incoming.len() - added,
+                ..Breakdown::default()
+            },
             upload_removals: Some(parsed.duplicates + added),
             history: false,
             source: Source::Snapshot,
@@ -224,16 +248,18 @@ pub(super) fn apply(db: &Connection, plan: Plan, replace: bool) -> Result<usize>
     let changes = next.iter().filter(|w| !plan.local.contains(w)).count()
         + plan.local.iter().filter(|w| !next.contains(w)).count();
     if changes != 0 {
-        save(db, prefs, &next)?;
-        db.execute(
-            "INSERT INTO keyword_undo VALUES(1,?,?)",
-            params![
-                serde_json::to_string(&plan.local)?,
-                serde_json::to_string(&next)?
-            ],
-        )?;
+        save_with_undo(db, prefs, &plan.local, &next)?;
     }
     Ok(changes)
+}
+
+fn save_with_undo(db: &Connection, prefs: Value, before: &[String], next: &[String]) -> Result<()> {
+    save(db, prefs, next)?;
+    db.execute(
+        "INSERT INTO keyword_undo VALUES(1,?,?)",
+        params![serde_json::to_string(before)?, serde_json::to_string(next)?],
+    )?;
+    Ok(())
 }
 
 pub(super) fn undo(db: &Connection) -> Result<Option<usize>> {

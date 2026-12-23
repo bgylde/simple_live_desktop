@@ -108,6 +108,68 @@ fn header_isolation_same_origin_redirect_chunked_body_and_eof() {
 }
 
 #[test]
+fn flv_batch_delivers_first_chunk_then_combines_and_splits_without_losing_bytes() {
+    let (source, server) = serve(1, |_, _, peer| {
+        peer.write_all(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n\
+            3\r\nFLV\r\n2\r\nab\r\n2\r\ncd\r\n3\r\nefg\r\n1\r\nh\r\n0\r\n\r\n",
+        )
+        .unwrap();
+    });
+    let cancel = Arc::<AtomicBool>::default();
+    let mut stream = Stream::open(&source, cancel.clone()).unwrap();
+    let mut buf = [0; 5];
+    assert_eq!(stream.read_batched(&mut []).unwrap(), 0);
+    assert_eq!(stream.read_batched(&mut buf).unwrap(), 3);
+    assert_eq!(&buf[..3], b"FLV");
+    assert_eq!(stream.read_batched(&mut buf).unwrap(), 5);
+    assert_eq!(&buf, b"abcde");
+    assert_eq!(stream.read_batched(&mut buf).unwrap(), 3);
+    assert_eq!(&buf[..3], b"fgh");
+    assert_eq!(stream.read_batched(&mut buf).unwrap(), 0);
+    assert_eq!(stream.read(&mut buf).unwrap(), 0);
+    cancel.store(true, Ordering::Release);
+    assert_eq!(stream.read_batched(&mut buf), Err(CANCELLED));
+    server.join().unwrap();
+}
+
+#[test]
+fn flv_batch_window_flushes_partial_data_then_resumes_the_same_response() {
+    let (resume, wait) = std::sync::mpsc::channel();
+    let (source, server) = serve(1, move |_, _, peer| {
+        peer.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nFLV")
+            .unwrap();
+        wait.recv_timeout(Duration::from_secs(2)).unwrap();
+        peer.write_all(b"ab").unwrap();
+    });
+    let mut stream = Stream::open(&source, Arc::default()).unwrap();
+    let mut buf = [0; 32];
+    assert_eq!(stream.read_batched(&mut buf[..1]).unwrap(), 1);
+    assert_eq!(stream.read_batched(&mut buf).unwrap(), 2);
+    assert_eq!(&buf[..2], b"LV");
+    resume.send(()).unwrap();
+    assert_eq!(stream.read_batched(&mut buf).unwrap(), 2);
+    assert_eq!(&buf[..2], b"ab");
+    assert_eq!(stream.read_batched(&mut buf).unwrap(), 0);
+    server.join().unwrap();
+}
+
+#[test]
+fn flv_batch_reports_truncation_after_delivering_the_last_valid_bytes() {
+    let (source, server) = serve(1, |_, _, peer| {
+        peer.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nFLV")
+            .unwrap();
+    });
+    let mut stream = Stream::open(&source, Arc::default()).unwrap();
+    let mut buf = [0; 32];
+    assert_eq!(stream.read_batched(&mut buf[..1]).unwrap(), 1);
+    assert_eq!(stream.read_batched(&mut buf).unwrap(), 2);
+    assert_eq!(&buf[..2], b"LV");
+    assert_eq!(stream.read_batched(&mut buf), Err(NETWORK));
+    server.join().unwrap();
+}
+
+#[test]
 fn blocked_redirect_cannot_receive_headers() {
     let other = listener();
     let target = other.local_addr().unwrap();

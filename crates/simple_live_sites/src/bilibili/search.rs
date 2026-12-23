@@ -1,5 +1,5 @@
-//! 只查询直播间。与推荐页共用匿名请求，不传账号信息，拒绝或限流时直接返回。
-use super::{catalog, fetch, number, page_id};
+//! 直播间与主播搜索共用匿名请求，不传账号信息，拒绝或限流时直接返回。
+use super::{catalog, number, page_id};
 use crate::{Page, SiteError, SiteResult, http};
 use serde_json::Value;
 use std::sync::atomic::AtomicBool;
@@ -7,38 +7,79 @@ use std::sync::atomic::AtomicBool;
 const SEARCH: &str = "https://api.bilibili.com/x/web-interface/wbi/search/type";
 
 pub(super) fn rooms(keyword: &str, page: u32, cancel: &AtomicBool) -> SiteResult<Page> {
+    rooms_with_cookie(keyword, page, None, cancel)
+}
+
+pub(super) fn rooms_with_cookie(
+    keyword: &str,
+    page: u32,
+    cookie: Option<reqwest::header::HeaderValue>,
+    cancel: &AtomicBool,
+) -> SiteResult<Page> {
+    parse(query("live_room", keyword, page, cookie, cancel)?, page)
+}
+
+pub(super) fn anchors(keyword: &str, page: u32, cancel: &AtomicBool) -> SiteResult<Page> {
+    anchors_with_cookie(keyword, page, None, cancel)
+}
+
+pub(super) fn anchors_with_cookie(
+    keyword: &str,
+    page: u32,
+    cookie: Option<reqwest::header::HeaderValue>,
+    cancel: &AtomicBool,
+) -> SiteResult<Page> {
+    parse_results(
+        query("live_user", keyword, page, cookie, cancel)?,
+        page,
+        "live_user",
+    )
+}
+
+fn query(
+    kind: &str,
+    keyword: &str,
+    page: u32,
+    cookie: Option<reqwest::header::HeaderValue>,
+    cancel: &AtomicBool,
+) -> SiteResult<Value> {
     http::check(cancel)?;
     let keyword = keyword.trim();
     if keyword.is_empty() || keyword.len() > 384 || keyword.chars().any(char::is_control) {
         return Err(SiteError::InvalidInput);
     }
-    let data = fetch(
+    let data = super::data(http::get_with_cookie(
         SEARCH,
         &[
-            ("search_type", "live_room"),
+            ("search_type", kind),
             ("keyword", keyword),
             ("page", &page_id(page)?),
         ],
+        super::REFERER,
+        cookie,
         cancel,
-    )?;
+    )?)?;
     http::check(cancel)?;
-    parse(data, page)
+    Ok(data)
 }
 
-fn parse(mut data: Value, page: u32) -> SiteResult<Page> {
+fn parse(data: Value, page: u32) -> SiteResult<Page> {
+    parse_results(data, page, "live_room")
+}
+
+fn parse_results(mut data: Value, page: u32, kind: &str) -> SiteResult<Page> {
     if number(&data["page"]) != Some(u64::from(page)) || number(&data["numPages"]).is_none() {
         return Err(SiteError::Malformed);
     }
-    // live_room 直接返回数组，live 合并结果则是 result.live_room。移动数组以复用
-    // 目录的去重、图像白名单、标题净化和分页规则，避免克隆整个响应。
-    let result = data.get_mut("result").ok_or(SiteError::Malformed)?;
-    let merged = result.is_object();
-    let items = if merged {
-        result.get_mut("live_room").and_then(Value::as_array_mut)
-    } else {
-        result.as_array_mut()
+    // 单项结果直接返回数组，合并结果取对应分组。复用目录去重、图像白名单和标题净化。
+    if kind == "live_user" && number(&data["numPages"]) == Some(0) && data["result"].is_null() {
+        return Ok(Page::default());
     }
-    .ok_or(SiteError::Malformed)?;
+    let result = data.get_mut("result").ok_or(SiteError::Malformed)?;
+    if result.is_object() {
+        *result = result.get_mut(kind).ok_or(SiteError::Malformed)?.take();
+    }
+    let items = result.as_array_mut().ok_or(SiteError::Malformed)?;
     if items.len() > 200 {
         return Err(SiteError::Malformed);
     }
@@ -46,7 +87,16 @@ fn parse(mut data: Value, page: u32) -> SiteResult<Page> {
     // 全部损坏时仍报告协议错误，不能将用户、搜索建议或广告当成房间。
     let had_rows = !items.is_empty();
     items.retain_mut(|row| {
-        if row["type"] != "live_room" || number(&row["live_status"]).is_none() {
+        if row["type"] != kind {
+            return false;
+        }
+        if kind == "live_user" {
+            row["live_status"] = match &row["is_live"] {
+                Value::Bool(value) => Value::from(u8::from(*value)),
+                value => value.clone(),
+            };
+        }
+        if number(&row["live_status"]).is_none() {
             return false;
         }
         if let Some(avatar) = row.get_mut("uface").map(Value::take) {
@@ -57,10 +107,8 @@ fn parse(mut data: Value, page: u32) -> SiteResult<Page> {
     if had_rows && items.is_empty() {
         return Err(SiteError::Malformed);
     }
-    if !merged {
-        let rows = result.take();
-        result["live_room"] = rows;
-    }
+    let rows = result.take();
+    result["live_room"] = rows;
     catalog::page(&data, page, true)
 }
 
@@ -68,6 +116,19 @@ fn parse(mut data: Value, page: u32) -> SiteResult<Page> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn anchor_search_keeps_offline_rooms_and_ignores_other_types() {
+        let data = json!({"page":1,"numPages":1,"result":[
+            {"type":"live_user","roomid":12,"is_live":false,"uname":"<em>甲</em>"},
+            {"type":"live_room","roomid":13,"live_status":1},
+            {"type":"live_user","roomid":14,"is_live":true}
+        ]});
+        let page = parse_results(data, 1, "live_user").unwrap();
+        assert_eq!(page.rooms.len(), 2);
+        assert_eq!(page.rooms[0].anchor, "甲");
+        assert!(!page.rooms[0].live && page.rooms[1].live);
+    }
 
     #[test]
     fn search_uses_room_identity_and_upstream_page_count() {

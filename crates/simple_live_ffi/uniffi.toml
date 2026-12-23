@@ -1,0 +1,6 @@
+[bindings.kotlin]
+android = true
+
+[bindings.swift]
+module_name = "SimpleLiveFFI"
+ffi_module_name = "simple_live_ffiFFI"

@@ -81,6 +81,17 @@ impl DirectoryCover {
         &self.0.key
     }
 
+    /// 移动端只取得图片数据，不导出带时效的请求地址。
+    pub fn read_image(&self, cancel: &std::sync::atomic::AtomicBool) -> crate::SiteResult<Vec<u8>> {
+        crate::http::wait(cancel, async {
+            let client = crate::http::client()?;
+            self.download(&client, 3 * 1024 * 1024)
+                .await
+                .map(|bytes| bytes.to_vec())
+                .ok_or(crate::SiteError::Network)
+        })
+    }
+
     /// 使用桌面端仅限 HTTPS、禁用重定向和重试的图片客户端。不将响应或网络错误传出。
     pub async fn download(&self, client: &Client, limit: usize) -> Option<Arc<[u8]>> {
         let limit = limit.min(3 * 1024 * 1024);

@@ -8,4 +8,5 @@ publish.workspace = true
 
 [dependencies]
 aho-corasick.workspace = true
+regex.workspace = true
 simple_live_exchange.workspace = true

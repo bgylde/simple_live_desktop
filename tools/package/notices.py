@@ -82,17 +82,26 @@ def supplemental_texts(row, root, manifest):
     return texts
 
 
-def rust_notices(out, host):
+def rust_packages(host, root_package):
     # 仅遍历原生目标的普通依赖。排除 tests、build.rs 工具和宿主机 proc-macro。
     # 保守纳入该图中的包，无法据此判定链接器最终剔除了哪些符号。
     info = json.loads(run("cargo", "metadata", "--offline", "--locked", "--format-version", "1",
                           "--filter-platform", host))
-    tree = run("cargo", "tree", "--offline", "--locked", "-p", PACKAGE, "--target", host,
+    tree = run("cargo", "tree", "--offline", "--locked", "-p", root_package, "--target", host,
                "--edges", "normal,no-proc-macro", "--prefix", "none", "--format", "{p}")
     active = set(re.findall(r"^([\w-]+) v(\S+)", tree, re.MULTILINE))
     packages = [p for p in info["packages"] if (p["name"], p["version"]) in active]
     if not active or len(packages) != len(active):
         raise ValueError("无法唯一对应 Cargo 运行依赖与 metadata")
+    return [p for p in packages if p["id"] not in info["workspace_members"]]
+
+
+def rust_notices(out, host, root_package=PACKAGE, *, extra_targets=(), require_docs=True):
+    packages, targets = {}, {}
+    for target in (host, *extra_targets):
+        for package in rust_packages(target, root_package):
+            packages[package["id"]] = package
+            targets.setdefault(package["id"], []).append(target)
     unique = out / "texts"
     unique.mkdir(parents=True)
     manifest = json.loads((SUPPLEMENTS / "manifest.json").read_bytes())
@@ -100,9 +109,7 @@ def rust_notices(out, host):
         checksums = {(p["name"], p["version"], p["source"]): p["checksum"]
                      for p in tomllib.load(lock)["package"] if "checksum" in p}
     index, review = [], []
-    for package in sorted(packages, key=lambda p: (p["name"], p["version"])):
-        if package["id"] in info["workspace_members"]:
-            continue
+    for package in sorted(packages.values(), key=lambda p: (p["name"], p["version"])):
         name, version = package["name"], package["version"]
         root = Path(package["manifest_path"]).parent
         files = [p for p in root.iterdir() if p.is_file() and
@@ -117,6 +124,8 @@ def rust_notices(out, host):
         row = dict(name=name, version=version, license=package["license"],
                    crate=f"https://crates.io/crates/{name}/{version}",
                    repository=package["repository"], commit=commit, files={})
+        if extra_targets:
+            row["targets"] = targets[package["id"]]
         if checksum := checksums.get((name, version, package["source"])):
             row["crate_sha256"] = checksum
         texts = supplemental_texts(row, root, manifest)
@@ -136,13 +145,17 @@ def rust_notices(out, host):
             review.append(row)
         index.append(row)
     write(out / "index.json", index)
-    write(out / "review.json", review)
     shutil.copyfile(RUST / "Cargo.lock", out / "Cargo.lock")
     doc = Path(run("rustc", "--print", "sysroot")) / "share/doc/rust"
-    if not (doc / "COPYRIGHT-library.html").is_file():
+    if (doc / "COPYRIGHT-library.html").is_file() and (doc / "licenses").is_dir():
+        shutil.copyfile(doc / "COPYRIGHT-library.html", out / "COPYRIGHT-library.html")
+        shutil.copytree(doc / "licenses", out / "licenses")
+    elif require_docs:
         raise FileNotFoundError("请先执行 rustup component add rust-docs")
-    shutil.copyfile(doc / "COPYRIGHT-library.html", out / "COPYRIGHT-library.html")
-    shutil.copytree(doc / "licenses", out / "licenses")
+    else:
+        review.append(dict(name="rust-docs", version=run("rustc", "--version"),
+                           review="缺少标准库版权与许可文件，请先执行 rustup component add rust-docs"))
+    write(out / "review.json", review)
     (out / "rustc.txt").write_text(run("rustc", "-vV") + "\n", encoding="utf-8")
     return len(index), [f'{p["name"]} {p["version"]}' for p in review]
 

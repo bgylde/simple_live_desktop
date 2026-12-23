@@ -19,6 +19,9 @@ impl FieldOwner for Home {
             self.options = None;
         }
     }
+    fn field_changed(&mut self) {
+        self.account.clear_cookie_error();
+    }
 }
 
 impl Home {
@@ -31,6 +34,7 @@ impl Home {
             && self.opening.is_none()
             && !self.form.editing()
             && self.remote.field.is_none()
+            && !self.account.cookie_editing()
     }
 
     pub(super) fn edit_key(
@@ -49,6 +53,14 @@ impl Home {
             _ if invalid => EMPTY_QUERY,
             Some(crate::remote::Field::Url) => "https://",
             Some(crate::remote::Field::Address) => "对方设备的局域网 IPv4 地址",
+            None if self.account.cookie_site().is_some() => {
+                match self.account.cookie_site().unwrap() {
+                    simple_live_sites::SiteId::Bilibili => "粘贴或输入哔哩哔哩 Cookie",
+                    simple_live_sites::SiteId::Douyu => "粘贴或输入斗鱼 Cookie",
+                    simple_live_sites::SiteId::Huya => "粘贴或输入虎牙 Cookie",
+                    simple_live_sites::SiteId::Douyin => "粘贴或输入抖音 Cookie 或 ttwid",
+                }
+            }
             None if self.form.editing() => self.form.placeholder(),
             None if matches!(self.page, crate::Page::Search(_)) && !self.expanded => {
                 "输入关键字搜索直播间"
