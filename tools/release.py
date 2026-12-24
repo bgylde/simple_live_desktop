@@ -8,6 +8,7 @@ import sys
 import tempfile
 import tomllib
 import unittest
+from unittest.mock import patch
 from zipfile import BadZipFile
 
 if __package__:
@@ -210,7 +211,7 @@ def cmd_plan(args):
     if mobile_code < 1 or tv_code < 1:
         raise ValueError("Android versionCode 必须为正整数")
     ios_marketing_version, ios_code = read_ios_project_versions(ROOT)
-    if ios_marketing_version != workspace_version:
+    if "ios" in platforms and ios_marketing_version != workspace_version:
         raise ValueError(f"apps/ios/project.yml MARKETING_VERSION ({ios_marketing_version}) 与根 Cargo.toml ({workspace_version}) 不一致")
     if ios_code < 1:
         raise ValueError("iOS CURRENT_PROJECT_VERSION 必须为正整数")
@@ -557,6 +558,24 @@ def cmd_init_manifest(args):
 
 
 class ReleaseToolTests(unittest.TestCase):
+    def test_tv_only_plan_allows_unchanged_ios_version(self):
+        args = argparse.Namespace(
+            version="1.2.1", platforms="android-tv", prerelease="false",
+            dry_run="false", mark_latest="false", github_output=None,
+        )
+        with (
+            patch(__name__ + ".read_workspace_versions", return_value="1.2.1"),
+            patch(__name__ + ".read_ios_project_versions", return_value=("1.2.0", 10200)),
+            patch(__name__ + ".print") as output,
+        ):
+            cmd_plan(args)
+            plan = json.loads(output.call_args.args[0])
+            self.assertEqual(plan["platforms"], ["android-tv"])
+            self.assertFalse(plan["mark_latest"])
+            args.platforms = "android-tv,ios"
+            with self.assertRaisesRegex(ValueError, "MARKETING_VERSION"):
+                cmd_plan(args)
+
     def _write_artifact(self, base, name, content=b"bin"):
         path = base / name
         path.write_bytes(content)
