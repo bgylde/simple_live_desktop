@@ -6,7 +6,7 @@
 
 ## 许可与来源
 
-- 可在 GitHub 查阅[项目源码](https://github.com/xiaoyaocz/simple_live_desktop)，程序目录下附有[项目许可证](LICENSE)及[第三方声明](THIRD_PARTY_NOTICES.md)。请勿公开分享账号凭据、直播流地址或包含个人记录的数据文件。
+- 可在 GitHub 查阅[项目源码](https://github.com/xiaoyaocz/simple_live_app)，程序目录下附有[项目许可证](LICENSE)及[第三方声明](THIRD_PARTY_NOTICES.md)。请勿公开分享账号凭据、直播流地址或包含个人记录的数据文件。
 - 本程序使用 [FFmpeg](https://ffmpeg.org/) 动态库，按 GNU LGPL 2.1 或更高版本授权。对应源码见同一 Release 的 `ffmpeg-windows-x64.tar.gz`，构建方法及许可见 [FFmpeg 说明](licenses/ffmpeg/README.md)。如需替换或调试 ABI 兼容的动态库，请直接运行 `Simple Live CLI.exe`。
 - [Rust 依赖索引](licenses/rust/index.json)列出了第三方库及其许可文件，另附 [Rust 标准库版权](licenses/rust/COPYRIGHT-library.html)与[待复核清单](licenses/review.json)。
 - Microsoft Visual C++ 运行库版权归 Microsoft Corporation 所有，详见 [msvc.json](licenses/msvc.json)。

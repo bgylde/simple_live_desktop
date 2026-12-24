@@ -172,6 +172,7 @@ public final class DanmakuOverlayController {
     private var blockedWords: [String] = []
     private var viewportSize: CGSize = .zero
     private var showChat = false
+    private var scrollingSuppressed = false
     private var superChatOnly = false
     private final class ObserverBox: @unchecked Sendable {
         var value: [NSObjectProtocol] = []
@@ -317,11 +318,27 @@ public final class DanmakuOverlayController {
                 guard let self else { return }
                 let items = overlaySamples(seed: 42, first: first, count: Int32(max(1, min(rate, 20))))
                 first += Int64(items.count)
-                self.ingestOverlayItems(items)
+                let showMessages = self.showChat && !self.superChatOnly && self.settings.messages
+                let rows: [ChatDetail] = showMessages ? items.indices.map { index in
+                    .message(index: Int32(index), user: "观众\(index + 1)")
+                } : []
+                self.handleUpdate(ChatUpdate(
+                    batch: ChatBatch(items: items, dropped: 0),
+                    reconnecting: false,
+                    revision: self.listRevision,
+                    rows: rows
+                ))
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
             }
         }
         #endif
+    }
+
+    // 竖屏聊天列表和清屏期间继续处理列表更新，但不为不可见的滚动弹幕测量文字。
+    func setScrollingSuppressed(_ suppressed: Bool) {
+        guard suppressed != scrollingSuppressed else { return }
+        scrollingSuppressed = suppressed
+        if suppressed { clearSprites() }
     }
 
     public func clearSprites() {
@@ -511,7 +528,7 @@ public final class DanmakuOverlayController {
     }
 
     func ingestOverlayItems(_ items: [ChatItem]) {
-        guard let layout else { return }
+        guard !scrollingSuppressed, let layout else { return }
         let motionNowMs = currentMotionMs()
         let relativeMs = max(0, Int64(motionNowMs.rounded()))
         batchId += 1

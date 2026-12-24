@@ -244,6 +244,9 @@ impl Home {
                             }
                             .into(),
                         );
+                        if ok {
+                            h.schedule_auto_sync(cx);
+                        }
                         cx.notify();
                     });
                 })

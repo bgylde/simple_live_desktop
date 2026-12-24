@@ -1,4 +1,4 @@
-//! 将同源、未加密的 HLS 清单逐片映射到单一 AVIO。不会向 libavformat 交付网络地址。
+//! 将未加密的 HLS 清单逐片映射到单一 AVIO。不会向 libavformat 交付网络地址。
 //! 沿用输入线程的 HTTP 客户端、超时和取消令牌。只保留清单和一个正在读取的 HTTP 响应。
 mod guard;
 mod playlist;
@@ -32,9 +32,9 @@ impl Object {
         path: &str,
         range: Option<ByteRange>,
     ) -> Result<Self, NetError> {
-        // HLS 禁用站点的跨域 FLV 跳转特例，显式检查原始源，防止凭据随子清单泄漏。
+        // 清单经 302 分配到 CDN 后，子资源须与最终清单同源。请求本身可再由服务器调度。
         let url = source.redirect(base, path).map_err(|_| INVALID)?;
-        if url.origin() != source.url.origin() {
+        if url.origin() != base.origin() {
             return Err(INVALID);
         }
         Ok(Self { url, range })

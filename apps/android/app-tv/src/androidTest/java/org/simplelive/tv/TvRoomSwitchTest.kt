@@ -350,9 +350,7 @@ internal class TvRoomSwitchTest : TvPlaybackScenario() {
     @Test fun backendChangeCancelsLowerBeforeControlThreadRestarts() {
         val failed = holdAutomaticLowering()
         fun selected(label: String) = ui {
-            screen.dialogs.visibleDialog?.listView?.run {
-                hasWindowFocus() && selectedItem?.toString()?.startsWith(label) == true
-            } == true
+            screen.drawers.isOpen && screen.drawers.focusedItemLabel()?.startsWith(label) == true
         }
         key(KeyEvent.KEYCODE_DPAD_RIGHT)
         waitFor("设置没有取得焦点") { selected("显示弹幕") }
@@ -363,7 +361,7 @@ internal class TvRoomSwitchTest : TvPlaybackScenario() {
         key(KeyEvent.KEYCODE_DPAD_DOWN)
         waitFor("没有选中 MediaCodec") { selected("MediaCodec") }
         whileControlBlocked {
-            confirm()
+            center()
             check(cancelled.await(5, TimeUnit.SECONDS))
             proceed.countDown()
             check(next.closed.await(5, TimeUnit.SECONDS))

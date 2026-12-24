@@ -47,6 +47,19 @@ fn ticket() -> Arc<PlaybackTicket> {
 }
 
 #[test]
+fn native_read_into_and_uniffi_read_share_cancellation_and_input_checks() {
+    let reader = ticket().reader(0).unwrap();
+    let mut buf = [0xa5; 8];
+    assert_eq!(reader.read_into(&mut []), Err(LiveError::InvalidInput));
+    assert_eq!(reader.read_into(&mut buf), Err(LiveError::InvalidInput));
+    assert_eq!(reader.read(0), Err(LiveError::InvalidInput));
+    reader.cancel();
+    assert_eq!(reader.read_into(&mut buf), Err(LiveError::Cancelled));
+    assert_eq!(reader.read(8), Err(LiveError::Cancelled));
+    assert_eq!(buf, [0xa5; 8]);
+}
+
+#[test]
 fn codec_hints_are_per_ticket_and_preserve_reader_indices() {
     let mut backup = line("sd", "2", "m3u8", false);
     backup.video_codec = sites::VideoCodec::Avc;

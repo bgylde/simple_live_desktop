@@ -152,31 +152,36 @@ class PhoneConfigDeviceTest {
         fun open(undo: Boolean = false) {
             ui { importer.preview(if (undo) null else uri) }
             waitFor("未显示确认窗口") {
-                importer.dialog?.getButton(AlertDialog.BUTTON_POSITIVE)?.isShown == true
+                importer.dialog?.let {
+                    it.positiveButton?.isShown == true && it.negativeButton?.hasFocus() == true
+                } == true
             }
             ui {
                 val dialog = checkNotNull(importer.dialog)
-                assertTrue(dialog.getButton(AlertDialog.BUTTON_NEGATIVE).hasFocus())
-                val message = dialog.findViewById<TextView>(android.R.id.message).text.toString()
+                assertTrue(checkNotNull(dialog.negativeButton).hasFocus())
+                val message = dialog.bodyText
                 assertTrue("弹幕字号" in message && "opaque-marker" !in message)
             }
         }
-        fun choose(id: Int) {
-            ui { checkNotNull(importer.dialog).getButton(id).performClick() }
+        fun choose(positive: Boolean) {
+            ui {
+                val d = checkNotNull(importer.dialog)
+                checkNotNull(if (positive) d.positiveButton else d.negativeButton).performClick()
+            }
             waitFor("预览未结束") { importer.dialog == null }
         }
         try {
             inst.waitForIdleSync()
             open()
-            choose(AlertDialog.BUTTON_NEGATIVE)
+            choose(positive = false)
             assertTrue(data.all.isEmpty())
             assertEquals(1, opens.get())
             open()
-            choose(AlertDialog.BUTTON_POSITIVE)
+            choose(positive = true)
             assertEquals(3, opens.get())
             assertEquals(18, data.getInt("size", -1))
             open(undo = true)
-            choose(AlertDialog.BUTTON_POSITIVE)
+            choose(positive = true)
             assertTrue(data.all.isEmpty())
             assertEquals(3, opens.get())
             assertArrayEquals(sample.toByteArray(), bytes)

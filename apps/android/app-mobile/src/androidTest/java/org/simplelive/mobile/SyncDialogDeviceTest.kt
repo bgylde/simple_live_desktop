@@ -24,14 +24,16 @@ import org.simplelive.android.DavTransport
 import org.simplelive.android.Exchange
 import org.simplelive.android.WebDav
 import org.simplelive.bridge.Library
+import org.simplelive.bridge.WebDavStore
 import uniffi.simple_live_ffi.Collection as Kind
-import uniffi.simple_live_ffi.DavPlan
-import uniffi.simple_live_ffi.DavReview
+import uniffi.simple_live_ffi.DavAddressInfo
+import uniffi.simple_live_ffi.DavSyncModeFfi
+import uniffi.simple_live_ffi.DavSyncResultFfi
 import uniffi.simple_live_ffi.LiveLibrary
-import uniffi.simple_live_ffi.NoHandle
 import uniffi.simple_live_ffi.SiteRequest
+import uniffi.simple_live_ffi.SyncReportFfi
 
-/** 空白手机宿主，使用实际列表预览和确认弹窗。无需方向键、局域网监听或真实 WebDAV。 */
+/** 空白手机宿主，使用实际列表预览和统一 WebDAV 配置/同步弹窗。无需局域网监听或真实 WebDAV。 */
 @RunWith(AndroidJUnit4::class)
 class SyncDialogDeviceTest {
     private val ui = MobileUi()
@@ -41,28 +43,44 @@ class SyncDialogDeviceTest {
     private lateinit var dav: WebDav
     private val changes = AtomicInteger()
     private val confirmed = AtomicInteger()
-    private val reads = AtomicInteger()
-    private val uploads = AtomicInteger()
-    private val releases = AtomicInteger()
+    private val tests = AtomicInteger()
+    private val syncs = AtomicInteger()
+    @Volatile private var lastMode: DavSyncModeFfi? = null
     private val fake = object : DavTransport {
-        @Volatile private var latest: DavPlan? = null
-        override fun read(request: SiteRequest, db: LiveLibrary, address: String, user: String,
-                          secret: ByteArray, list: Kind): DavReview {
+        override fun validate(request: SiteRequest, input: String): DavAddressInfo =
+            DavAddressInfo(input.trim(), input.trim().startsWith("http://", ignoreCase = true), false)
+
+        override fun test(request: SiteRequest, address: String, user: String, secret: ByteArray): DavAddressInfo {
             check(address == "https://dav.invalid/mobile/" && user.isEmpty() && secret.isEmpty())
-            reads.incrementAndGet()
-            val plan = object : DavPlan(NoHandle) {
-                override fun close() {
-                    releases.incrementAndGet()
-                    super.close()
-                }
-            }
-            latest = plan
-            return DavReview("本机 1 项 · 远端 1 项", "替换整个远端 ZIP。", emptyList(), false, plan)
+            tests.incrementAndGet()
+            return DavAddressInfo(address, false, false)
         }
 
-        override fun upload(request: SiteRequest, plan: DavPlan) {
-            check(plan === latest)
-            uploads.incrementAndGet()
+        override fun sync(
+            request: SiteRequest,
+            db: LiveLibrary,
+            address: String,
+            user: String,
+            secret: ByteArray,
+            mode: DavSyncModeFfi,
+            allowLegacyExtras: Boolean,
+        ): DavSyncResultFfi {
+            check(address == "https://dav.invalid/mobile/")
+            lastMode = mode
+            syncs.incrementAndGet()
+            return DavSyncResultFfi.Synced(
+                SyncReportFfi(
+                    localAdded = 0,
+                    localUpdated = 0,
+                    localRemoved = 0,
+                    remoteAdded = 1,
+                    remoteUpdated = 0,
+                    remoteRemoved = 0,
+                    localChanged = false,
+                    remoteChanged = true,
+                    summary = "已同步：云端新增 1 项",
+                )
+            )
         }
     }
 
@@ -73,6 +91,7 @@ class SyncDialogDeviceTest {
     }
 
     @Before fun open() {
+        WebDavStore.clear(inst.targetContext)
         db { it.saveKeywords("""["原词"]""".toByteArray()) }
         // 文件选择器回调必须在宿主进入 STARTED 前注册。
         val app = inst.targetContext.applicationContext as Application
@@ -94,10 +113,10 @@ class SyncDialogDeviceTest {
         try {
             ui.show {
                 Box(contentAlignment = Alignment.Center) {
-                    Button(onClick = { dav.connect() }) { Text("连接并预览") }
+                    Button(onClick = { dav.connect() }) { Text("连接并同步") }
                 }
             }
-            ui.waitFor("连接并预览")
+            ui.waitFor("连接并同步")
         } finally {
             app.unregisterActivityLifecycleCallbacks(callback)
         }
@@ -105,6 +124,7 @@ class SyncDialogDeviceTest {
 
     @After fun close() {
         try {
+            WebDavStore.clear(inst.targetContext)
             inst.runOnMainSync {
                 if (::exchange.isInitialized) exchange.stop()
                 if (::dav.isInitialized) dav.stop()
@@ -132,7 +152,7 @@ class SyncDialogDeviceTest {
         ui.waitFor("确认覆盖")
         assertEquals(listOf("原词"), db { it.keywords() })
         ui.tap("取消")
-        ui.waitFor("连接并预览")
+        ui.waitFor("连接并同步")
         assertEquals(0, changes.get())
         assertEquals(listOf("原词"), db { it.keywords() })
         receive()
@@ -145,30 +165,31 @@ class SyncDialogDeviceTest {
         assertEquals(listOf("原词"), db { it.keywords() })
     }
 
-    @Test fun webDavRequiresANewPreviewAndConfirmationAfterCancellation() {
-        fun preview() {
-            ui.tap("连接并预览")
-            ui.waitFor("读取预览")
-            ui.input("https://dav.invalid/mobile/")
-            ui.tap("读取预览")
-            ui.waitFor("上传…")
-            inst.runOnMainSync {
-                val window = checkNotNull(dav.visibleDialog?.window)
-                assertTrue(window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
-            }
-            ui.tap("上传…")
-            ui.waitFor("确认上传")
-            assertEquals(0, uploads.get())
+    @Test fun webDavConfigureSyncAndOverwriteConfirmationWork() {
+        ui.tap("连接并同步")
+        ui.waitFor("配置 WebDAV")
+        inst.runOnMainSync {
+            val window = checkNotNull(dav.visibleDialog?.window)
+            assertTrue(window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
         }
-        preview()
+        ui.input("https://dav.invalid/mobile/")
+        ui.tap("测试并保存")
+        ui.waitUntil("未保存 WebDAV 配置") { tests.get() == 1 && confirmed.get() == 1 }
+        assertTrue(WebDavStore.load(inst.targetContext).configured)
+
+        ui.tap("连接并同步")
+        ui.waitUntil("未完成双向同步") { syncs.get() == 1 && confirmed.get() == 2 }
+        assertEquals(DavSyncModeFfi.BIDIRECTIONAL, lastMode)
+
+        inst.runOnMainSync { dav.confirmOverwrite(push = true) }
+        ui.waitFor("用本机覆盖云端？")
         ui.tap("取消")
-        ui.waitUntil("取消后未释放预览") { releases.get() == 1 }
-        assertEquals(0, confirmed.get())
-        preview()
-        assertEquals(2, reads.get())
-        ui.tap("确认上传")
-        ui.waitUntil("上传计划未完成") { confirmed.get() == 1 && releases.get() == 2 }
-        assertEquals(1, uploads.get())
-        assertEquals(listOf("原词"), db { it.keywords() })
+        assertEquals(1, syncs.get())
+
+        inst.runOnMainSync { dav.confirmOverwrite(push = true) }
+        ui.waitFor("用本机覆盖云端？")
+        ui.tap("确认覆盖")
+        ui.waitUntil("未执行覆盖同步") { syncs.get() == 2 }
+        assertEquals(DavSyncModeFfi.PUSH_OVERWRITE, lastMode)
     }
 }

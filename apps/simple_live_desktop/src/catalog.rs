@@ -243,7 +243,7 @@ impl Home {
             self.exchange.clear();
         }
         if self.page == Page::Sync {
-            self.remote = Default::default();
+            self.remote.leave_page();
         }
         let old = Route {
             site: self.prefs.site,

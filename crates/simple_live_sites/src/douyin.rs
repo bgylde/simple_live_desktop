@@ -1,4 +1,4 @@
-//! 抖音匿名只读接口。分区和房间页仅提取公开序列化数据，不执行脚本、
+//! 抖音只读接口。分区和房间页仅提取公开序列化数据，不执行脚本、
 //! 生成签名或模拟用户身份。拒绝后不重放，也不切换访问方式。
 mod cover;
 mod direct;
@@ -17,7 +17,6 @@ use crate::{
     fields::{array, image, number, page_id, positive, required, text},
     http,
 };
-use player_net::LiveStream;
 use reqwest::{Url, header::HeaderValue};
 use serde_json::{Value, json};
 use std::{collections::HashSet, sync::atomic::AtomicBool};
@@ -55,12 +54,10 @@ impl Douyin {
 
     /// 使用统一账号会话（完整登录态或访客 ttwid）。
     pub fn with_session(session: crate::account::AccountSession) -> Self {
-        let ttwid = session
-            .field("ttwid")
-            .and_then(|v| guest::visitor_cookie(v.as_str()));
+        // 不单独缓存会话内的 ttwid，退出或切换账号时所有副本一起失效。
         Self {
-            ttwid,
-            session: Some(session),
+            ttwid: None,
+            session: (session.site() == crate::SiteId::Douyin).then_some(session),
         }
     }
 
@@ -80,13 +77,19 @@ impl Douyin {
     }
 
     fn request_cookie(&self) -> Option<HeaderValue> {
-        if let Some(session) = &self.session
-            && !session.is_visitor_only()
-            && let Ok(header) = session.header_value()
-        {
-            return Some(header);
-        }
-        self.ttwid.clone()
+        self.session
+            .as_ref()
+            .and_then(|s| s.header_value().ok())
+            .or_else(|| self.ttwid.clone())
+    }
+
+    // 访客 ttwid 只用于房间及其互动请求，不能作为分区或搜索的登录凭据。
+    fn login_cookie(&self) -> Option<HeaderValue> {
+        self.session
+            .as_ref()
+            .filter(|s| !s.is_visitor_only())?
+            .header_value()
+            .ok()
     }
 
     fn is_logged_in(&self) -> bool {
@@ -531,25 +534,20 @@ fn directory_path(partition: u64, kind: u64) -> String {
     format!("categorynew/{kind}_{partition}")
 }
 
-fn rooms(id: &str, page: u32, cancel: &AtomicBool) -> SiteResult<Page> {
-    directory_page(id, page, cancel, |url, params| {
-        http::bytes(url, params, WEB, cancel)
-    })
-}
-
 // 每批只允许一次 GET，首批从公开分类页取，后续使用原站分区偏移。
 fn directory_page(
+    site: &Douyin,
     id: &str,
     page: u32,
     cancel: &AtomicBool,
-    fetch: impl FnOnce(&str, &[(&str, &str)]) -> SiteResult<Vec<u8>>,
+    fetch: impl FnOnce(&str, &[(&str, &str)], Option<HeaderValue>) -> SiteResult<Vec<u8>>,
 ) -> SiteResult<Page> {
     let offset = page_offset(page, LIST_SIZE)?;
     let (partition, kind) = partition_ids(id)?;
     http::check(cancel)?;
     if page == 1 {
         let path = directory_path(partition, kind);
-        let bytes = fetch(&format!("{WEB}{path}"), &[])?;
+        let bytes = fetch(&format!("{WEB}{path}"), &[], site.login_cookie())?;
         http::check(cancel)?;
         let doc = std::str::from_utf8(&bytes).map_err(|_| SiteError::Malformed)?;
         let result = first_page(doc)?;
@@ -573,6 +571,7 @@ fn directory_page(
             ("partition_type", &kind.to_string()),
             ("req_from", "2"),
         ],
+        site.login_cookie(),
     )?;
     http::check(cancel)?;
     #[cfg(test)]
@@ -727,18 +726,7 @@ fn source(raw: &str, id: &str, index: usize, video_codec: VideoCodec) -> SiteRes
     let file = json!({"url":raw,"line_id":index.to_string(),"quality_id":id,"expires_at":expiry,
         "protocol": if hls { "hls" } else { "http-flv" },
         "headers":{"User-Agent":http::USER_AGENT,"Referer":WEB}});
-    let bytes = serde_json::to_vec(&file).map_err(|_| SiteError::Malformed)?;
-    // 原主机可能通过 302 分配边缘节点。只接受两种已知域内的 HTTPS FLV，
-    // 网络层在跨域时清除来源请求头，也不会把原查询串拼到目标地址。
-    let mut stream = LiveStream::from_json(&bytes).map_err(|_| SiteError::Malformed)?;
-    if !hls {
-        stream = stream
-            .with_public_cdn(&["douyinliving.com", "douyincdn.com"])
-            .map_err(|_| SiteError::Malformed)?;
-    }
-    if stream.expired() {
-        return Err(SiteError::Expired);
-    }
+    let stream = http::media_stream(&file)?;
     Ok(Source {
         label: if hls {
             format!("线路 {index} · HLS")
@@ -1053,7 +1041,9 @@ impl LiveSite for Douyin {
         page: u32,
         cancel: &AtomicBool,
     ) -> SiteResult<Page> {
-        rooms(&category.id, page, cancel)
+        directory_page(self, &category.id, page, cancel, |url, params, cookie| {
+            http::bytes_with_cookie(url, params, WEB, cookie, cancel)
+        })
     }
 
     fn recommend(&self, page: u32, cancel: &AtomicBool) -> SiteResult<Page> {
@@ -1066,7 +1056,6 @@ impl LiveSite for Douyin {
         if keyword.is_empty() || keyword.len() > 384 || keyword.chars().any(char::is_control) {
             return Err(SiteError::InvalidInput);
         }
-        let cookie = self.is_logged_in().then(|| self.request_cookie()).flatten();
         let bytes = http::bytes_with_cookie(
             SEARCH,
             &[
@@ -1081,7 +1070,7 @@ impl LiveSite for Douyin {
                 ("count", &SEARCH_SIZE.to_string()),
             ],
             "https://www.douyin.com/",
-            cookie,
+            self.login_cookie(),
             cancel,
         )?;
         let result = listing(&response(&bytes)?, page, true)?;

@@ -9,6 +9,8 @@
 | `apps/simple_live_desktop/src/` | GPUI 启动、命令行、导航、目录、关注、历史、设置与同步页面 |
 | `apps/android/` | Android 手机（`app-mobile`）、TV（`app-tv`）及共享模块（`shared`、`core-bridge`、`core-player`、`core-danmaku`），构建与校验见 [docs/android.md](docs/android.md) |
 | `apps/ios/` | 原生 SwiftUI iOS 客户端（iPhone / iPad / iPhone Duo），经 UniFFI 复用根 Rust 工作区，构建与未签名 IPA 校验见 [docs/ios.md](docs/ios.md) |
+| `apps/harmonyos/` | 原生 ArkTS + C++ NDK 鸿蒙客户端（手机 / 折叠屏 / 平板 / 2in1 PC），经 `crates/simple_live_ohos/` C-ABI 复用根 Rust 工作区，构建与 HAP 校验见 [docs/harmonyos.md](docs/harmonyos.md) |
+| `crates/simple_live_ohos/` | HarmonyOS C-ABI 桥接层与统一增量解封装器（FLV / MPEG-TS / fMP4） |
 | `crates/simple_live_sites/` | 站点适配、房间解析、播放线路与账号 |
 | `crates/simple_live_chat/`、`simple_live_danmaku/` | 站点消息协议、弹幕排版与过滤 |
 | `crates/simple_live_ffi/`、`simple_live_flv/` | 移动端 UniFFI 共享接口与增量 FLV 解封装 |
@@ -43,7 +45,7 @@ cargo clippy --locked --release --workspace --all-targets --all-features -- -D w
 - 优先使用各语言原生测试（`cargo test`、JUnit），不为临时辅助脚本额外维护一套单元测试。
 - 共享依赖及版本在根 `Cargo.toml` 维护，新增依赖时一并更新 `Cargo.lock`。保留平台条件编译，避免在界面线程进行阻塞网络请求或解码。
 - 存储变更需保留旧数据并测试迁移。兼容旧客户端时保留协议中的历史名称、字段拼写和时间格式。不要把真实用户配置当作测试夹具。
-- 同步协议对照 `dart_simple_live/simple_live_app/lib`。局域网仅在用户主动开启期间监听，接收成功不代表同意写入。WebDAV 的 ZIP 和单列表 JSON 均需先预览再条件上传。可在安装 Dart SDK 后运行 `cargo test --locked --release -p simple_live_sync dart_sdk_http_interop -- --ignored` 验证回环互通。
+- 同步协议对照 `dart_simple_live/simple_live_app/lib`。局域网仅在进入局域网同步页面期间监听，V2 双向无损合并默认自动生效并提供撤销（「写入前先询问」可选，默认关闭）；覆盖、账号切换及 WebDAV 配置推送均保留一次明确确认。WebDAV 支持 HTTPS 与内网局域网 HTTP（公网明文 HTTP 拒绝），凭据加密保存在本机，支持一键双向同步与可选自动同步；ZIP 支持一键合并全部或逐项预览，单列表 JSON 仍先预览再条件上传。可在安装 Dart SDK 后运行 `cargo test --locked --release -p simple_live_sync dart_sdk_http_interop -- --ignored` 验证回环互通。
 - 不记录账号凭据、Cookie、二维码、带参数的媒体直链、同步口令或原始响应。外网测试使用公开房间并遵守站点的访问限制。
 - 修改 `vendor/` 时同步更新来源和修改说明。调整依赖、素材或 FFmpeg 时核对 [第三方声明](THIRD_PARTY_NOTICES.md)、随包许可及对应源码。GPL-3.0-only 的非商用倡议仅表达作者意愿。
 - 编译缓存、临时数据、截图原稿和安装包均放在 `target/`。README 使用的截图放在 `docs/images/`，确认没有私人信息。

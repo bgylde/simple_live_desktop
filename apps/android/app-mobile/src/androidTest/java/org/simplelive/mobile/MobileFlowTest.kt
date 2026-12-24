@@ -191,6 +191,52 @@ class MobileFlowTest {
         }
     }
 
+    @Test fun portraitFullscreenKeepsPlaneAndReturnsToRoom() {
+        assumeTrue(context.resources.configuration.smallestScreenWidthDp < 600)
+        val prefs = context.getSharedPreferences("watch", android.content.Context.MODE_PRIVATE)
+        val previous = prefs.getString("fullscreenDirection", null)
+        val previousMode = prefs.getString("portraitMessages", null)
+        prefs.edit().putString("fullscreenDirection", FullscreenDirection.PORTRAIT.name)
+            .putString("portraitMessages", PortraitMessages.CHAT.name).apply()
+        try {
+            inRoom { host, session ->
+                val before = session.playback
+                lateinit var initial: VideoPlane
+                inst.runOnMainSync {
+                    initial = checkNotNull(findPlane(host.window.decorView))
+                    session.fullscreen.value = true
+                }
+                await("未进入竖屏全屏") {
+                    host.requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_PORTRAIT &&
+                        initial.height > initial.width && initial.scale == session.options.portraitScale &&
+                        initial.video.holder.surface.isValid && session.playing
+                }
+                val last = session.lines.lastOrNull()?.sequence ?: 0L
+                await("竖屏全屏未收到新消息") { session.lines.any { it.superChat == null && it.sequence > last } }
+                assertEquals(before.attempt, session.playback.attempt)
+                inst.runOnMainSync { session.togglePlayback() }
+                await("竖屏全屏暂停失败") { session.phase == Phase.PAUSED }
+                inst.runOnMainSync { session.togglePlayback() }
+                await("竖屏全屏恢复失败") { session.playing }
+                val resumed = session.playback
+                inst.runOnMainSync { host.onBackPressedDispatcher.onBackPressed() }
+                await("返回应退出全屏并还原画面尺寸") {
+                    !session.fullscreen.value && initial.height < initial.width &&
+                        initial.scale == session.options.scale && session.playing
+                }
+                inst.runOnMainSync {
+                    assertSame(initial, findPlane(host.window.decorView))
+                    assertSame(session, app.session)
+                    assertEquals(before.session, session.playback.session)
+                    assertEquals(resumed.attempt, session.playback.attempt)
+                }
+            }
+        } finally {
+            prefs.edit().putString("fullscreenDirection", previous)
+                .putString("portraitMessages", previousMode).apply()
+        }
+    }
+
     @Test fun rotationKeepsPlaneAndMediaAttempt() = inRoom("hls") { host, session ->
         val before = session.playback
         lateinit var initial: VideoPlane

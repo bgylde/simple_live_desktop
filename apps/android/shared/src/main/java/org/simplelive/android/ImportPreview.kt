@@ -30,7 +30,7 @@ internal class ImportPreview(summary: ImportSummary) {
     private val writable = merge || impact != null
     val extraRows = summary.reviewRows.takeIf { it.size > INLINE_ROWS && impact == null }
 
-    private val message = with(summary) {
+    internal val message = with(summary) {
         buildString {
             appendLine("新增 $added　冲突 $conflicts（其中合并更新 $mergeUpdates）")
             appendLine("跳过 $skipped 项")

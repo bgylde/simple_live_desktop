@@ -85,6 +85,52 @@ final class SimpleLiveUITests: XCTestCase {
         XCTAssertTrue(app.buttons["room.backButton"].waitForExistence(timeout: 5.0), "Room player back button did not appear")
     }
 
+    func testPortraitFullscreenChatAndExit() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
+        let app = XCUIApplication()
+        app.launchArguments += ["-fullscreenDirection", "portrait", "-portraitMessages", "chat"]
+        app.launch()
+        dismissDisclaimerIfPresent(in: app)
+        openOfflineFlvDemo(in: app)
+        let fullscreen = app.buttons["room.fullscreenButton"]
+        XCTAssertTrue(fullscreen.waitForExistence(timeout: 4))
+        fullscreen.tap()
+
+        let chat = app.buttons["room.portraitChatButton"]
+        XCTAssertTrue(chat.waitForExistence(timeout: 4))
+        XCTAssertGreaterThan(app.frame.height, app.frame.width)
+        let messages = app.scrollViews["room.chatScrollView"]
+        XCTAssertTrue(messages.waitForExistence(timeout: 3))
+        XCTAssertGreaterThan(messages.frame.minY, app.frame.height * 0.5)
+        XCTAssertLessThanOrEqual(messages.frame.maxY, chat.frame.minY)
+        chat.tap()
+        let drawer = app.otherElements["room.fullscreenDrawer"]
+        XCTAssertTrue(drawer.waitForExistence(timeout: 3))
+        XCTAssertGreaterThan(drawer.frame.minY, app.frame.height * 0.2)
+        XCTAssertGreaterThan(drawer.frame.width, app.frame.width * 0.9)
+        app.buttons["room.drawerCloseButton"].tap()
+        XCTAssertTrue(drawer.waitForNonExistence(timeout: 3))
+
+        let center = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
+        center.tap()
+        XCTAssertTrue(chat.waitForNonExistence(timeout: 2))
+        XCTAssertFalse(messages.exists)
+        center.tap()
+        XCTAssertTrue(chat.waitForExistence(timeout: 2))
+        XCTAssertTrue(messages.waitForExistence(timeout: 2))
+
+        app.buttons["更多"].tap()
+        app.buttons["切换到横屏"].tap()
+        XCTAssertTrue(waitForCondition(timeout: 4) { app.frame.width > app.frame.height })
+        let more = app.buttons["room.moreButton"]
+        if !more.isHittable { center.tap() }
+        more.tap()
+        app.buttons["切换到竖屏"].tap()
+        XCTAssertTrue(waitForCondition(timeout: 4) { app.frame.height > app.frame.width && chat.exists })
+        app.buttons["room.immersiveBackButton"].tap()
+        XCTAssertTrue(app.buttons["room.backButton"].waitForExistence(timeout: 3))
+    }
+
     func testRoomFullscreenLandscapeRotationAndLeftEdgeSwipeBack() {
         let app = launchAndPrepare()
         let isPhone = UIDevice.current.userInterfaceIdiom == .phone

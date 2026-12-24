@@ -24,14 +24,14 @@ internal enum class RoomMenu(val title: String) {
     MORE("更多"), QUALITY("切换清晰度"), SOURCE("切换线路"), SCALE("画面尺寸"),
     TIMER("定时关闭"), CUSTOM_TIMER("自定义时间"), MESSAGES("弹幕设置"), KEYWORDS("关键词屏蔽"),
     PROFILE("直播间资料"), FAVORITES("关注列表"), COPY_STREAM("复制播放直链"),
-    INFO("播放信息"), UNFOLLOW("取消关注")
+    INFO("播放信息"), UNFOLLOW("取消关注"), CHAT("聊天消息"), PORTRAIT_MESSAGES("竖屏全屏消息样式")
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun PlaybackMenu(
     type: RoomMenu, session: RoomSession, actions: RoomActions, pip: (() -> Unit)?, capture: () -> Unit,
-    go: (RoomMenu) -> Unit, close: () -> Unit
+    portrait: Boolean, rotate: (() -> Unit)?, go: (RoomMenu) -> Unit, close: () -> Unit
 ) {
     when (type) {
         RoomMenu.MESSAGES -> {
@@ -68,14 +68,18 @@ internal fun PlaybackMenu(
                 Text(type.title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                 IconButton(onClick = close) { Icon(Icons.Default.Close, "关闭") }
             }
-            if (type == RoomMenu.FAVORITES) {
+            if (type == RoomMenu.CHAT) {
+                Box(Modifier.fillMaxWidth().fillMaxHeight(.62f)) {
+                    ChatPane(session.lines, activePaid(session.lines), session.options.chat)
+                }
+            } else if (type == RoomMenu.FAVORITES) {
                 FavoriteSwitcher(session.app, session.room, {
                     close()
                     session.switchRoom(it)
                 }, Modifier.fillMaxWidth().heightIn(max = 480.dp))
             } else key(type) {
                 Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 8.dp)) {
-                    MenuChoices(type, session, actions, pip, capture, go, close)
+                    MenuChoices(type, session, actions, pip, capture, portrait, rotate, go, close)
                 }
             }
         }
@@ -97,7 +101,7 @@ internal fun PlaybackMenu(
 @Composable
 private fun MenuChoices(
     type: RoomMenu, session: RoomSession, actions: RoomActions, pip: (() -> Unit)?, capture: () -> Unit,
-    go: (RoomMenu) -> Unit, close: () -> Unit
+    portrait: Boolean, rotate: (() -> Unit)?, go: (RoomMenu) -> Unit, close: () -> Unit
 ) {
     @Composable fun option(label: String, icon: ImageVector? = null, selected: Boolean = false, click: () -> Unit) {
         Row(Modifier.fillMaxWidth().clickable(onClick = click).heightIn(min = 48.dp)
@@ -113,6 +117,13 @@ private fun MenuChoices(
     val entry = session.entry
     when (type) {
         RoomMenu.MORE -> {
+            if (rotate != null) option(if (portrait) "切换到横屏" else "切换到竖屏", Icons.Default.ScreenRotation) {
+                close()
+                rotate()
+            }
+            if (portrait) {
+                option("竖屏全屏消息样式", Icons.Default.Subtitles) { go(RoomMenu.PORTRAIT_MESSAGES) }
+            }
             option("刷新", Icons.Default.Refresh) { close(); session.refresh() }
             if (entry?.ticket != null) {
                 option("切换清晰度", Icons.Default.HighQuality) { go(RoomMenu.QUALITY) }
@@ -202,8 +213,19 @@ private fun MenuChoices(
             val text = if (active && session.automaticSource) "${item.label}（自动换线）" else item.label
             option(text, selected = active) { session.selectSource(entry, i); close() }
         }
-        RoomMenu.SCALE -> VideoScale.entries.forEach {
-            option(it.label, selected = it == session.options.scale) { session.scale(it); close() }
+        RoomMenu.PORTRAIT_MESSAGES -> PortraitMessages.entries.forEach {
+            option(it.label, selected = it == session.options.portraitMessages) {
+                session.options.usePortraitMessages(it)
+                if (it == PortraitMessages.SCROLL && !session.enabled) session.toggleDanmaku()
+                close()
+            }
+        }
+        RoomMenu.SCALE -> (if (portrait) portraitScales else VideoScale.entries).forEach {
+            val selected = if (portrait) session.options.portraitScale else session.options.scale
+            option(it.label, selected = it == selected) {
+                if (portrait) session.options.usePortraitScale(it) else session.scale(it)
+                close()
+            }
         }
         RoomMenu.TIMER -> {
             if (session.timerAt > 0) {

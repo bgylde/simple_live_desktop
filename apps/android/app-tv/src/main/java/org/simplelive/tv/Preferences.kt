@@ -1,14 +1,10 @@
 package org.simplelive.tv
 
-import org.simplelive.android.notice
-
-import org.simplelive.bridge.Library
-
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.SharedPreferences
-import android.widget.EditText
 import androidx.activity.ComponentActivity
+import org.simplelive.android.notice
+import org.simplelive.bridge.Library
 import org.simplelive.danmaku.DanmakuStyle
 import org.simplelive.danmaku.overlayFpsOptions
 import org.simplelive.danmaku.validPatterns
@@ -35,7 +31,23 @@ internal class QualityMemory(private val data: SharedPreferences) {
     }
 }
 
-internal class PlaybackOption(val title: String, val value: String?, val select: () -> Unit) {
+internal class ChoiceSpec(
+    val title: String,
+    val subtitle: String? = null,
+    val labels: List<String>,
+    val selected: Int,
+    val onPick: (Int) -> Unit,
+)
+
+internal class PlaybackOption(
+    val title: String,
+    val value: String?,
+    val isSwitch: Boolean = false,
+    val checked: Boolean = false,
+    val hasSubmenu: Boolean = false,
+    val choiceSpec: ChoiceSpec? = null,
+    val select: () -> Unit,
+) {
     val label get() = if (value == null) title else "$title　$value"
 }
 
@@ -64,6 +76,7 @@ internal class Preferences(
     }
     private fun number(key: String, default: Int) = data.getInt(key, default)
     private fun words(key: String) = data.getStringSet(key, emptySet()).orEmpty().sorted()
+
     val doubleBack get() = flag("doubleBack")
     val enabled get() = flag("enabled", true)
     val adaptiveOverlay get() = flag("adaptiveOverlay", true)
@@ -90,47 +103,77 @@ internal class Preferences(
     )
 
     fun menu(
-        demo: Boolean = false, dialogs: TvDialogs = TvDialogs(host), includeMigration: Boolean = false,
-        parent: (() -> Unit)? = null, changed: () -> Unit = {},
+        demo: Boolean = false,
+        dialogs: TvDialogs = TvDialogs(host),
+        includeMigration: Boolean = false,
+        parent: (() -> Unit)? = null,
+        changed: () -> Unit = {},
     ) {
         var focus = 0
         fun open() {
             val items = playbackOptions(dialogs, demo, includeMigration, ::open, changed = changed)
-            dialogs.pick("播放与弹幕", items.map { it.label }) {
+            val choices = items.map { opt ->
+                ChoiceItem(
+                    title = opt.title,
+                    value = opt.value,
+                )
+            }
+            dialogs.pickChoices(
+                title = "播放与弹幕",
+                items = choices,
+                selectedIndex = focus,
+                dockEnd = true,
+            ) {
                 focus = it
                 items[it].select()
             }
-            if (focus > 0) dialogs.visibleDialog?.listView?.setSelection(focus)
             parent?.let(dialogs::restoreOnCancel)
         }
         open()
     }
 
-    /** 主设置页和观看中的快捷设置使用同一组选项，只有快捷设置需要重开上层窗口。 */
+    /** 主设置页、快捷抽屉与独立菜单共用同一组选项。 */
     fun playbackOptions(
-        dialogs: TvDialogs, demo: Boolean = false, includeMigration: Boolean = false,
+        dialogs: TvDialogs,
+        demo: Boolean = false,
+        includeMigration: Boolean = false,
         onCancel: () -> Unit = {},
-        pending: () -> () -> Boolean = dialogs::pending, changed: () -> Unit,
+        pending: () -> () -> Boolean = dialogs::pending,
+        onModalDismiss: () -> Unit = {},
+        changed: () -> Unit,
     ): List<PlaybackOption> {
         val items = mutableListOf<PlaybackOption>()
-        fun choices(title: String, labels: List<String>, selected: Int, save: (Int) -> Unit) {
-            dialogs.pick(title, labels, selected, save)
+        fun choices(title: String, labels: List<String>, selected: Int, subtitle: String? = null, save: (Int) -> Unit) {
+            dialogs.pick(title, labels, selected, dockEnd = true, subtitle = subtitle, choose = save)
             dialogs.restoreOnCancel(onCancel)
         }
-        fun option(name: String, value: String? = null, action: () -> Unit) {
-            items.add(PlaybackOption(name, value, action))
+        fun option(
+            name: String,
+            value: String? = null,
+            isSwitch: Boolean = false,
+            checked: Boolean = false,
+            hasSubmenu: Boolean = false,
+            choiceSpec: ChoiceSpec? = null,
+            action: () -> Unit,
+        ) {
+            items.add(PlaybackOption(name, value, isSwitch, checked, hasSubmenu, choiceSpec, action))
         }
         fun selector(title: String, key: String, values: List<Int>, default: Int, suffix: String) {
             val now = number(key, default)
-            option(title, "$now$suffix") {
-                choices(title, values.map { "$it$suffix" }, values.indexOf(now)) {
-                    editOption { data.edit().putInt(key, values[it]).apply() }
-                    changed()
-                }
+            val labels = values.map { "$it$suffix" }
+            val selected = values.indexOf(now)
+            val apply: (Int) -> Unit = { idx ->
+                editOption { data.edit().putInt(key, values[idx]).apply() }
+                changed()
+            }
+            val spec = ChoiceSpec(title, null, labels, selected, apply)
+            option(title, "$now$suffix", hasSubmenu = true, choiceSpec = spec) {
+                choices(title, labels, selected, save = apply)
             }
         }
         fun switch(name: String, key: String, default: Boolean = false) {
-            option(name, if (flag(key, default)) "开" else "关") {
+            val on = flag(key, default)
+            option(name, if (on) "开" else "关", isSwitch = true, checked = on) {
                 toggle(key, default)
                 changed()
             }
@@ -142,16 +185,18 @@ internal class Preferences(
             add(Backend.RUST_FLV to "Rust FLV + MediaCodec · AVC/HEVC")
         }
         val selected = players.indexOfFirst { it.first == backend }
-        option("播放器", players[selected].second.substringBefore(" ·")) {
-            choices("播放器", players.map { it.second }, selected) {
-                val next = players[it].first
-                if (next != backend) {
-                    allowHevcSoftware = false
-                }
-                data.edit().putBoolean("codec", next == Backend.MEDIA_CODEC)
-                    .putBoolean("rustFlv", next == Backend.RUST_FLV).apply()
-                changed()
+        val applyPlayer: (Int) -> Unit = { idx ->
+            val next = players[idx].first
+            if (next != backend) {
+                allowHevcSoftware = false
             }
+            data.edit().putBoolean("codec", next == Backend.MEDIA_CODEC)
+                .putBoolean("rustFlv", next == Backend.RUST_FLV).apply()
+            changed()
+        }
+        val playerSpec = ChoiceSpec("播放器", "切换后若当前正在直播将重新连接", players.map { it.second }, selected, applyPlayer)
+        option("播放器", players[selected].second.substringBefore(" ·"), hasSubmenu = true, choiceSpec = playerSpec) {
+            choices("播放器", playerSpec.labels, selected, playerSpec.subtitle, save = applyPlayer)
         }
         if (backend != Backend.MEDIA3) {
             val profiles = listOf(
@@ -160,12 +205,14 @@ internal class Preferences(
                 BufferProfile.STABLE to "稳定",
             )
             val current = profiles.indexOfFirst { it.first == bufferProfile }
-            option("FLV 缓冲", profiles[current].second) {
-                val labels = profiles.map { (profile, name) -> "$name　上限 ${profile.capacityMs} 毫秒" }
-                choices("FLV 缓冲 · 仅对 MediaCodec 和 Rust FLV 生效", labels, current) {
-                    data.edit().putString("bufferProfile", profiles[it].first.name).apply()
-                    changed()
-                }
+            val labels = profiles.map { (profile, name) -> "$name　上限 ${profile.capacityMs} 毫秒" }
+            val applyBuffer: (Int) -> Unit = { idx ->
+                data.edit().putString("bufferProfile", profiles[idx].first.name).apply()
+                changed()
+            }
+            val bufferSpec = ChoiceSpec("FLV 缓冲", "仅对 MediaCodec 和 Rust FLV 生效", labels, current, applyBuffer)
+            option("FLV 缓冲", profiles[current].second, hasSubmenu = true, choiceSpec = bufferSpec) {
+                choices("FLV 缓冲", labels, current, bufferSpec.subtitle, save = applyBuffer)
             }
         }
         if (backend == Backend.RUST_FLV && android.os.Build.VERSION.SDK_INT >= 29) {
@@ -173,20 +220,24 @@ internal class Preferences(
                 allowHevcSoftware = value
                 changed()
             }
-            option("HEVC 软件解码回退", if (allowHevcSoftware) "开" else "关") {
+            option("HEVC 软件解码回退", if (allowHevcSoftware) "开" else "关", isSwitch = true, checked = allowHevcSoftware) {
                 if (allowHevcSoftware) {
                     setAllowed(false)
                 } else {
-                    dialogs.show(AlertDialog.Builder(host).setTitle("允许 HEVC 软件解码回退？")
-                        .setMessage("硬件优先。仅限 8 位、最高 720p 和 30 帧，可能增加发热与功耗。仅对 Rust FLV 直播生效，设备严重过热时停止软件解码。\n\n退出应用或切换播放器后重置。")
-                        .setNegativeButton("取消") { dialog, _ -> dialog.cancel() }
-                        .setPositiveButton("本次允许") { _, _ -> setAllowed(true) })
+                    dialogs.confirm(
+                        title = "允许 HEVC 软件解码回退？",
+                        message = "硬件优先。仅限 8 位、最高 720p 和 30 帧，可能增加发热与功耗。仅对 Rust FLV 直播生效，设备严重过热时停止软件解码。\n\n退出应用或切换播放器后重置。",
+                        positiveText = "本次允许",
+                        negativeText = "取消",
+                        tone = TvConfirmModal.Tone.WARNING,
+                        onPositive = { setAllowed(true) },
+                        onDismiss = onModalDismiss,
+                    )
                     dialogs.restoreOnCancel(onCancel)
-                    dialogs.visibleDialog?.getButton(AlertDialog.BUTTON_NEGATIVE)?.requestFocus()
                 }
             }
         }
-        option("按站点记住手选画质", if (quality.enabled) "开" else "关") {
+        option("按站点记住手选画质", if (quality.enabled) "开" else "关", isSwitch = true, checked = quality.enabled) {
             quality.enabled = !quality.enabled
             host.notice(if (quality.enabled) "下次手选画质后生效" else "已清除记住的画质")
             changed()
@@ -198,56 +249,73 @@ internal class Preferences(
         mapped(PhoneOption.AREA)
         mapped(PhoneOption.OPACITY)
         val fps = overlayFps
-        option("弹幕刷新率", if (fps == DanmakuStyle.FPS_AUTO) "自动" else "$fps FPS") {
-            val rates = overlayFpsOptions(host.window.decorView.display, fps)
-            choices("弹幕刷新率", rates.map { it.label }, rates.indexOfFirst { it.fps == fps }) {
-                editOption { data.edit().putInt("fps", rates[it].fps).apply() }
-                changed()
-            }
+        val rates = overlayFpsOptions(host.window.decorView.display, fps)
+        val fpsApply: (Int) -> Unit = { idx ->
+            editOption { data.edit().putInt("fps", rates[idx].fps).apply() }
+            changed()
+        }
+        val fpsSpec = ChoiceSpec(
+            "弹幕刷新率",
+            "调整后左侧弹幕会立即按新帧率绘制",
+            rates.map { it.label },
+            rates.indexOfFirst { it.fps == fps },
+            fpsApply,
+        )
+        option("弹幕刷新率", if (fps == DanmakuStyle.FPS_AUTO) "自动" else "$fps FPS", hasSubmenu = true, choiceSpec = fpsSpec) {
+            choices("弹幕刷新率", fpsSpec.labels, fpsSpec.selected, fpsSpec.subtitle, save = fpsApply)
         }
         switch("彩色弹幕", "colored", true)
         if (!demo) switch("弹幕自适应节能", "adaptiveOverlay", true)
-        option("编辑屏蔽词") {
+        option("编辑屏蔽词", hasSubmenu = true) {
             val current = pending()
             library.run({ it.keywords() }) {
-                if (current()) edit(dialogs, it, false, changed, onCancel)
+                if (current()) edit(dialogs, it, false, changed, onCancel, onModalDismiss)
             }
         }
-        option("编辑正则表达式") { edit(dialogs, words("patterns"), true, changed, onCancel) }
+        option("编辑正则表达式", hasSubmenu = true) { edit(dialogs, words("patterns"), true, changed, onCancel, onModalDismiss) }
         switch("双击返回退出直播间", "doubleBack")
         if (includeMigration) {
-            option("从旧版手机配置导入弹幕偏好", action = phone::choose)
-            option("撤销上次偏好导入") { phone.preview(null) }
+            option("从旧版手机配置导入弹幕偏好", hasSubmenu = true, action = phone::choose)
+            option("撤销上次偏好导入", hasSubmenu = true) { phone.preview(null) }
         }
         return items
     }
 
     private fun edit(
-        dialogs: TvDialogs, current: List<String>, regex: Boolean, changed: () -> Unit, parent: () -> Unit,
+        dialogs: TvDialogs,
+        current: List<String>,
+        regex: Boolean,
+        changed: () -> Unit,
+        parent: () -> Unit,
+        onModalDismiss: () -> Unit,
     ) {
-        val field = EditText(host).apply {
-            setText(current.joinToString("\n"))
-            hint = "每行一条"
-            minLines = 3
-            maxLines = 7
-        }
-        dialogs.show(AlertDialog.Builder(host).setTitle(if (regex) "正则表达式" else "普通屏蔽词")
-            .setView(field).setNegativeButton("取消") { dialog, _ -> dialog.cancel() }
-            .setPositiveButton("保存") { _, _ ->
-                val values = field.text.toString().lines().map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-                library.run({
-                    if (regex) validPatterns(values)
-                    else {
-                        it.saveKeywords(org.json.JSONArray(values).toString().toByteArray())
-                        true
-                    }
-                }) { ok ->
-                    if (ok) {
-                        if (regex) data.edit().putStringSet("patterns", values.toSet()).apply()
-                        changed()
-                    } else host.notice("正则表达式无效或超出限制，保留原设置")
+        val modal = TvKeywordEditorModal(
+            host = host,
+            title = if (regex) "正则表达式" else "普通屏蔽词",
+            initial = current,
+            regex = regex,
+        ) { rawValues, done ->
+            val values = rawValues.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            library.run({
+                if (regex) validPatterns(values)
+                else {
+                    it.saveKeywords(org.json.JSONArray(values).toString().toByteArray())
+                    true
                 }
-            })
+            }) { ok ->
+                if (ok) {
+                    if (regex) data.edit().putStringSet("patterns", values.toSet()).apply()
+                    else (host as? MainActivity)?.webDavAutoSync?.scheduleAfterChange()
+                    changed()
+                    done(true, null)
+                } else {
+                    val msg = "正则表达式无效或超出限制，保留原设置"
+                    host.notice(msg)
+                    done(false, msg)
+                }
+            }
+        }
+        dialogs.show(modal, onDismiss = onModalDismiss)
         dialogs.restoreOnCancel(parent)
     }
 }

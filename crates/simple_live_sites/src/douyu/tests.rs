@@ -499,7 +499,7 @@ fn numeric_html_query_separators_cannot_hide_expired_lines() {
 }
 
 #[test]
-fn explicit_hls_is_same_origin_deduplicated_and_behind_flv() {
+fn explicit_hls_supports_site_redirects_and_is_deduplicated_behind_flv() {
     let playlist =
         "https://fixture.douyucdn.cn/live.m3u8?token=private_fixture&amp;deadline=4102444800";
     let mut response = json!({
@@ -515,6 +515,8 @@ fn explicit_hls_is_same_origin_deduplicated_and_behind_flv() {
     assert_eq!(tracks[0].1.len(), 2);
     assert!(!tracks[0].1[0].stream.is_hls());
     assert!(tracks[0].1[1].stream.is_hls());
+    let hls = &tracks[0].1[1].stream;
+    assert_eq!(hls, &hls.clone().with_site_redirects(&[]).unwrap());
     assert_eq!(tracks[0].1[1].stream.line_id(), "2");
     assert!(tracks[1].1[0].stream.is_hls());
     assert_eq!(tracks[1].1[0].stream.quality_id(), "0");

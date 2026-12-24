@@ -1,5 +1,10 @@
-//! 在后台处理网络与 SQLite。发起网络请求时不持有数据库锁。
+//! 在后台处理同步引擎与 SQLite，发起网络请求时不持有数据库锁。
 use super::*;
+use simple_live_sync::engine::{
+    self,
+    webdav::{WebDavSyncMode, WebDavSyncOutcome},
+};
+use zeroize::Zeroizing;
 
 pub(super) fn preview(
     store: &Store,
@@ -17,8 +22,12 @@ pub(super) fn preview(
         Kind::History => store.preview_list(data, List::History),
         Kind::Keywords => store.preview_list(data, List::Keywords),
         Kind::Tags => store.preview_tags(data),
-        Kind::BiliAccount | Kind::DouyuAccount | Kind::HuyaAccount | Kind::DouyinAccount => {
-            return Err("请先核验收到的账号".into());
+        Kind::BiliAccount
+        | Kind::DouyuAccount
+        | Kind::HuyaAccount
+        | Kind::DouyinAccount
+        | Kind::WebDavConfig => {
+            return Err("请先核验收到的数据".into());
         }
     }
     .map_err(|_| {
@@ -36,47 +45,27 @@ pub(super) fn preview(
     }))
 }
 
-pub(super) fn from_backup(
-    store: &Store,
-    archive: &Backup,
-    list: List,
-) -> Result<Box<Plan>, String> {
-    preview(
-        store,
-        kind(list),
-        archive.list(list).ok_or("备份中没有此列表")?,
-        archive.tags.as_deref(),
-        "WebDAV 备份".into(),
-        false,
-    )
-}
-
-pub(super) fn send(
+pub(super) fn lan_sync_v2(
     db: Database,
     cancel: &AtomicBool,
     device: Device,
-    list: List,
-    overlay: bool,
+    scope: simple_live_store::SyncScope,
+    mode: lan::LanSyncMode,
 ) -> Result<Completed, String> {
-    let (data, tags) = {
-        let s = db.lock().map_err(|_| "数据库不可用")?;
-        let data = s.export_list(list).map_err(|_| "读取本地列表失败")?;
-        if data == b"[]" {
-            return Err("列表为空，未发送数据".into());
-        }
-        let tags = if list == List::Favorites && device.platform != "tv" {
-            Some(s.export_tags().map_err(|_| "读取关注标签失败")?)
-        } else {
-            None
-        };
-        (data, tags)
+    let profile = lan::Profile {
+        name: "Simple Live".into(),
+        platform: std::env::consts::OS.into(),
+        version: env!("CARGO_PKG_VERSION").into(),
     };
-    lan::send(&device, kind(list), data, overlay, cancel).map_err(|e| e.to_string())?;
-    if let Some(tags) = tags {
-        lan::send(&device, Kind::Tags, tags, overlay, cancel)
-            .map_err(|e| format!("关注已送达，标签发送失败。{e}"))?;
-    }
-    Ok(Completed::Done("对方已接收，请在对方设备上核对结果".into()))
+    let report =
+        lan::exchange_v2(&device, &db, scope, mode, &profile, cancel).map_err(|e| e.to_string())?;
+    let summary = report.summary_text();
+    let msg = if report.legacy_conservative && mode == lan::LanSyncMode::Bidirectional {
+        format!("已发送至旧版设备（{summary}）")
+    } else {
+        summary
+    };
+    Ok(Completed::Synced(msg, report.local_changed))
 }
 
 pub(super) fn send_account(
@@ -94,119 +83,119 @@ pub(super) fn send_account(
     )))
 }
 
-pub(super) fn list(
-    db: Database,
-    cancel: &AtomicBool,
+pub(super) fn send_webdav_config(
+    device: Device,
     url: String,
-    auth: bool,
-    list: List,
+    username: String,
+    password: Zeroizing<String>,
+    cancel: &AtomicBool,
 ) -> Result<Completed, String> {
-    let remote = webdav::preview(&url, auth, cancel).map_err(|e| e.to_string())?;
-    let s = db.lock().map_err(|_| "数据库不可用")?;
-    let incoming = remote
-        .bytes()
-        .map(|bytes| preview(&s, kind(list), bytes, None, "WebDAV 文件".into(), false))
-        .transpose()?;
-    let (local, removals) = match &incoming {
-        Some(plan) => s
-            .export_for_preview(&plan.incoming)
-            .map_err(|_| "本地列表已变化，请重新预览")?,
-        None => (
-            s.export_list(list).map_err(|_| "读取本地列表失败")?,
-            Some(0),
-        ),
-    };
-    drop(s);
-    let local_count = webdav::list_len(&local, list).ok_or("本地列表格式无法核对")?;
-    let remote_count = remote
-        .bytes()
-        .map_or(Some(0), |data| webdav::list_len(data, list));
-    let title = label(kind(list));
-    let (upload, note) = match (remote_count, removals) {
-        (Some(count), Some(removed)) if remote.can_upload() && local_count > 0 => {
-            let summary = if remote.bytes().is_some() {
-                format!(
-                    "用预览时的 {local_count} 条本地{title}替换远端 {count} 条记录？将移除 {removed} 条远端记录（含重复项）。"
-                )
-            } else {
-                format!("在此地址新建文件并写入 {local_count} 条{title}？")
-            };
-            (
-                Some(Upload {
-                    remote,
-                    bytes: local,
-                    summary,
-                }),
-                format!("本地 {local_count} 条，WebDAV {count} 条"),
-            )
-        }
-        _ if local_count == 0 => (None, "本地列表为空，不能上传空列表".into()),
-        _ if !remote.can_upload() => (None, "远端没有强 ETag，只能读取".into()),
-        _ => (None, "远端存在未知记录，不能覆盖".into()),
-    };
-    Ok(Completed::Preview(incoming, upload, note))
+    lan::send_webdav_config(&device, &url, &username, password.as_bytes(), cancel)
+        .map_err(|e| e.to_string())?;
+    Ok(Completed::Done(
+        "WebDAV 配置已发送，请在对方设备上确认保存".into(),
+    ))
 }
 
-pub(super) fn backup(
+pub(super) fn resolve_dav_creds(
+    vault: Option<&webdav::SealedWebDavStore>,
+    fallback_url: &str,
+    fallback_user: &str,
+    legacy_auth: bool,
+) -> Result<(String, String, Zeroizing<Vec<u8>>), String> {
+    if let Some(store) = vault
+        && let Ok(Some(saved)) = store.load()
+    {
+        return Ok((
+            saved.url,
+            saved.username,
+            Zeroizing::new(saved.password.as_bytes().to_vec()),
+        ));
+    }
+    if legacy_auth && let Ok((user, pw)) = webdav::legacy_credentials(fallback_url) {
+        return Ok((
+            fallback_url.to_owned(),
+            user.to_string(),
+            Zeroizing::new(pw.as_bytes().to_vec()),
+        ));
+    }
+    Ok((
+        fallback_url.to_owned(),
+        fallback_user.to_owned(),
+        Zeroizing::new(Vec::new()),
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn dav_sync(
     db: Database,
-    cancel: &AtomicBool,
+    vault: Option<Arc<webdav::SealedWebDavStore>>,
     url: String,
-    auth: bool,
+    username: String,
+    legacy_auth: bool,
+    mode: WebDavSyncMode,
+    allow_legacy_extras: bool,
+    single_list: Option<List>,
+    cancel: &AtomicBool,
 ) -> Result<Completed, String> {
-    let remote = webdav::preview(&url, auth, cancel).map_err(|e| e.to_string())?;
-    let archive = remote
-        .bytes()
-        .map(Backup::decode)
-        .transpose()?
-        .map(|backup| Archive {
-            counts: backup.counts(),
-            backup: Arc::new(backup),
-        });
-    let blocked = if !remote.can_upload() {
-        Some("远端没有强 ETag，只能读取")
-    } else if archive.as_ref().is_some_and(|a| !a.backup.recognized()) {
-        Some("远端存在不支持的记录，只能恢复有效列表")
-    } else {
-        None
-    };
-    if let Some(note) = blocked {
-        return Ok(Completed::Archive(archive, None, note.into()));
+    let (target_url, user, password) =
+        resolve_dav_creds(vault.as_deref(), &url, &username, legacy_auth)?;
+    let outcome = engine::webdav::sync_webdav(
+        &db,
+        &target_url,
+        &user,
+        &password,
+        mode,
+        allow_legacy_extras,
+        single_list,
+        cancel,
+    )
+    .map_err(|e| e.to_string())?;
+    match outcome {
+        WebDavSyncOutcome::Synced(report) => {
+            let summary = report.summary_text();
+            let now = simple_live_store::now_ms();
+            let seq = db
+                .lock()
+                .ok()
+                .and_then(|s| s.local_change_seq().ok())
+                .unwrap_or(0);
+            Ok(Completed::DavSynced {
+                summary,
+                at_ms: now,
+                local_changed: report.local_changed,
+                seq,
+            })
+        }
+        WebDavSyncOutcome::NeedsLegacyExtraConfirm { note, remote_zip } => {
+            Ok(Completed::DavLegacyConfirm(note, remote_zip))
+        }
     }
-    let local = crate::exchange::snapshot(&*db.lock().map_err(|_| "数据库不可用")?);
-    let local = match local {
-        Ok(local) => local,
-        Err(e) => return Ok(Completed::Archive(archive, None, e.into())),
-    };
-    let counts = local.counts();
-    let [Some(f), Some(h), Some(k)] = counts else {
-        return Ok(Completed::Archive(
-            archive,
-            None,
-            "无法核对本地列表，只能恢复".into(),
-        ));
-    };
-    if f + h + k == 0 {
-        return Ok(Completed::Archive(
-            archive,
-            None,
-            "本地列表为空，不上传空备份".into(),
-        ));
-    }
-    let note = format!("本机有 {f} 个关注、{h} 条历史、{k} 个屏蔽词");
-    let mut summary = if archive.is_some() {
-        format!(
-            "用本机的 {f} 个关注及标签、{h} 条历史、{k} 个屏蔽词替换整个云端备份？空列表也会覆盖对应内容。"
-        )
-    } else {
-        format!("新建备份并上传 {f} 个关注及标签、{h} 条历史、{k} 个屏蔽词？")
-    };
-    if archive.as_ref().is_some_and(|a| a.backup.has_other_files) {
-        summary.push_str("旧备份含额外文件（可能包括 Flutter 设置和账号），覆盖后这些文件将丢失。请先另存原备份。");
-    }
-    let upload = Upload {
-        remote,
-        bytes: local.encode()?,
-        summary,
-    };
-    Ok(Completed::Archive(archive, Some(upload), note))
+}
+
+pub(super) fn dav_download_save(
+    vault: Option<Arc<webdav::SealedWebDavStore>>,
+    url: String,
+    username: String,
+    legacy_auth: bool,
+    path: PathBuf,
+    cancel: &AtomicBool,
+) -> Result<Completed, String> {
+    let (target_url, user, password) =
+        resolve_dav_creds(vault.as_deref(), &url, &username, legacy_auth)?;
+    let bytes = engine::webdav::download_remote_zip(&target_url, &user, &password, cancel)
+        .map_err(|e| e.to_string())?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(std::path::Path::new("."));
+    let mut tmp =
+        tempfile::NamedTempFile::new_in(parent).map_err(|_| "保存远端备份失败，请选用新文件名")?;
+    std::io::Write::write_all(&mut tmp, &bytes).map_err(|_| "写入远端备份失败")?;
+    tmp.as_file().sync_all().map_err(|_| "刷新远端备份失败")?;
+    tmp.persist_noclobber(&path)
+        .map_err(|_| "目标文件已存在，请选择新文件名")?;
+    Ok(Completed::Done(
+        "已另存远端列表备份（不含账号与设置）".into(),
+    ))
 }

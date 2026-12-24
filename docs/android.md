@@ -77,6 +77,6 @@ CI 通过 [.github/workflows/build-android.yml](../.github/workflows/build-andro
 - **TV 遥控器**：顶部依次为「关注」「推荐」「分类」「历史」，右侧为搜索与设置。观看时上下切台、左键开频道列表、右键/菜单开快捷设置、确认键呼出控制栏、长按确认切换弹幕。
 - **播放器后端**：TV 默认 `MediaCodec`（AVC/AAC FLV），HLS 与手机默认 `Media3`，另可选 `Rust FLV + MediaCodec`（支持 AVC/HEVC，Android 10+ 可按会话手动允许受限的 HEVC 软解回退）。遇到不兼容线路可自动回退或降档。
 - **弹幕与聊天**：Rust 负责过滤与排版，Android 负责字体测量与 Canvas 绘制；刷新率默认「自动」（跟随屏幕），开启自适应节能后可在省电/低电量/发热时临时降低绘制负载。
-- **账号与同步**：手机与 TV 均已统一管理哔哩哔哩、斗鱼、虎牙和抖音四个平台账号——手机端支持独立会话 WebView 网页登录、扫码登录（B 站原生二维码，其余平台官方登录页）及掩码 Cookie 输入弹框（抖音亦兼容单个访客 `ttwid`）；TV 端支持 B 站原生扫码登录与四平台掩码 Cookie 输入弹框。登录后自动通过 AndroidKeyStore AES-256-GCM 加密保存在 `noBackupFilesDir`，每次启动或回到前台自动核验，退出登录一步清空。局域网接收仅在主动开启并停留页面期间监听，支持四平台账号（需对方手动确认核验）；JSON、ZIP 与 WebDAV 均先预览再确认合并、覆盖或条件上传，且不包含账号凭据。
+- **账号与同步**：手机与 TV 均已统一管理哔哩哔哩、斗鱼、虎牙和抖音四个平台账号——手机端支持独立会话 WebView 网页登录、扫码登录（B 站原生二维码，其余平台官方登录页）及掩码 Cookie 输入弹框（抖音亦兼容单个访客 `ttwid`）；TV 端支持 B 站原生扫码登录与四平台掩码 Cookie 输入弹框。登录后自动通过 AndroidKeyStore AES-256-GCM 加密保存在 `noBackupFilesDir`，每次启动或回到前台自动核验，退出登录一步清空。局域网接收仅在停留同步页面期间监听，支持一键双向同步（基于墓碑与时间戳的 LWW 合并，默认自动生效并提供撤销，「写入前先询问」可选）、四平台账号及 WebDAV 配置推送（覆盖、账号与 WebDAV 配置均需一次确认）；WebDAV 支持 HTTPS 与内网局域网 HTTP 地址（凭据加密保存、一键双向同步及可选启动/变更自动同步）；ZIP 支持一键合并全部或逐项预览，单列表 JSON 先预览再确认。
 - **数据安全**：播放直链、Cookie、同步口令不进入界面日志、历史记录或备份文件。核心业务契约版本（`core_api_version`）由 `simple_live_ffi` 管理，变更不兼容接口时需同步重建原生库与 Kotlin 绑定。
 - **更新检查**：手机与 TV 共用 `shared` 模块的 `AppUpdates`，经 `simple_live_ffi::check_app_update` 读取 `updates/stable.json` 并按各自 `versionCode` 校验对应平台的正式 Release 附件。

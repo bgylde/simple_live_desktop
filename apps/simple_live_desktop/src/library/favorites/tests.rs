@@ -39,7 +39,8 @@ fn imported_tags_follow_the_room_on_reorder_and_live_filter() -> anyhow::Result<
     store.record_watch(&store.favorites(0, 1)?[0])?;
     let db = Arc::new(Mutex::new(store));
     let stop = AtomicBool::new(false);
-    let load = |page| list(db.clone(), 0, page, 1, 1, &stop).unwrap();
+    let hub = AccountHub::new();
+    let load = |page| list(db.clone(), &hub, 0, page, 1, 1, &stop).unwrap();
     let mut entries = load(Page::Favorites);
     let rows = &mut entries.library.as_mut().unwrap().rows;
     let mut status = vec![Status::Offline, Status::Live, Status::Offline];
@@ -121,6 +122,38 @@ fn stale_callbacks_cannot_annotate_a_reused_slot_or_poison_the_cache() {
 }
 
 #[test]
+fn douyin_login_switch_and_sign_out_expire_only_its_cached_status() {
+    let hub = AccountHub::new();
+    let mut state = Favorites::default();
+    let mut rows = fixture(1, 2);
+    rows[0].0.site = "douyin".into();
+    let now = Instant::now();
+    state.sync_douyin_session(&hub);
+    let jobs = state.plan(&rows, now);
+    state.remember(jobs[0].1.clone(), Status::Unknown);
+    state.remember(jobs[1].1.clone(), Status::Live);
+    for visitor in ["first", "second"] {
+        let session = AccountSession::from_cookie(
+            SiteId::Douyin,
+            visitor.as_bytes().to_vec(),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        hub.set_authenticated(session);
+        state.sync_douyin_session(&hub);
+        assert_eq!(state.plan(&rows, now).len(), 1);
+        assert_eq!(state.labels, [Status::Pending, Status::Live]);
+        state.remember(jobs[0].1.clone(), Status::Live);
+        state.sync_douyin_session(&hub);
+        assert!(state.plan(&rows, now).is_empty());
+    }
+    hub.sign_out(SiteId::Douyin);
+    state.sync_douyin_session(&hub);
+    assert_eq!(state.plan(&rows, now).len(), 1);
+    assert_eq!(state.labels, [Status::Pending, Status::Live]);
+}
+
+#[test]
 fn expired_batch_cancels_pending_requests_and_caches_unknown_without_a_retry() {
     let mut state = Favorites::default();
     let rows = fixture(1, 2);
@@ -181,6 +214,27 @@ fn same_count_replacements_are_rejected_between_batches() {
     assert!(!scan.accepts(&page));
     page.favorite_version = None;
     assert!(!scan.accepts(&page));
+}
+
+#[test]
+fn live_filter_distinguishes_unchecked_and_unknown_from_offline() {
+    let mut state = Favorites {
+        scan: Some(Scan::new(1, 61, 1)),
+        ..Default::default()
+    };
+    let scan = state.scan.as_mut().unwrap();
+    let mut labels = vec![Status::Offline; 60];
+    labels[0] = Status::Unknown;
+    scan.append(fixture(0, 60), &labels);
+    assert_eq!(scan.progress(), "已查 60/61 · 1 个状态未知");
+    assert!(matches!(state.shortcut(), Command::NextBatch));
+    let scan = state.scan.as_mut().unwrap();
+    let mut rest = fixture(60, 1);
+    rest[0].0.site = "douyin".into();
+    scan.append(rest, &[Status::Live]);
+    assert_eq!(scan.window(1, 1).offsets, [60]);
+    assert_eq!(scan.progress(), "已查 61/61 · 1 个状态未知");
+    assert!(matches!(state.shortcut(), Command::All));
 }
 
 #[test]

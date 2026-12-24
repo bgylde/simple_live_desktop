@@ -10,8 +10,18 @@ pub(super) struct Plan {
     pub(super) incoming: Vec<String>,
 }
 
-pub(super) fn local(db: &Connection) -> Result<Vec<String>> {
+pub(crate) fn local(db: &Connection) -> Result<Vec<String>> {
     Ok(read_keywords(&settings(db)?))
+}
+
+pub(crate) fn save_with_undo(db: &Connection, before: &[String], next: &[String]) -> Result<()> {
+    let prefs = settings(db)?;
+    save(db, prefs, next)?;
+    db.execute(
+        "INSERT OR REPLACE INTO keyword_undo VALUES(1,?,?)",
+        params![serde_json::to_string(before)?, serde_json::to_string(next)?],
+    )?;
+    Ok(())
 }
 
 pub fn read_keywords(settings: &Value) -> Vec<String> {
@@ -78,11 +88,13 @@ pub(crate) fn set_words(value: &mut Value, words: &[String]) {
 }
 
 fn save(db: &Connection, mut value: Value, words: &[String]) -> Result<()> {
+    let before = read_keywords(&value);
     set_words(&mut value, words);
     let bytes = serde_json::to_string(&value)?;
     ensure!(bytes.len() <= PREFERENCE_BYTES, "合并后的播放设置过大");
     db.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                params![PREFERENCES, bytes])?;
+    crate::sync_state::record_keyword_diff(db, &before, words)?;
     Ok(())
 }
 
@@ -96,7 +108,7 @@ impl Store {
         ensure!(read_keywords(&prefs) == expected, "本地词表已更改");
         if !expected.is_empty() {
             reset_log(&tx)?;
-            save_with_undo(&tx, prefs, expected, &[])?;
+            save_with_undo_prefs(&tx, prefs, expected, &[])?;
         }
         tx.commit()?;
         Ok(())
@@ -248,12 +260,17 @@ pub(super) fn apply(db: &Connection, plan: Plan, replace: bool) -> Result<usize>
     let changes = next.iter().filter(|w| !plan.local.contains(w)).count()
         + plan.local.iter().filter(|w| !next.contains(w)).count();
     if changes != 0 {
-        save_with_undo(db, prefs, &plan.local, &next)?;
+        save_with_undo_prefs(db, prefs, &plan.local, &next)?;
     }
     Ok(changes)
 }
 
-fn save_with_undo(db: &Connection, prefs: Value, before: &[String], next: &[String]) -> Result<()> {
+fn save_with_undo_prefs(
+    db: &Connection,
+    prefs: Value,
+    before: &[String],
+    next: &[String],
+) -> Result<()> {
     save(db, prefs, next)?;
     db.execute(
         "INSERT INTO keyword_undo VALUES(1,?,?)",

@@ -93,7 +93,7 @@
 ## 客户端检查更新
 
 1. 沿用离线模式和启动检查开关。离线时不请求网络，关闭自动检查后仍可在线手动检查。
-2. 核实官方仓库身份，从 GitHub Raw 获取对应清单。可将 jsDelivr 上的同一份清单作为备用。保留过渡版更新检查中的身份校验、受控地址、超时和响应大小限制。
+2. 各端直接访问 [xiaoyaocz/simple_live_app](https://github.com/xiaoyaocz/simple_live_app)，旧仓库地址在请求前转换为新地址。核对仓库 ID、所有者 ID 和仓库全名后，从 GitHub Raw 读取 `updates` 分支的 `stable.json`，失败时改用 jsDelivr。请求不跟随重定向，并限制超时和响应大小。
 3. 按本机平台和架构选择记录。桌面端按语义化版本比较，Android 按当前应用的 `versionCode` 比较。本机版本等于或高于该记录时不弹窗。其他平台的版本不参与判断。
 4. 发现更高版本时，按清单中的标签核对该 Release 的渠道、附件名称、状态和大小。通过后展示本平台版本及更新说明。用户点击「更新」打开对应版本的发布页。地址由已核实的仓库和标签拼出。
 5. 清单不可用、格式不兼容、缺少本机记录或无法核实附件时，不弹出更新提示。手动检查说明无法确认，并在仓库身份已验证时提供人工核对入口。仅有镜像标签不能证明安装包已发布。
@@ -127,7 +127,7 @@
 已发布的桌面版 `1.0.1` 和 `1.0.2` 读取仓库级 `releases/latest`，无法判断是否有本机安装包。此前开发分支仅按平台和架构筛选最近 8 条 Release；移动端连续发版后，低频更新的桌面平台可能超出查询范围。当前工作区已将校验逻辑收敛至 [simple_live_sync/src/updates.rs](../crates/simple_live_sync/src/updates.rs)，并由桌面端、[simple_live_ffi](../crates/simple_live_ffi/src/updates.rs) 与 Android 共用。
 
 1. 用已核实的正式版附件初始化清单，先实现读取清单的客户端和统一下载表。覆盖[现有更新检查测试](../crates/simple_live_sync/src/updates/tests.rs)和[桌面映射测试](../apps/simple_live_desktop/src/updates/release/tests.rs)中的仓库身份、版本和附件校验。（本地已完成）
-2. 推送 `updates` 分支后，先发布一次包含新版检查逻辑的 Windows、macOS、Linux 过渡版，并将它设为 Latest。如后续涉及仓库改名，需与更新地址及回退策略一并协调。
+2. 推送 `updates` 分支后，先发布一次包含新版检查逻辑的 Windows、macOS、Linux 过渡版，并将它设为 Latest。
 3. 切换到按需发布。兼容期内局部发布取消勾选 `mark_latest`（使用 [`--latest=false`](https://cli.github.com/manual/gh_release_create)），让旧客户端优先找到过渡版。旧版的 jsDelivr 标签回退仍可能误报，因此每个发布页都要保留其他平台的下载入口。
 4. Android 手机和平板、TV 分别完成正式签名和升级验证后接入。过渡期结束后恢复将最新正式发布设为 Latest，客户端继续以平台清单为准。
 

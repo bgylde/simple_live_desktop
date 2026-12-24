@@ -1,7 +1,6 @@
 package org.simplelive.tv
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -26,7 +25,7 @@ internal class PhoneConfigImport(
     private var picker: ActivityResultLauncher<Array<String>>? = null
     private var selecting = false
     @Volatile private var generation = 0
-    internal var dialog: AlertDialog? = null
+    internal var dialog: TvModal? = null
         private set
 
     private companion object {
@@ -67,26 +66,28 @@ internal class PhoneConfigImport(
         val active = dialog
         dialog = null
         active?.dismiss()
-        // 系统文件选择器打开时 Activity 也会进入后台。保留未完成的选择，不保留预览。
     }
 
-    private fun show(builder: AlertDialog.Builder) {
+    private fun show(next: TvModal) {
         if (host.isFinishing || host.isDestroyed) return
         val old = dialog
-        val next = builder.create()
         dialog = next
         old?.dismiss()
         next.setOnDismissListener { if (dialog === next) stop() }
         next.show()
-        next.getButton(AlertDialog.BUTTON_NEGATIVE)?.requestFocus()
     }
 
     private fun read(uri: Uri?) = uri?.let { open(it).use(PhoneConfig::read) }
 
     private fun <T> work(title: String, cancellable: Boolean, task: (Int) -> T, done: (T) -> Unit) {
         val token = ++generation
-        val busy = AlertDialog.Builder(host).setTitle(title).setCancelable(cancellable)
-        if (cancellable) busy.setNegativeButton("取消") { _, _ -> stop() }
+        val busy = TvBusyModal(
+            host = host,
+            title = title,
+            message = "请稍候…",
+            cancellable = cancellable,
+            onCancelClick = { stop() },
+        )
         show(busy)
         files.execute {
             if (token != generation) return@execute
@@ -105,18 +106,24 @@ internal class PhoneConfigImport(
         if (uri != null && uri.scheme != "content") return host.notice("请用系统文件选择器打开本地配置")
         work("正在检查偏好…", true, { store.preview(read(uri)) }) { plan ->
             val title = if (plan.undo) "撤销上次偏好导入" else "旧版手机弹幕偏好预览"
-            val builder = AlertDialog.Builder(host).setTitle(title).setMessage(plan.summary())
-            if (plan.changes.isEmpty()) {
-                builder.setNegativeButton("关闭", null)
-            } else {
-                builder.setNegativeButton("取消", null)
-                    .setPositiveButton(if (plan.undo) "确认恢复" else "确认导入") { source, _ ->
-                        if (source === dialog && dialog?.isShowing == true && !host.isFinishing && !host.isDestroyed) {
-                            apply(plan, uri)
-                        }
+            val stats = listOf(
+                TvPreviewModal.StatCard(if (plan.undo) "待恢复" else "待导入", plan.changes.size.toString(), sky),
+            )
+            lateinit var modal: TvPreviewModal
+            modal = TvPreviewModal(
+                host = host,
+                title = title,
+                stats = stats,
+                message = plan.summary(),
+                positiveText = if (plan.changes.isEmpty()) null else if (plan.undo) "确认恢复" else "确认导入",
+                negativeText = if (plan.changes.isEmpty()) "关闭" else "取消",
+                onPositive = {
+                    if (modal === dialog && dialog?.isShowing == true && !host.isFinishing && !host.isDestroyed) {
+                        apply(plan, uri)
                     }
-            }
-            show(builder)
+                },
+            )
+            show(modal)
         }
     }
 

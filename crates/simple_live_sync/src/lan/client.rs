@@ -1,9 +1,17 @@
-use super::{Device, Error, HTTP_PORT, Kind, TIMEOUT, discovery::local};
+use super::{
+    Device, EXCHANGE_V2_TIMEOUT, Error, HTTP_PORT, Kind, LanSyncMode, Profile, TIMEOUT,
+    discovery::local,
+};
+use crate::engine::SyncReport;
 use reqwest::{Client, RequestBuilder, redirect, retry};
-use serde_json::Value;
+use serde_json::{Value, json};
+use simple_live_store::{List, Store, SyncBundle, SyncScope};
 use std::{
     net::{Ipv4Addr, SocketAddrV4},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use tokio::runtime::Builder;
@@ -49,7 +57,7 @@ fn run<T>(
     })
 }
 
-fn http() -> Result<Client, Error> {
+fn http_with_timeout(limit: Duration) -> Result<Client, Error> {
     Client::builder()
         .no_proxy()
         .redirect(redirect::Policy::none())
@@ -60,9 +68,13 @@ fn http() -> Result<Client, Error> {
         .no_deflate()
         .no_zstd()
         .connect_timeout(Duration::from_secs(4))
-        .timeout(TIMEOUT)
+        .timeout(limit)
         .build()
         .map_err(|_| Error::Network)
+}
+
+fn http() -> Result<Client, Error> {
+    http_with_timeout(TIMEOUT)
 }
 
 fn network(error: reqwest::Error) -> Error {
@@ -179,6 +191,202 @@ pub fn send_bili_account(device: &Device, cookie: &str, cancel: &AtomicBool) -> 
     send_account(device, Kind::BiliAccount, cookie, cancel)
 }
 
+/// 推送 WebDAV 配置至对端（接收端需用户 1 次明确确认后加密保存）。发送缓冲退出即清零。
+pub fn send_webdav_config(
+    device: &Device,
+    url: &str,
+    username: &str,
+    password: &[u8],
+    cancel: &AtomicBool,
+) -> Result<(), Error> {
+    let target = SocketAddrV4::new(device.address, HTTP_PORT);
+    if !local(device.address) {
+        return Err(Error::InvalidAddress);
+    }
+    let normalized = crate::webdav::address(url).map_err(|_| Error::InvalidData)?;
+    let pw = zeroize::Zeroizing::new(
+        std::str::from_utf8(password)
+            .map_err(|_| Error::InvalidData)?
+            .to_owned(),
+    );
+    let payload = zeroize::Zeroizing::new(
+        json!({
+            "url": normalized,
+            "username": username,
+            "password": pw.as_str(),
+        })
+        .to_string(),
+    );
+    let mut data = Vec::with_capacity(payload.len());
+    data.extend_from_slice(payload.as_bytes());
+    drop(payload);
+    drop(pw);
+    run(
+        cancel,
+        transmit(device, target, Kind::WebDavConfig, data, false, cancel),
+    )
+}
+
+/// 局域网 V2 双向/批量同步。对端支持 protocol >= 2 时走单往返 `/sync/v2/exchange`；
+/// 对端为旧版 Dart 客户端时自动降级为顺序 V1 POST。
+pub fn exchange_v2(
+    device: &Device,
+    store: &Mutex<Store>,
+    scope: SyncScope,
+    mode: LanSyncMode,
+    local_profile: &Profile,
+    cancel: &AtomicBool,
+) -> Result<SyncReport, Error> {
+    let target = SocketAddrV4::new(device.address, HTTP_PORT);
+    if !local(device.address) {
+        return Err(Error::InvalidAddress);
+    }
+    if scope.is_empty() {
+        return Err(Error::InvalidData);
+    }
+    if !device.supports_v2() {
+        return exchange_legacy_fallback(device, target, store, scope, mode, cancel);
+    }
+    let local_bundle = {
+        let guard = store.lock().map_err(|_| Error::InvalidData)?;
+        guard.export_sync_bundle().map_err(|_| Error::InvalidData)?
+    };
+    let req_body = json!({
+        "version": 1,
+        "deviceId": local_bundle.device_id,
+        "deviceName": local_profile.name,
+        "platform": local_profile.platform,
+        "mode": mode,
+        "scope": scope,
+        "bundle": local_bundle,
+    })
+    .to_string();
+
+    let (merged_opt, remote_summary) = run(cancel, async {
+        let client = http_with_timeout(EXCHANGE_V2_TIMEOUT)?;
+        let current = info(&client, target).await?;
+        if current.id != device.id || current.platform != device.platform {
+            return Err(Error::DeviceChanged);
+        }
+        if cancel.load(Ordering::Acquire) {
+            return Err(Error::Cancelled);
+        }
+        let mut response = client
+            .post(format!("http://{target}/sync/v2/exchange"))
+            .header("Content-Type", "application/json; charset=utf-8")
+            .body(req_body)
+            .send()
+            .await
+            .map_err(network)?;
+        if response.status() != 200 {
+            return Err(Error::Rejected);
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(network)? {
+            if bytes.len() + chunk.len() > super::EXCHANGE_V2_LIMIT {
+                return Err(Error::InvalidData);
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        let parsed: Value = serde_json::from_slice(&bytes).map_err(|_| Error::InvalidData)?;
+        if parsed["status"] != true {
+            return Err(Error::Rejected);
+        }
+        let summary = parsed["summary"].as_str().unwrap_or("").to_owned();
+        let bundle = if mode == LanSyncMode::Bidirectional {
+            Some(
+                serde_json::from_value::<SyncBundle>(parsed["bundle"].clone())
+                    .map_err(|_| Error::InvalidData)?,
+            )
+        } else {
+            None
+        };
+        Ok((bundle, summary))
+    })?;
+
+    if let Some(merged_from_peer) = merged_opt {
+        let now = simple_live_store::now_ms();
+        let diff = crate::engine::merge_bundles(&local_bundle, &merged_from_peer, scope, now);
+        let summary = if diff.report.local_changed || !diff.report.summary_text().is_empty() {
+            diff.report.summary_text()
+        } else {
+            remote_summary
+        };
+        let mut guard = store.lock().map_err(|_| Error::InvalidData)?;
+        if diff.report.local_changed {
+            let label = format!("局域网（{}）", device.name);
+            guard
+                .apply_sync_bundle(&diff.merged, scope, &label, &summary)
+                .map_err(|_| Error::InvalidData)?;
+        } else {
+            let _ = guard.record_sync_status(&format!("局域网（{}）", device.name), &summary);
+        }
+        Ok(diff.report)
+    } else {
+        Ok(SyncReport {
+            remote_changed: true,
+            ..Default::default()
+        })
+    }
+}
+
+fn exchange_legacy_fallback(
+    device: &Device,
+    target: SocketAddrV4,
+    store: &Mutex<Store>,
+    scope: SyncScope,
+    mode: LanSyncMode,
+    cancel: &AtomicBool,
+) -> Result<SyncReport, Error> {
+    let overlay = mode == LanSyncMode::PushOverlay;
+    let mut payloads: Vec<(Kind, Vec<u8>)> = Vec::new();
+    {
+        let guard = store.lock().map_err(|_| Error::InvalidData)?;
+        if scope.favorites {
+            let fav = guard
+                .export_list(List::Favorites)
+                .map_err(|_| Error::InvalidData)?;
+            if fav != b"[]" {
+                payloads.push((Kind::Favorites, fav));
+                if device.platform != "tv" {
+                    let tags = guard.export_tags().map_err(|_| Error::InvalidData)?;
+                    payloads.push((Kind::Tags, tags));
+                }
+            }
+        }
+        if scope.history {
+            let hist = guard
+                .export_list(List::History)
+                .map_err(|_| Error::InvalidData)?;
+            if hist != b"[]" {
+                payloads.push((Kind::History, hist));
+            }
+        }
+        if scope.keywords {
+            let kw = guard
+                .export_list(List::Keywords)
+                .map_err(|_| Error::InvalidData)?;
+            if kw != b"[]" {
+                payloads.push((Kind::Keywords, kw));
+            }
+        }
+    }
+    if payloads.is_empty() {
+        return Err(Error::InvalidData);
+    }
+    run(cancel, async {
+        for (kind, data) in payloads {
+            transmit(device, target, kind, data, overlay, cancel).await?;
+        }
+        Ok(())
+    })?;
+    Ok(SyncReport {
+        remote_changed: true,
+        legacy_conservative: true,
+        ..Default::default()
+    })
+}
+
 pub(super) async fn transmit(
     device: &Device,
     target: SocketAddrV4,
@@ -201,7 +409,7 @@ pub(super) async fn transmit(
         return Err(Error::Cancelled);
     }
     let path = kind.endpoint();
-    let url = if kind.is_account() {
+    let url = if kind.is_account() || kind == Kind::WebDavConfig {
         format!("http://{target}{path}")
     } else {
         format!("http://{target}{path}?overlay={}", u8::from(overlay))

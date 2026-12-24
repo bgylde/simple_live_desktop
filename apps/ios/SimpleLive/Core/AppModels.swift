@@ -60,6 +60,35 @@ public enum HomePageId: String, CaseIterable, Identifiable, Sendable {
     public static let defaultOrder: [String] = allCases.map(\.rawValue)
 }
 
+public enum FullscreenDirection: String, CaseIterable, Sendable {
+    case auto, portrait, landscape
+
+    public var label: String {
+        switch self {
+        case .auto: "自动（跟随视频）"
+        case .portrait: "始终竖屏"
+        case .landscape: "始终横屏"
+        }
+    }
+
+    public func resolved(aspect: CGFloat?) -> Self {
+        guard self == .auto, let aspect, aspect.isFinite, aspect > 0, aspect != 1 else { return self }
+        return aspect < 1 ? .portrait : .landscape
+    }
+}
+
+public enum PortraitMessages: String, CaseIterable, Sendable {
+    case chat, scroll, off
+
+    public var label: String {
+        switch self {
+        case .chat: "聊天列表"
+        case .scroll: "滚动弹幕"
+        case .off: "关闭"
+        }
+    }
+}
+
 public enum VideoScale: String, CaseIterable, Identifiable, Sendable {
     case fit
     case stretch

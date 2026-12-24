@@ -25,6 +25,32 @@ fn range_responses_require_exact_positions_and_a_possible_total() {
 }
 
 #[test]
+fn redirected_playlist_keeps_children_on_its_final_origin() {
+    let source = LiveStream::parse("https://site.invalid/index.m3u8?original=1")
+        .unwrap()
+        .with_site_redirects(&[])
+        .unwrap();
+    let base = source
+        .redirect(
+            &source.url,
+            "https://new.cdn.invalid/live/main.m3u8?token=2",
+        )
+        .unwrap();
+    for file in ["variant.m3u8", "init.mp4", "part.m4s", "chunk.ts"] {
+        let child = Object::resolve(&source, &base, file, None).unwrap();
+        assert_eq!(child.url.origin(), base.origin());
+        assert!(child.url.query().is_none());
+        assert!(
+            source
+                .redirect(&child.url, "https://another.invalid/file")
+                .is_ok()
+        );
+    }
+    assert!(Object::resolve(&source, &base, "https://other.invalid/a.ts", None).is_err());
+    assert!(source.redirect(&base, "https://[::1]/part.ts").is_err());
+}
+
+#[test]
 fn strict_origin_for_all_children_and_independent_queries() {
     let src = LiveStream::parse("https://video.invalid/p/m.m3u8?secret=hidden").unwrap();
     let child = Object::resolve(&src, &src.url, "../s/part.ts?x=a", None).unwrap();

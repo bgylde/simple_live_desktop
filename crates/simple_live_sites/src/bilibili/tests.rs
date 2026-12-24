@@ -113,6 +113,22 @@ fn guest_quality_and_expired_line_do_not_override_server_choice() {
 }
 
 #[test]
+fn public_media_redirects_do_not_relax_initial_domain_checks() {
+    let mut f = fixture();
+    let info = &mut f["playing"];
+    let stream = &playback::sources(info, 250).unwrap()[0].stream;
+    let expected = stream.clone().with_site_redirects(&[]).unwrap();
+    assert_eq!(stream, &expected);
+
+    let codec = &mut info["playurl_info"]["playurl"]["stream"][1]["format"][1]["codec"][1];
+    codec["url_info"] = json!([{"host":"https://edge.v.smtcdns.net"}]);
+    assert_eq!(
+        playback::sources(info, 250).unwrap_err(),
+        SiteError::Unsupported
+    );
+}
+
+#[test]
 fn hevc_only_flv_respects_server_tier_and_drm_and_avc_stays_preferred() {
     let mut f = fixture();
     let playing = &mut f["playing"];
@@ -497,6 +513,10 @@ fn hls_fallback_preserves_tier_and_cannot_replace_available_flv() {
     assert_eq!(lines.len(), 2);
     assert!(!lines[0].stream.is_hls());
     assert!(lines[1].stream.is_hls());
+    assert_eq!(
+        lines[1].stream,
+        lines[1].stream.clone().with_site_redirects(&[]).unwrap()
+    );
     assert_eq!(lines[1].stream.line_id(), "hls-2");
     p["playurl_info"]["playurl"]["stream"][0]["format"][0]["codec"][0]["current_qn"] = json!(150);
     assert_eq!(playback::sources(p, 250).unwrap().len(), 1);

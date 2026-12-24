@@ -197,17 +197,17 @@ class TvFavoriteChannelsTest {
                 ui {
                     screen.back()
                     picker()
-                    assertNotNull(screen.dialogs.visibleDialog)
+                    assertTrue(screen.drawers.isOpen && screen.drawers.side == WatchDrawerHost.Side.LEFT)
                     waking.set(true)
                     screen.background()
-                    assertNull(screen.dialogs.visibleDialog)
+                    assertFalse(screen.drawers.isOpen)
                     screen.foreground()
                 }
                 assertTrue(rechecking.await(8, TimeUnit.SECONDS))
                 ui {
                     assertTrue(channels().isEmpty())
                     picker()
-                    assertNull(screen.dialogs.visibleDialog)
+                    assertFalse(screen.drawers.isOpen)
                     assertTrue(screen.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, down)))
                     release(down)
                     assertNull(field("queued"))

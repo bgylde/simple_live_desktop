@@ -326,12 +326,18 @@ internal fun HistoryScreen(
     }
     removing?.let { room ->
         LibraryConfirm("删除记录", "确定要删除${room.name}的观看记录吗？", { removing = null }) {
-            library.run({ it.forget(room.site, room.id) }) { load() }
+            library.run({ it.forget(room.site, room.id) }) {
+                app.webDavAutoSync.scheduleAfterChange()
+                load()
+            }
         }
     }
     if (clearing) {
         LibraryConfirm("清空观看记录", "确定要清空全部 ${records.size} 条观看记录吗？", { clearing = false }) {
-            library.run({ it.clearHistory() }) { load() }
+            library.run({ it.clearHistory() }) {
+                app.webDavAutoSync.scheduleAfterChange()
+                load()
+            }
         }
     }
 }

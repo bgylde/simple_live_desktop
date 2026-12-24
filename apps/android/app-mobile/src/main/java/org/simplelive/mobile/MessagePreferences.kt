@@ -151,7 +151,10 @@ internal fun KeywordDialog(app: MobileApp, back: () -> Unit) {
                             if (session != null) session.configureMessages(session.messageSettings.copy(patterns = regex))
                             else prefs.edit().putString("patterns", regex.joinToString("\n")).apply()
                         }
-                        if (expected != next) app.session?.loadKeywords()
+                        if (expected != next) {
+                            app.session?.loadKeywords()
+                            app.webDavAutoSync.scheduleAfterChange()
+                        }
                         app.notice("已保存屏蔽词")
                         back()
                     } else error = issue

@@ -1,4 +1,5 @@
 use super::*;
+use player_net::LiveStream;
 
 #[test]
 fn custom_ttwid_is_scoped_to_a_single_visitor() {
@@ -19,6 +20,53 @@ fn custom_ttwid_is_scoped_to_a_single_visitor() {
     ] {
         assert!(Douyin::with_ttwid(raw.as_bytes().to_vec()).is_err());
     }
+}
+
+#[test]
+fn directory_uses_only_an_active_douyin_login_and_room_honors_revocation() {
+    use crate::{AccountProfile, AccountSession, SiteId, account::normalize_cookie};
+    let stop = AtomicBool::new(false);
+    let check = |site: &Douyin, logged_in: bool| {
+        for page in 1..=2 {
+            let result = directory_page(site, "109,4", page, &stop, |url, _, cookie| {
+                assert!(url.starts_with(WEB));
+                assert_eq!(cookie.is_some(), logged_in);
+                if let Some(value) = cookie {
+                    assert!(value.is_sensitive());
+                    assert!(value == "sessionid=fixture; ttwid=sample");
+                }
+                Err(SiteError::Forbidden)
+            });
+            assert_eq!(result.err(), Some(SiteError::Forbidden));
+        }
+    };
+    check(&Douyin::GUEST, false);
+    check(&Douyin::with_ttwid(b"visitor".to_vec()).unwrap(), false);
+    let visitor =
+        AccountSession::from_cookie(SiteId::Douyin, b"ttwid=visitor".to_vec(), &stop).unwrap();
+    let site = Douyin::with_session(visitor.clone());
+    check(&site, false);
+    assert!(site.request_cookie().is_some());
+    visitor.revoke();
+    assert!(site.request_cookie().is_none());
+
+    let login = AccountSession::new(
+        SiteId::Douyin,
+        AccountProfile {
+            site: SiteId::Douyin,
+            user_id: "1".into(),
+            display_name: "测试".into(),
+            visitor_only: false,
+            verified_at: 1,
+        },
+        normalize_cookie(SiteId::Douyin, "sessionid=fixture; ttwid=sample").unwrap(),
+    );
+    let site = Douyin::with_session(login.clone());
+    check(&site, true);
+    assert!(site.request_cookie() == site.login_cookie());
+    login.revoke();
+    check(&site, false);
+    assert!(site.request_cookie().is_none());
 }
 
 // 只保留解析必需的字段，避免保存线上访客身份、签名地址和完整网页。
@@ -415,7 +463,7 @@ fn directory_requests_use_the_partition_cursor_and_only_one_fetch_per_page() {
         for page in 1..=3 {
             let offset = (page - 1) * LIST_SIZE;
             let count = if page == 3 { 2 } else { LIST_SIZE };
-            let batch = directory_page(id, page, &stop, |url, params| {
+            let batch = directory_page(&Douyin::GUEST, id, page, &stop, |url, params, _| {
                 let mut rows: Vec<_> = (offset + 1..=offset + count)
                     .map(|n| json!({"web_rid":n.to_string(),"room":{"status":2}}))
                     .collect();
@@ -449,7 +497,7 @@ fn directory_requests_use_the_partition_cursor_and_only_one_fetch_per_page() {
 fn directory_denial_and_cancellation_never_replay_or_advance() {
     let stop = AtomicBool::new(false);
     let load = |body: &[u8]| {
-        directory_page(RECOMMENDED, 2, &stop, |_, params| {
+        directory_page(&Douyin::GUEST, RECOMMENDED, 2, &stop, |_, params, _| {
             assert!(params.contains(&("offset", "15")));
             Ok(body.to_vec())
         })
@@ -459,13 +507,20 @@ fn directory_denial_and_cancellation_never_replay_or_advance() {
         load(br#"{"status_code":429}"#).err(),
         Some(SiteError::RateLimited)
     );
-    let pending = directory_page(RECOMMENDED, 2, &stop, |_, _| {
+    let pending = directory_page(&Douyin::GUEST, RECOMMENDED, 2, &stop, |_, _, _| {
         stop.store(true, std::sync::atomic::Ordering::Release);
         Ok(Vec::new())
     });
     assert_eq!(pending.err(), Some(SiteError::Cancelled));
     assert_eq!(
-        directory_page(RECOMMENDED, 2, &stop, |_, _| unreachable!()).err(),
+        directory_page(
+            &Douyin::GUEST,
+            RECOMMENDED,
+            2,
+            &stop,
+            |_, _, _| unreachable!()
+        )
+        .err(),
         Some(SiteError::Cancelled)
     );
 }
@@ -757,7 +812,7 @@ fn h264_ordering_expiry_and_redaction() {
 }
 
 #[test]
-fn hls_is_explicit_same_origin_and_secondary_to_flv() {
+fn hls_is_explicit_and_secondary_to_flv_with_site_redirects() {
     let mut info = stream_info();
     info["web_rid"] = "123".into();
     let path = sdk_path(&info).unwrap().unwrap();
@@ -781,7 +836,10 @@ fn hls_is_explicit_same_origin_and_secondary_to_flv() {
     });
     let direct = LiveStream::from_json(&serde_json::to_vec(&expected).unwrap()).unwrap();
     assert!(session.sources[1].stream.is_hls());
-    assert_eq!(session.sources[1].stream, direct);
+    assert_eq!(
+        session.sources[1].stream,
+        direct.with_site_redirects(&[]).unwrap()
+    );
     assert!(!format!("{:?}", session.sources).contains("signature"));
     info.pointer_mut(path).unwrap()["stream_data"]["data"]["hd"] = Value::Null;
     let only = initial(&info).unwrap();
@@ -933,7 +991,7 @@ fn protected_parent_cannot_be_overridden_by_public_looking_urls() {
 }
 
 #[test]
-fn public_flv_sources_pin_initial_and_redirect_domains() {
+fn public_flv_sources_pin_initial_domains_and_allow_site_redirects() {
     for (index, host) in [(1, "primary.douyinliving.com"), (2, "backup.douyincdn.com")] {
         let path = format!("{host}/live/f.flv?expire=4102444800&key=%2F");
         let expected = json!({
@@ -941,12 +999,9 @@ fn public_flv_sources_pin_initial_and_redirect_domains() {
             "headers": {"User-Agent": http::USER_AGENT, "Referer": WEB},
             "line_id": index.to_string(), "quality_id": "hd", "expires_at": 4102444800_u64,
         });
-        // LiveStream 比较同时覆盖授权域、原 URL 的编码、受限请求头及有效期。
+        // 同时覆盖跳转策略、原 URL 的编码、受限请求头及有效期。
         let initial = LiveStream::from_json(&serde_json::to_vec(&expected).unwrap()).unwrap();
-        let allowed = initial
-            .clone()
-            .with_public_cdn(&["douyinliving.com", "douyincdn.com"])
-            .unwrap();
+        let allowed = initial.clone().with_site_redirects(&[]).unwrap();
         for scheme in ["http", "https"] {
             let candidate = source(
                 &format!("{scheme}://{path}"),
@@ -985,7 +1040,16 @@ fn invalid_input_and_cancellation_do_no_io() {
         Some(SiteError::InvalidInput)
     );
     assert_eq!(
-        rooms("4,2&aid=123", 1, &cancel).err(),
+        Douyin::GUEST
+            .category_rooms(
+                &Category {
+                    id: "4,2&aid=123".into(),
+                    ..Default::default()
+                },
+                1,
+                &cancel
+            )
+            .err(),
         Some(SiteError::InvalidInput)
     );
     assert_eq!(
@@ -1169,6 +1233,17 @@ fn public_directory_first_page() {
             .category_rooms(cats.first().expect("no partitions"), 1, &stop)
             .unwrap(),
     );
+}
+
+#[test]
+#[ignore = "单次检查公开直播间的关注开播状态，不请求播放源。可设置 SIMPLE_LIVE_DESKTOP_DOUYIN_ROOM"]
+fn public_favorite_live_status() -> SiteResult<()> {
+    let stop = AtomicBool::new(false);
+    let id =
+        std::env::var("SIMPLE_LIVE_DESKTOP_DOUYIN_ROOM").unwrap_or_else(|_| "416144012050".into());
+    let live = Douyin::GUEST.live_status(&id, &stop)?;
+    eprintln!("live={live}");
+    Ok(())
 }
 
 #[test]

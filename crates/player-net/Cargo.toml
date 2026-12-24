@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 bytes = "1"
+if-addrs.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
 serde = { version = "1", features = ["derive"] }

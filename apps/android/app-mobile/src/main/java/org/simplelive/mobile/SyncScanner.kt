@@ -77,6 +77,8 @@ internal fun rememberLanQrScanner(onAddress: (String) -> Unit): () -> Unit {
         val parsed = if (result.formatName == ScanOptions.QR_CODE) syncAddresses(payload) else emptyList()
         if (parsed.isEmpty()) {
             app.notice("请扫描 Simple Live 局域网同步二维码")
+        } else if (parsed.size == 1) {
+            onAddress(parsed.first())
         } else {
             addresses = parsed
         }

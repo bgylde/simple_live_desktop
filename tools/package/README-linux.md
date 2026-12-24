@@ -8,6 +8,6 @@
 
 ## 许可与来源
 
-- [项目源码和构建指南](https://github.com/xiaoyaocz/simple_live_desktop) · [项目许可证](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md)
+- [项目源码和构建指南](https://github.com/xiaoyaocz/simple_live_app) · [项目许可证](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md)
 - 程序动态链接 FFmpeg，按 GNU LGPL 2.1 或更高版本授权。对应源码见同一 Release 的 `ffmpeg-linux-source.tar.gz`。可按[构建说明](licenses/ffmpeg/SOURCE.txt)重新生成 ABI 兼容的共享库并替换便携包中的同名文件。另附[许可](licenses/ffmpeg/COPYING.LGPLv2.1)与[构建配置](licenses/ffmpeg/so-runtime.json)。
 - [Rust 依赖索引](licenses/rust/index.json)列出了第三方库及其许可文件，另附 [Rust 标准库版权](licenses/rust/COPYRIGHT-library.html)与[待复核清单](licenses/review.json)。

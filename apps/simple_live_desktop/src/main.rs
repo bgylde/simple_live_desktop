@@ -234,8 +234,10 @@ fn main() -> anyhow::Result<()> {
                         cx,
                     );
                     home.account = account;
+                    home.remote.init_webdav(normal_profile.then(|| dir.clone()));
                     if normal_profile {
                         home.restore_accounts(cx);
+                        home.startup_webdav_sync(cx);
                     }
                     home.schedule_update_check(cx);
                     home
@@ -649,6 +651,7 @@ impl Home {
         let matches = self.favorites.matches(number, batches);
         self.catalog.fetching = Some(load);
         let db = self.db.clone();
+        let hub = self.account.hub.clone();
         let stop = self.loading.begin();
         let token = stop.clone();
         cx.spawn(async move |this, cx| {
@@ -666,7 +669,7 @@ impl Home {
                     } else if fixture {
                         catalog::Catalog::fixture_entries(site, page, number, &stop)
                     } else {
-                        list(db, site, page, number, batches, &stop)
+                        list(db, &hub, site, page, number, batches, &stop)
                     }
                 })
                 .await;

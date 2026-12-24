@@ -218,7 +218,7 @@ public struct AccountsView: View {
     private func cookieHint(for site: String) -> String {
         switch site {
         case "bilibili": return "请输入本人哔哩哔哩账号的 Cookie（需包含 SESSDATA）。验证后自动加密保存。"
-        case "douyu": return "请输入本人斗鱼账号的 Cookie（需包含 acf_uid 与 acf_auth）。验证后自动加密保存。"
+        case "douyu": return "请输入本人斗鱼账号的完整 Cookie。支持移动网页（m_uid 和 acf_jwt_token）及电脑网页（acf_uid 和 acf_auth）。验证后自动加密保存。"
         case "huya": return "请输入本人虎牙账号的 Cookie（需包含 yyuid 与 udb_passdata 或 udb_biztoken）。验证后自动加密保存。"
         case "douyin": return "请输入本人抖音账号的完整 Cookie（需包含 sessionid），或单个访客 ttwid。验证后自动加密保存。"
         default: return "请输入本人账号的 Cookie。"

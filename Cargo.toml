@@ -13,6 +13,7 @@ members = [
     "crates/simple_live_ffi",
     "crates/simple_live_fluent",
     "crates/simple_live_flv",
+    "crates/simple_live_ohos",
     "crates/simple_live_sites",
     "crates/simple_live_store",
     "crates/simple_live_sync",
@@ -30,7 +31,7 @@ gpui_renderer_d3d11 = { path = "vendor/gpui_renderer_d3d11" }
 version = "1.1.0"
 edition = "2024"
 license = "GPL-3.0-only"
-repository = "https://github.com/xiaoyaocz/simple_live_desktop"
+repository = "https://github.com/xiaoyaocz/simple_live_app"
 publish = false
 
 [workspace.dependencies]
@@ -43,6 +44,7 @@ player-ui = { path = "crates/player-ui" }
 simple_live_chat = { path = "crates/simple_live_chat" }
 simple_live_danmaku = { path = "crates/simple_live_danmaku" }
 simple_live_exchange = { path = "crates/simple_live_exchange" }
+simple_live_ffi = { path = "crates/simple_live_ffi" }
 simple_live_flv = { path = "crates/simple_live_flv" }
 simple_live_fluent = { path = "crates/simple_live_fluent" }
 simple_live_sites = { path = "crates/simple_live_sites" }
@@ -77,7 +79,9 @@ uniffi = { version = "=0.30.0", default-features = false }
 zeroize = "1"
 anyhow = "1"
 aho-corasick = "1"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 raw-window-handle = "0.6"
+ring = "0.17"
 windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi"] }
 
 [profile.dev]

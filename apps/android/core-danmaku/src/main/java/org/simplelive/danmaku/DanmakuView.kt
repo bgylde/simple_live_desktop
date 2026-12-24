@@ -246,7 +246,7 @@ class DanmakuView @JvmOverloads constructor(
             if (enabled) options.regex.toList() else emptyList(),
         )
         listConfig = config
-        if (feed == null || feed is Feed.Replay) return
+        if (feed == null) return
         val active = session
         if (active != null && (style.enabled || enabled)) active.configureList(config)
         else refresh()
@@ -398,7 +398,7 @@ class DanmakuView @JvmOverloads constructor(
         trimmed = 0
         late = 0
         val source = feed
-        val listEnabled = listener != null && source is Feed.Live
+        val listEnabled = listener != null
         if (!showing || (!style.enabled && !listEnabled) || source == null ||
             width == 0 || height == 0 || source is Feed.Replay && source.rate == 0
         ) {

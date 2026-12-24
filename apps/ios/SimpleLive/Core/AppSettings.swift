@@ -115,6 +115,15 @@ public final class AppSettings {
     public var autoListen: Bool {
         didSet { defaults.set(autoListen, forKey: Keys.autoListen) }
     }
+    public var fullscreenDirection: FullscreenDirection {
+        didSet { defaults.set(fullscreenDirection.rawValue, forKey: Keys.fullscreenDirection) }
+    }
+    public var portraitMessages: PortraitMessages {
+        didSet { defaults.set(portraitMessages.rawValue, forKey: Keys.portraitMessages) }
+    }
+    public var portraitScale: VideoScale {
+        didSet { defaults.set(portraitScale.rawValue, forKey: Keys.portraitScale) }
+    }
     public var autoFullscreen: Bool {
         didSet { defaults.set(autoFullscreen, forKey: Keys.autoFullscreen) }
     }
@@ -189,6 +198,39 @@ public final class AppSettings {
         didSet { defaults.set(davLastRestored, forKey: Keys.davLastRestored) }
     }
 
+    // Unified sync & WebDAV V2
+    public var davUrl: String {
+        didSet { defaults.set(davUrl, forKey: Keys.davUrl) }
+    }
+    public var davUsername: String {
+        didSet { defaults.set(davUsername, forKey: Keys.davUsername) }
+    }
+    public var davHasPassword: Bool {
+        didSet { defaults.set(davHasPassword, forKey: Keys.davHasPassword) }
+    }
+    public var davAutoOnStart: Bool {
+        didSet { defaults.set(davAutoOnStart, forKey: Keys.davAutoOnStart) }
+    }
+    public var davAutoOnChange: Bool {
+        didSet { defaults.set(davAutoOnChange, forKey: Keys.davAutoOnChange) }
+    }
+    public var davLastSyncAt: Double {
+        didSet { defaults.set(davLastSyncAt, forKey: Keys.davLastSyncAt) }
+    }
+    public var davLastSyncSummary: String {
+        didSet { defaults.set(davLastSyncSummary, forKey: Keys.davLastSyncSummary) }
+    }
+    public var lanAskBeforeWrite: Bool {
+        didSet { defaults.set(lanAskBeforeWrite, forKey: Keys.lanAskBeforeWrite) }
+    }
+
+    public var davConfigured: Bool {
+        !davUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+    public var davIsPlainHttp: Bool {
+        davUrl.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("http://")
+    }
+
     public var accentColor: Color {
         Color(argb: UInt32(truncatingIfNeeded: accentHex))
     }
@@ -211,6 +253,9 @@ public final class AppSettings {
         self.defaultQuality = StartingQuality(rawValue: defaults.string(forKey: Keys.defaultQuality) ?? "") ?? .medium
         self.cellularQuality = StartingQuality(rawValue: defaults.string(forKey: Keys.cellularQuality) ?? "") ?? .medium
         self.autoListen = defaults.bool(forKey: Keys.autoListen)
+        self.fullscreenDirection = FullscreenDirection(rawValue: defaults.string(forKey: Keys.fullscreenDirection) ?? "") ?? .auto
+        self.portraitMessages = PortraitMessages(rawValue: defaults.string(forKey: Keys.portraitMessages) ?? "") ?? .chat
+        self.portraitScale = defaults.string(forKey: Keys.portraitScale) == VideoScale.fit.rawValue ? .fit : .fill
         self.autoFullscreen = defaults.bool(forKey: Keys.autoFullscreen)
         self.doubleTapPause = defaults.bool(forKey: Keys.doubleTapPause)
         self.hidePipDanmaku = defaults.object(forKey: Keys.hidePipDanmaku) as? Bool ?? true
@@ -251,6 +296,14 @@ public final class AppSettings {
         self.diagnosticsEnabled = defaults.bool(forKey: Keys.diagnosticsEnabled)
         self.davLastSent = defaults.double(forKey: Keys.davLastSent)
         self.davLastRestored = defaults.double(forKey: Keys.davLastRestored)
+        self.davUrl = defaults.string(forKey: Keys.davUrl) ?? ""
+        self.davUsername = defaults.string(forKey: Keys.davUsername) ?? ""
+        self.davHasPassword = defaults.bool(forKey: Keys.davHasPassword)
+        self.davAutoOnStart = defaults.bool(forKey: Keys.davAutoOnStart)
+        self.davAutoOnChange = defaults.bool(forKey: Keys.davAutoOnChange)
+        self.davLastSyncAt = defaults.double(forKey: Keys.davLastSyncAt)
+        self.davLastSyncSummary = defaults.string(forKey: Keys.davLastSyncSummary) ?? ""
+        self.lanAskBeforeWrite = defaults.bool(forKey: Keys.lanAskBeforeWrite)
     }
 
     public func resetProfile() {
@@ -266,6 +319,9 @@ public final class AppSettings {
         defaultQuality = .medium
         cellularQuality = .medium
         autoListen = false
+        fullscreenDirection = .auto
+        portraitMessages = .chat
+        portraitScale = .fill
         autoFullscreen = false
         doubleTapPause = false
         hidePipDanmaku = true
@@ -286,6 +342,30 @@ public final class AppSettings {
         } else {
             davLastRestored = now
         }
+    }
+
+    public func saveDavConfig(url: String, username: String, hasPassword: Bool) {
+        davUrl = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        davUsername = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        davHasPassword = hasPassword
+    }
+
+    public func clearDavConfig() {
+        davUrl = ""
+        davUsername = ""
+        davHasPassword = false
+        davAutoOnStart = false
+        davAutoOnChange = false
+        davLastSyncAt = 0
+        davLastSyncSummary = ""
+    }
+
+    public func recordDavSync(summary: String, remoteChanged: Bool, localChanged: Bool) {
+        let now = Date().timeIntervalSince1970
+        davLastSyncAt = now
+        davLastSyncSummary = summary
+        if remoteChanged { davLastSent = now }
+        if localChanged { davLastRestored = now }
     }
 
     public static var automaticFollowWorkers: Int {
@@ -359,6 +439,9 @@ public final class AppSettings {
         static let defaultQuality = "quality"
         static let cellularQuality = "mobileQuality"
         static let autoListen = "autoListen"
+        static let fullscreenDirection = "fullscreenDirection"
+        static let portraitMessages = "portraitMessages"
+        static let portraitScale = "portraitScale"
         static let autoFullscreen = "autoFullscreen"
         static let doubleTapPause = "doubleTapPause"
         static let hidePipDanmaku = "hidePipDanmaku"
@@ -388,5 +471,13 @@ public final class AppSettings {
         static let diagnosticsEnabled = "diagnosticsEnabled"
         static let davLastSent = "davLastSent"
         static let davLastRestored = "davLastRestored"
+        static let davUrl = "davUrlV2"
+        static let davUsername = "davUsernameV2"
+        static let davHasPassword = "davHasPasswordV2"
+        static let davAutoOnStart = "davAutoOnStartV2"
+        static let davAutoOnChange = "davAutoOnChangeV2"
+        static let davLastSyncAt = "davLastSyncAtV2"
+        static let davLastSyncSummary = "davLastSyncSummaryV2"
+        static let lanAskBeforeWrite = "lanAskBeforeWriteV2"
     }
 }

@@ -144,7 +144,7 @@ class DirectoryDeviceTest {
         }
         var state = ""
         ui {
-            state = "窗口焦点=${host.hasWindowFocus()} 菜单项=${dialog?.listView?.count} " +
+            state = "窗口焦点=${host.hasWindowFocus()} 菜单项=${dialog?.choiceCount} " +
                 "菜单焦点=${dialog?.window?.decorView?.hasWindowFocus()} 卡片焦点=${grid.hasFocus()}"
             if (diagnostic != null) state += " ${diagnostic()}"
         }
@@ -198,14 +198,13 @@ class DirectoryDeviceTest {
 
     private fun choose(index: Int, label: String) {
         await("菜单中没有 $label") {
-            val list = dialog?.listView ?: return@await false
-            // 布局可以早于窗口接管按键。此时立即关闭会把下一次返回键发给正在退出的弹窗。
-            list.hasWindowFocus() && list.childCount > index &&
-                list.getItemAtPosition(index)?.toString()?.startsWith(label) == true
+            val modal = dialog ?: return@await false
+            modal.window?.decorView?.hasWindowFocus() == true &&
+                modal.choiceCount > index &&
+                modal.choiceLabel(index)?.startsWith(label) == true
         }
         ui {
-            val list = checkNotNull(dialog).listView
-            list.performItemClick(list.getChildAt(index), index, list.getItemIdAtPosition(index))
+            check(checkNotNull(dialog).clickChoice(index))
         }
     }
 
@@ -406,36 +405,31 @@ class DirectoryDeviceTest {
 
     @Test fun searchRejectsBlankWithoutLosingResultsAndEmptySearchCanBeEdited() {
         click("搜索")
-        await("未打开搜索框") { host.searchDialog?.isShowing == true }
+        await("未显示内嵌搜索栏") { host.searchBar.isShown && host.searchBar.input.hasFocus() }
         ui {
-            val box = checkNotNull(host.searchDialog)
-            val field = views(checkNotNull(box.window).decorView).filterIsInstance<EditText>().single()
-            field.setText("  ")
-            box.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
-            assertTrue(box.isShowing)
-            assertNotNull(field.error)
-            box.getButton(AlertDialog.BUTTON_NEUTRAL).performClick()
-            assertTrue(box.isShowing)
+            host.searchBar.input.setText("  ")
+            button("搜索")!!.performClick()
+            assertTrue(host.searchBar.errorLabel.isShown)
+            button("按房间号进入")!!.performClick()
+            assertTrue(host.searchBar.errorLabel.isShown)
             assertEquals(1, source.calls.size)
             source.emptySearch = true
-            field.setText("  游戏  ")
-            field.onEditorAction(EditorInfo.IME_ACTION_SEARCH)
+            host.searchBar.input.setText("  游戏  ")
+            host.searchBar.input.onEditorAction(EditorInfo.IME_ACTION_SEARCH)
         }
         await("搜索无结果后无法重新搜索") { focused == "重新加载" && button("换个关键词") != null }
         click("换个关键词")
+        await("换个关键词未聚焦输入框") { host.searchBar.input.hasFocus() }
         ui {
-            val box = checkNotNull(host.searchDialog)
-            val field = views(checkNotNull(box.window).decorView).filterIsInstance<EditText>().single()
-            assertEquals("游戏", field.text.toString())
-            field.setText("")
-            box.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
-            assertTrue(box.isShowing)
-            box.cancel()
+            assertEquals("游戏", host.searchBar.input.text.toString())
+            host.searchBar.input.setText("")
+            button("搜索")!!.performClick()
+            assertTrue(host.searchBar.errorLabel.isShown)
             assertEquals("游戏", source.calls.last().keyword)
             source.emptySearch = false
         }
         click("重新加载")
-        await("取消编辑后旧关键词没有保留") { card?.id == "1" && source.calls.last().keyword == "游戏" }
+        await("无效编辑后旧关键词没有保留") { card?.id == "1" && source.calls.last().keyword == "游戏" }
     }
 
     @Test fun headerPlacesIconsAfterClockAndUsesDesktopPlatformOrder() {
@@ -444,7 +438,7 @@ class DirectoryDeviceTest {
             val clock = views().filterIsInstance<android.widget.TextClock>().single()
             val search = checkNotNull(icon("搜索"))
             val settings = checkNotNull(icon("设置"))
-            val tabs = listOf("关注", "推荐", "分类", "历史").map { checkNotNull(button(it)) }
+            val tabs = listOf("关注", "推荐", "分类", "历史", "同步").map { checkNotNull(button(it)) }
             assertEquals("推荐", focused)
             assertTrue(tabs[1].isSelected)
             assertTrue((tabs + listOf(clock, search, settings)).zipWithNext().all { (a, b) ->
@@ -457,7 +451,7 @@ class DirectoryDeviceTest {
             assertNull(button("搜索"))
             assertNull(button("设置"))
         }
-        repeat(3) { key(KeyEvent.KEYCODE_DPAD_RIGHT) }
+        repeat(4) { key(KeyEvent.KEYCODE_DPAD_RIGHT) }
         await("无法选择搜索图标") { host.currentFocus === icon("搜索") }
         key(KeyEvent.KEYCODE_DPAD_RIGHT)
         key(KeyEvent.KEYCODE_DPAD_CENTER)
@@ -498,8 +492,7 @@ class DirectoryDeviceTest {
     @Test fun filterAndUnfollowFallBackToTheRemainingCardThenEmptyPage() {
         click("关注")
         await("关注页未显示") { grid.isShown && rooms.size == 2 }
-        click("全部站点")
-        choose(1, "斗鱼")
+        click("斗鱼")
         await("站点筛选未生效") { rooms.size == 1 && card?.site == "douyu" }
         ui { checkNotNull(grid.focusedChild).performLongClick() }
         choose(1, "取消关注")
@@ -523,8 +516,7 @@ class DirectoryDeviceTest {
         }
         click("关注")
         await("未显示整页关注") { grid.isShown && rooms.size == 28 }
-        click("全部站点")
-        choose(1, "斗鱼")
+        click("斗鱼")
         await("筛选没有定位第 13 项") { rooms.size == 1 && card?.id == "13" }
         ui { checkNotNull(grid.focusedChild).performLongClick() }
         choose(1, "取消关注")

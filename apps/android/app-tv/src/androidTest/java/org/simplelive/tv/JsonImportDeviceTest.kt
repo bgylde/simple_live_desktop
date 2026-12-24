@@ -1,14 +1,12 @@
 package org.simplelive.tv
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.app.Application
 import android.content.Intent
 import android.os.Bundle
 import android.os.Looper
 import android.os.SystemClock
 import android.view.KeyEvent
-import android.widget.TextView
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.ByteArrayInputStream
@@ -28,7 +26,7 @@ import org.simplelive.bridge.Library
 import uniffi.simple_live_ffi.Collection as Kind
 import uniffi.simple_live_ffi.LiveLibrary
 
-/** 只替代文件选择器返回的流，保留共享线程池、内存库、Rust 预览和确认对话框。 */
+/** 只替代文件选择器返回的流，保留共享线程池、内存库、Rust 预览和 TV 自定义确认弹窗。 */
 @RunWith(AndroidJUnit4::class)
 class JsonImportDeviceTest {
     private val inst = InstrumentationRegistry.getInstrumentation()
@@ -36,8 +34,8 @@ class JsonImportDeviceTest {
     private lateinit var host: MainActivity
     private lateinit var exchange: Exchange
     private val changes = AtomicInteger()
-    private val dialog get() = checkNotNull(exchange.visibleDialog)
-    private val message get() = dialog.findViewById<TextView>(android.R.id.message)?.text?.toString().orEmpty()
+    private val dialog get() = checkNotNull(exchange.visibleDialog as? TvModal)
+    private val message get() = dialog.bodyText
 
     private fun <T> ui(work: () -> T): T {
         val task = FutureTask { work() }
@@ -68,7 +66,12 @@ class JsonImportDeviceTest {
         val callback = object : Application.ActivityLifecycleCallbacks {
             override fun onActivityCreated(activity: Activity, state: Bundle?) {
                 if (activity is MainActivity) {
-                    exchange = Exchange(activity, db, onChanged = { changes.incrementAndGet() })
+                    exchange = Exchange(
+                        activity,
+                        db,
+                        onChanged = { changes.incrementAndGet() },
+                        dialogHost = TvSyncDialogHost(activity),
+                    )
                 }
             }
             override fun onActivityStarted(activity: Activity) = Unit
@@ -104,19 +107,19 @@ class JsonImportDeviceTest {
             exchange.visibleDialog?.window?.decorView?.hasWindowFocus() == true && message.contains("新增 ")
         }
         ui {
-            val back = dialog.getButton(AlertDialog.BUTTON_NEGATIVE)
+            val back = checkNotNull(dialog.negativeButton)
             assertTrue(back.hasFocus())
             assertEquals(if (merge || overlay) "取消" else "返回", back.text.toString())
-            assertEquals(merge, dialog.getButton(AlertDialog.BUTTON_POSITIVE).isShown)
-            val neutral = dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
-            assertEquals(overlay || review, neutral.isShown)
-            if (review) assertEquals("查看待确认", neutral.text.toString())
+            assertEquals(merge, dialog.positiveButton?.isShown == true)
+            val neutral = dialog.neutralButton
+            assertEquals(overlay || review, neutral?.isShown == true)
+            if (review) assertEquals("查看待确认", neutral?.text.toString())
         }
     }
 
     private fun confirmMerge() {
         val before = changes.get()
-        ui { dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick() }
+        ui { checkNotNull(dialog.positiveButton).performClick() }
         await { exchange.visibleDialog == null && changes.get() == before + 1 }
     }
 
@@ -129,16 +132,16 @@ class JsonImportDeviceTest {
         val preview = ui { dialog }
         ui {
             assertTrue(parts.all { message.contains(it) })
-            assertTrue(preview.getButton(AlertDialog.BUTTON_NEGATIVE).hasFocus())
-            preview.getButton(AlertDialog.BUTTON_NEUTRAL).performClick()
+            assertTrue(checkNotNull(preview.negativeButton).hasFocus())
+            checkNotNull(preview.neutralButton).performClick()
         }
         await {
             exchange.visibleDialog?.let { it !== preview && it.window?.decorView?.hasWindowFocus() == true } == true
         }
         ui {
             assertTrue(parts.all { message.contains(it) })
-            assertTrue(dialog.getButton(AlertDialog.BUTTON_NEGATIVE).hasFocus())
-            assertEquals("确认覆盖", dialog.getButton(AlertDialog.BUTTON_POSITIVE).text.toString())
+            assertTrue(checkNotNull(dialog.negativeButton).hasFocus())
+            assertEquals("确认覆盖", dialog.positiveButton?.text.toString())
         }
     }
 
@@ -160,7 +163,7 @@ class JsonImportDeviceTest {
         assertEquals(0, changes.get())
         assertArrayEquals(before, storage { it.exportList(Kind.TAGS) })
         inspect()
-        ui { dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick() }
+        ui { checkNotNull(dialog.positiveButton).performClick() }
         await { exchange.visibleDialog == null && changes.get() == 1 }
         assertTrue(storage { it.followed("huya", "123") })
         preview(Kind.TAGS, emptyGroup, merge = false, overlay = false)
@@ -168,7 +171,6 @@ class JsonImportDeviceTest {
     }
 
     @Test fun combinedFavoritePreviewExplainsSeparateGroupAndFollowEffects() {
-        // 仅合成局域网联合预览的显示字段。不打开监听，不提交此计划。
         val row = """[{"siteId":"huya","id":"huya_123","roomId":"123","addTime":"2026-01-18T12:00:00Z"}]"""
         val sample = storage { it.preview(Kind.FAVORITES, row.toByteArray()) }
             .copy(tagCount = 1, sourceIp = "192.0.2.1", requestedOverlay = true)
@@ -230,16 +232,16 @@ class JsonImportDeviceTest {
             assertTrue(message.contains("待确认 8 项"))
             assertTrue(message.contains("来源序号（前 5 项） 1、2、3、4、5"))
             assertFalse(message.contains("、6"))
-            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).performClick()
+            checkNotNull(dialog.neutralButton).performClick()
         }
         await {
             exchange.visibleDialog?.window?.decorView?.hasWindowFocus() == true &&
                 message.contains("第 1 / 1 页") && message.endsWith("8")
         }
-        ui { assertTrue(dialog.getButton(AlertDialog.BUTTON_NEGATIVE).hasFocus()) }
+        ui { assertTrue(checkNotNull(dialog.negativeButton).hasFocus()) }
         inst.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
         await { exchange.visibleDialog?.window?.decorView?.hasWindowFocus() == true && message.contains("待确认 8 项") }
-        ui { assertTrue(dialog.getButton(AlertDialog.BUTTON_NEGATIVE).hasFocus()) }
+        ui { assertTrue(checkNotNull(dialog.negativeButton).hasFocus()) }
         returnFromPreview()
         assertEquals(0, changes.get())
     }
@@ -251,23 +253,23 @@ class JsonImportDeviceTest {
         }
         preview(Kind.FAVORITES, rows, merge = true, overlay = false, review = true)
         val original = ui { dialog }
-        ui { check(dialog.getButton(AlertDialog.BUTTON_NEUTRAL).requestFocus()) }
+        ui { check(checkNotNull(dialog.neutralButton).requestFocus()) }
         inst.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
         await {
             exchange.visibleDialog?.window?.decorView?.hasWindowFocus() == true &&
                 message.contains("第 1 / 3 页") && message.endsWith("21")
         }
-        ui { assertTrue(dialog.getButton(AlertDialog.BUTTON_NEGATIVE).hasFocus()) }
+        ui { assertTrue(checkNotNull(dialog.negativeButton).hasFocus()) }
         inst.sendKeyDownUpSync(KeyEvent.KEYCODE_PAGE_DOWN)
         await { message.contains("第 2 / 3 页") && message.endsWith("41") }
         inst.sendKeyDownUpSync(KeyEvent.KEYCODE_PAGE_DOWN)
         await { message.contains("第 3 / 3 页") && message.endsWith("42　43　44") }
-        ui { assertFalse(dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled) }
+        ui { assertFalse(checkNotNull(dialog.positiveButton).isEnabled) }
         inst.sendKeyDownUpSync(KeyEvent.KEYCODE_PAGE_UP)
         await { message.contains("第 2 / 3 页") }
         inst.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         await { exchange.visibleDialog === original && original.window?.decorView?.hasWindowFocus() == true }
-        ui { assertTrue(original.getButton(AlertDialog.BUTTON_NEGATIVE).hasFocus()) }
+        ui { assertTrue(checkNotNull(original.negativeButton).hasFocus()) }
         assertEquals(0, changes.get())
         confirmMerge()
         assertEquals(1, changes.get())
@@ -313,7 +315,7 @@ class JsonImportDeviceTest {
         assertTrue(reading.await(5, SECONDS))
         assertTrue(words().isEmpty())
         assertEquals(1L, closed.count)
-        ui { checkNotNull(exchange.visibleDialog).getButton(AlertDialog.BUTTON_NEGATIVE).performClick() }
+        ui { checkNotNull(dialog.negativeButton).performClick() }
         assertTrue(returned.await(5, SECONDS))
         assertFalse(closedOnMain.get())
         assertEquals(1, closeCount.get())
@@ -344,14 +346,14 @@ class JsonImportDeviceTest {
             assertTrue(cancelled.await(5, SECONDS))
             assertNull(ui { exchange.visibleDialog })
             ui { exchange.openJson(Kind.KEYWORDS) { """["合成词"]""".byteInputStream() } }
-            await { exchange.visibleDialog?.getButton(AlertDialog.BUTTON_POSITIVE)?.text == "确认合并" }
+            await { (exchange.visibleDialog as? TvModal)?.positiveButton?.text == "确认合并" }
         } finally {
             release.countDown()
         }
         assertTrue(closed.await(5, SECONDS))
         assertTrue(words().isEmpty())
         assertEquals(0, changes.get())
-        ui { checkNotNull(exchange.visibleDialog).getButton(AlertDialog.BUTTON_POSITIVE).performClick() }
+        ui { checkNotNull(dialog.positiveButton).performClick() }
         await { changes.get() == 1 }
         assertEquals(listOf("合成词"), words())
     }

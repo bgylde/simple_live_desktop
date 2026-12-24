@@ -14,7 +14,14 @@ public final class LivePlayerController {
     public private(set) var statusMessage: String = ""
     public private(set) var diagnostics = MediaDiagnostics()
     public private(set) var recoveryStats = PlaybackRecoveryStats()
-    public private(set) var videoAspect: CGFloat = 16.0 / 9.0
+    public private(set) var measuredAspect: CGFloat?
+    public var videoAspect: CGFloat { measuredAspect ?? 16.0 / 9.0 }
+
+    private func updateAspect(_ diag: MediaDiagnostics) {
+        // 切线和重试期间保留上一次有效尺寸，不将布局占位比例当作横屏信号。
+        guard let w = diag.width, let h = diag.height, w > 0, h > 0 else { return }
+        if measuredAspect != diag.aspect { measuredAspect = diag.aspect }
+    }
     public private(set) var isAudioOnly: Bool = false
     public private(set) var sourceIndex: Int = 0
     public private(set) var attempt: Int = 0
@@ -68,7 +75,7 @@ public final class LivePlayerController {
             Task { @MainActor in
                 guard let self, !self.closed else { return }
                 self.diagnostics = diag
-                self.videoAspect = diag.aspect
+                self.updateAspect(diag)
                 self.phase = .playing
                 self.statusMessage = ""
                 self.pipManager.updatePlaying(true)
@@ -445,10 +452,7 @@ public final class LivePlayerController {
                 if self.diagnostics != health.diagnostics {
                     self.diagnostics = health.diagnostics
                 }
-                let nextAspect = health.diagnostics.aspect
-                if abs(self.videoAspect - nextAspect) > 0.001 {
-                    self.videoAspect = nextAspect
-                }
+                self.updateAspect(health.diagnostics)
 
                 let elapsed = CFAbsoluteTimeGetCurrent() - started
                 if !health.hasFirstFrame {

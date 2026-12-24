@@ -1,6 +1,5 @@
 use super::{WEB, array, number, text};
 use crate::{Quality, SiteError, SiteResult, Source, VideoCodec, http};
-use player_net::LiveStream;
 use reqwest::Url;
 use serde_json::{Value, json};
 
@@ -117,17 +116,7 @@ fn source(line: &Value, ratio: &str, index: usize) -> SiteResult<Source> {
         "quality_id":ratio,
         "expires_at":expiry,
     });
-    let bytes = serde_json::to_vec(&data).map_err(|_| SiteError::Malformed)?;
-    let stream = LiveStream::from_json(&bytes)
-        .and_then(|s| match line["sCdnType"].as_str() {
-            Some("TX") => s.with_public_cdn(&["bytefcdnrd.com"]),
-            Some("AL") => s.with_public_cdn(&["tbcache.com"]),
-            _ => Ok(s),
-        })
-        .map_err(|_| SiteError::Malformed)?;
-    if stream.expired() {
-        return Err(SiteError::Expired);
-    }
+    let stream = http::media_stream(&data)?;
     Ok(Source {
         label: format!("线路 {index}"),
         stream,
@@ -145,7 +134,7 @@ pub(super) fn sources(stream: &Value, quality: &Quality) -> SiteResult<Vec<Sourc
         .iter()
         .take(16)
         .collect();
-    // 直连优先。其余站内线路也可直接使用，只有已验证的 TX / AL 允许指定 CDN 跨域。
+    // 保持直连优先，所有线路沿用相同的公网 CDN 调度规则。
     lines.sort_by_key(|line| match line["sCdnType"].as_str() {
         Some("HS") => 0,
         Some("TX") => 1,

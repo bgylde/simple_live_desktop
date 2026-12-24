@@ -60,7 +60,7 @@ private fun snapshotLabel(snapshot: AccountSnapshot): String = when (snapshot.st
     } else {
         "${snapshot.displayName ?: "已登录"} · 已登录"
     }
-    AccountStateKind.PENDING_RETRY -> snapshot.displayName?.let { "$it · 网络异常，待重试" } ?: "网络异常，待重试"
+    AccountStateKind.PENDING_RETRY -> snapshot.displayName?.let { "$it · 暂时无法核验，请重试" } ?: "暂时无法核验，请重试"
     AccountStateKind.EXPIRED -> snapshot.displayName?.let { "$it · 登录已失效，请重新登录" } ?: "登录已失效，请重新登录"
     AccountStateKind.STORAGE_UNAVAILABLE -> "无法访问安全存储"
 }
@@ -307,13 +307,14 @@ internal fun Accounts(app: MobileApp, back: () -> Unit) {
             platforms.entries.forEachIndexed { index, (id, platform) ->
                 val snap = account.snapshot(id)
                 val loggedIn = snap.state == AccountStateKind.AUTHENTICATED
+                val verifying = snap.state == AccountStateKind.VERIFYING
                 val needsRetry = snap.state == AccountStateKind.PENDING_RETRY ||
                     snap.state == AccountStateKind.STORAGE_UNAVAILABLE
                 ListItem(
                     headlineContent = { Text(platform.first) },
                     supportingContent = { Text(snapshotLabel(snap)) },
                     leadingContent = { Image(painterResource(platform.second), null, Modifier.size(36.dp)) },
-                    modifier = Modifier.clickable(enabled = !account.busy) {
+                    modifier = Modifier.clickable(enabled = !account.busy && !verifying) {
                         account.prompt = PromptState(
                             id,
                             if (loggedIn) PromptKind.LOGOUT else PromptKind.LOGIN,
@@ -348,7 +349,7 @@ internal fun Accounts(app: MobileApp, back: () -> Unit) {
                             enabled = !account.busy,
                             onClick = { account.prompt = PromptState(id, PromptKind.LOGOUT) },
                         ) { Text("退出登录") }
-                    } else {
+                    } else if (!verifying) {
                         Button(
                             enabled = !account.busy,
                             onClick = { account.prompt = PromptState(id, PromptKind.LOGIN) },
@@ -462,7 +463,7 @@ private fun CredentialInput(
     val limit = 16384
     val description = when (site) {
         "bilibili" -> "请输入本人哔哩哔哩账号的 Cookie（需包含 SESSDATA）。验证后自动加密保存。"
-        "douyu" -> "请输入本人斗鱼账号的 Cookie（需包含 acf_uid 与 acf_auth）。验证后自动加密保存。"
+        "douyu" -> "请输入本人斗鱼账号的完整 Cookie。支持移动网页（m_uid 和 acf_jwt_token）及电脑网页（acf_uid 和 acf_auth）。验证后自动加密保存。"
         "huya" -> "请输入本人虎牙账号的 Cookie（需包含 yyuid 与 udb_passdata 或 udb_biztoken）。验证后自动加密保存。"
         "douyin" -> "请输入本人抖音账号的完整 Cookie（需包含 sessionid），或单个访客 ttwid。验证后自动加密保存。"
         else -> "请输入 Cookie。"

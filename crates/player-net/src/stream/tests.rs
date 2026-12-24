@@ -369,14 +369,53 @@ fn default_deadlines() {
 }
 
 #[test]
-fn public_cdn_requires_explicit_domain_tls_and_no_credentials() {
+fn site_redirects_scope_media_credentials_to_explicit_hosts() {
+    let source = LiveStream::from_json(
+        br#"{"url":"https://live.site.invalid/a.flv","headers":{
+            "User-Agent":"App/1","Referer":"https://site.invalid/","Origin":"https://site.invalid",
+            "Cookie":"session=TEST_ONLY","Authorization":"Bearer TEST_ONLY"
+        }}"#,
+    )
+    .unwrap()
+    .with_site_redirects(&["authorized.cdn.invalid"])
+    .unwrap();
+    let authorized = source
+        .redirect(&source.url, "https://authorized.cdn.invalid/new.flv")
+        .unwrap();
+    let mut trusted = true;
+    let same = source.redirect(&source.url, "/next.flv").unwrap();
+    assert_eq!(source.request_headers(&same, &mut trusted).len(), 5);
+    let headers = source.request_headers(&authorized, &mut trusted);
+    assert_eq!(headers.len(), 4);
+    assert!(headers.contains_key(header::COOKIE) && headers.contains_key(header::AUTHORIZATION));
+    assert!(!headers.contains_key(header::ORIGIN));
+    for host in [
+        "new.cdn.invalid",
+        "authorized.cdn.invalid.other",
+        "sub.authorized.cdn.invalid",
+    ] {
+        let mut trusted = true;
+        let edge = source
+            .redirect(&authorized, &format!("https://{host}/a.flv"))
+            .unwrap();
+        for target in [&edge, &authorized, &same] {
+            let headers = source.request_headers(target, &mut trusted);
+            assert_eq!(headers.len(), 2);
+            assert_eq!(headers[header::USER_AGENT], "App/1");
+            assert_eq!(headers[header::REFERER], "https://site.invalid/");
+            assert!(!trusted);
+        }
+    }
+}
+
+#[test]
+fn site_redirects_require_public_https_and_explicit_opt_in() {
     let live = LiveStream::parse("https://site.invalid/a.flv?source=TEST_ONLY").unwrap();
     let target = "https://node.cdn.invalid/new.flv";
     assert_eq!(live.redirect(&live.url, target), Err(Reject::Origin));
     // 普通用户 URL 不要求扩展名，仍可跟随同源相对路径。
     assert!(live.redirect(&live.url, "/live?part=2").is_ok());
-    assert!(live.clone().with_public_cdn(&[]).is_err());
-    let live = live.with_public_cdn(&["cdn.invalid"]).unwrap();
+    let live = live.with_site_redirects(&[]).unwrap();
     let next = live.redirect(&live.url, target).unwrap();
     assert_eq!(next.as_str(), target);
     assert_ne!(live.url.origin(), next.origin());
@@ -385,9 +424,11 @@ fn public_cdn_requires_explicit_domain_tls_and_no_credentials() {
         next.origin()
     );
     for (bad, reason) in [
-        ("https://node.cdn.invalid.invalid/a.flv", "redirect_domain"),
-        ("https://othercdn.invalid/a.flv", "redirect_domain"),
-        ("https://cdn.invalid/a.flv", "redirect_domain"),
+        ("https://node.localhost/a.flv", "redirect_domain"),
+        ("https://10.1.2.3/a.flv", "redirect_domain"),
+        ("https://[::ffff:127.0.0.1]/a.flv", "redirect_domain"),
+        ("https://[fe80::1]/a.flv", "redirect_domain"),
+        ("https://2130706433/a.flv", "redirect_domain"),
         ("https://node..cdn.invalid/a.flv", "redirect_domain"),
         ("https://node.cdn.invalid:8080/a.flv", "redirect_port"),
         ("https://node.cdn.invalid:0/a.flv", "redirect_port"),
@@ -412,13 +453,13 @@ fn public_cdn_requires_explicit_domain_tls_and_no_credentials() {
         assert!(live.redirect(origin, "?token=TEST_ONLY").is_ok());
     }
     let private = LiveStream::from_json(
-        br#"{"url":"https://site.invalid/a.flv","headers":{"Cookie":"test=only"}}"#,
+        br#"{"url":"https://site.invalid/a.flv","headers":{"Referer":"https://site.invalid/?private=1"}}"#,
     )
     .unwrap();
-    assert!(private.with_public_cdn(&["cdn.invalid"]).is_err());
+    assert!(private.with_site_redirects(&[]).is_err());
     assert!(
         LiveStream::from_json(
-            br#"{"url":"https://site.invalid/a.flv","public_cdn":["cdn.invalid"]}"#
+            br#"{"url":"https://site.invalid/a.flv","cdn_auth_hosts":["cdn.invalid"]}"#
         )
         .is_err()
     );

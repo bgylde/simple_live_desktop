@@ -13,7 +13,7 @@ import uniffi.simple_live_ffi.QrPollStatus
 import uniffi.simple_live_ffi.QrSession
 import uniffi.simple_live_ffi.SiteRequest
 import uniffi.simple_live_ffi.accountSignOut
-import uniffi.simple_live_ffi.allAccountSnapshots
+import uniffi.simple_live_ffi.accountSnapshot
 import uniffi.simple_live_ffi.uniffiEnsureInitialized
 import java.nio.ByteBuffer
 import java.util.concurrent.CopyOnWriteArraySet
@@ -136,12 +136,11 @@ object AccountStore {
     private fun cachedName(context: Context, site: String): String? =
         prefs(context).getString(nameKey(site), null)?.takeIf { it.isNotBlank() }
 
-    private fun refreshAndNotify() {
-        val next = runCatching { allAccountSnapshots() }.getOrNull() ?: return
-        cached = next
-        main.post {
-            listeners.forEach { it(next) }
-        }
+    // 各站点并发恢复，单站完成时不能覆盖其他站点尚未进入 Rust 的核验状态。
+    @Synchronized
+    private fun publish(snapshot: AccountSnapshot) {
+        cached = cached.map { if (it.site == snapshot.site) snapshot else it }
+        main.post { listeners.forEach { it(cached) } }
     }
 
     fun snapshots(): List<AccountSnapshot> = cached
@@ -171,7 +170,7 @@ object AccountStore {
         val app = context.applicationContext
         for (site in SITES) {
             if (shouldRestore(app, site)) {
-                worker.execute { restoreSite(app, site) }
+                startRestore(app, site)
             }
         }
     }
@@ -184,9 +183,14 @@ object AccountStore {
             val retry = state == AccountStateKind.PENDING_RETRY ||
                 state == AccountStateKind.STORAGE_UNAVAILABLE
             if (retry && shouldRestore(app, site)) {
-                worker.execute { restoreSite(app, site) }
+                startRestore(app, site)
             }
         }
+    }
+
+    private fun startRestore(app: Context, site: String) {
+        updateLocalState(site, cachedName(app, site), AccountStateKind.VERIFYING)
+        worker.execute { restoreSite(app, site) }
     }
 
     private fun shouldRestore(app: Context, site: String): Boolean =
@@ -224,6 +228,7 @@ object AccountStore {
                     return
                 }
                 if (raw.isEmpty()) {
+                    updateLocalState(site, null, AccountStateKind.LOGGED_OUT)
                     return
                 }
                 val cookieBytes = try {
@@ -248,7 +253,7 @@ object AccountStore {
                             legacy.remove()
                         }
                     }
-                    refreshAndNotify()
+                    publish(accountSnapshot(site))
                 } catch (err: Throwable) {
                     val state = when (err) {
                         is LiveException.Expired -> AccountStateKind.EXPIRED
@@ -265,21 +270,17 @@ object AccountStore {
             SiteRequest().use { req ->
                 val snap = req.accountRestore(site, vault, cachedName)
                 saveMeta(app, snap)
+                publish(snap)
             }
-            refreshAndNotify()
         } catch (_: Throwable) {
-            refreshAndNotify()
+            updateLocalState(site, cachedName, AccountStateKind.PENDING_RETRY)
         } finally {
             vault.clear()
         }
     }
 
     private fun updateLocalState(site: String, cachedName: String?, state: AccountStateKind) {
-        val next = cached.map {
-            if (it.site == site) it.copy(displayName = cachedName, state = state) else it
-        }
-        cached = next
-        main.post { listeners.forEach { it(next) } }
+        publish(snapshot(site).copy(displayName = cachedName, state = state))
     }
 
     fun loginCookie(
@@ -293,7 +294,7 @@ object AccountStore {
         return try {
             val snap = request.accountLoginCookie(site, cookie, vault)
             saveMeta(app, snap)
-            refreshAndNotify()
+            publish(snap)
             snap
         } finally {
             cookie.fill(0)
@@ -315,9 +316,9 @@ object AccountStore {
         return try {
             val status = request.accountQrPoll(session, vault)
             if (status == QrPollStatus.CONFIRMED) {
-                val snap = allAccountSnapshots().firstOrNull { it.site == site }
-                if (snap != null) saveMeta(app, snap)
-                refreshAndNotify()
+                val snap = accountSnapshot(site)
+                saveMeta(app, snap)
+                publish(snap)
             }
             status
         } finally {
@@ -331,7 +332,7 @@ object AccountStore {
         return try {
             val snap = request.accountVerify(site, vault, cachedName(app, site))
             saveMeta(app, snap)
-            refreshAndNotify()
+            publish(snap)
             snap
         } finally {
             vault.clear()
@@ -344,7 +345,7 @@ object AccountStore {
         return try {
             val snap = pending.acceptAndSave(vault)
             saveMeta(app, snap)
-            refreshAndNotify()
+            publish(snap)
             snap
         } finally {
             vault.clear()
@@ -360,7 +361,7 @@ object AccountStore {
                 .putBoolean(savedKey(site), false)
                 .remove(nameKey(site))
                 .apply()
-            refreshAndNotify()
+            publish(accountSnapshot(site))
         } finally {
             vault.clear()
         }
@@ -377,6 +378,6 @@ object AccountStore {
             .putBoolean(savedKey(site), false)
             .remove(nameKey(site))
             .apply()
-        refreshAndNotify()
+        publish(accountSnapshot(site))
     }
 }

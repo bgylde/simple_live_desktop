@@ -355,6 +355,7 @@ private fun DirectoryActions(app: MobileApp, feed: DirectoryFeed, room: RoomInfo
         followed = null
         app.library.run({ it.follow(room, value) }, ::failed) {
             LibraryUpdates.revision++
+            app.webDavAutoSync.scheduleAfterChange()
             if (feed.menu === room) close()
             app.notice(if (value) "已关注" else "已取消关注")
         }

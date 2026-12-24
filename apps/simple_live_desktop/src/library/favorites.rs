@@ -3,6 +3,7 @@ use super::super::*;
 use super::probe::{Key, Pool, Reply, Status};
 use crate::actions::Action;
 use gpui::{Div, div};
+use simple_live_sites::{AccountHub, AccountSession, SiteId};
 use simple_live_store::{LibraryPage, Room};
 use std::{
     collections::HashMap,
@@ -55,6 +56,14 @@ impl Scan {
 
     fn next(&self) -> Option<u32> {
         (self.checked < self.total).then_some((self.checked / LIBRARY_PAGE_SIZE) as u32 + 1)
+    }
+
+    fn progress(&self) -> String {
+        let mut text = format!("已查 {}/{}", self.checked, self.total);
+        if self.unknown > 0 {
+            text.push_str(&format!(" · {} 个状态未知", self.unknown));
+        }
+        text
     }
 
     fn accepts(&self, page: &LibraryPage) -> bool {
@@ -185,6 +194,7 @@ pub(crate) struct Favorites {
     pub(super) menu: Option<super::menu::Flyout>,
     pending: Pending,
     pool: Option<Pool>,
+    douyin_session: Option<AccountSession>,
     cache: HashMap<Key, (Instant, Status)>,
     labels: Vec<Status>,
     scan: Option<Scan>,
@@ -327,6 +337,18 @@ impl Favorites {
             slots.push(format!("{slot}{state}"));
         }
         println!("favorites_check displayed={}", slots.join(","));
+    }
+
+    fn sync_douyin_session(&mut self, hub: &AccountHub) {
+        let current = hub.session(SiteId::Douyin);
+        // 账号中心会在切换或退出时撤销旧会话，不能再沿用原账号或游客的查询结果。
+        if self.douyin_session.is_some() != current.is_some()
+            || self.douyin_session.as_ref().is_some_and(|s| !s.is_active())
+        {
+            self.cache
+                .retain(|key, _| SITES[key.site].0 != SiteId::Douyin.as_str());
+        }
+        self.douyin_session = current;
     }
 
     fn plan(&mut self, rows: &Rows, now: Instant) -> Vec<(usize, Key)> {
@@ -578,6 +600,7 @@ impl Home {
         };
         let rows = batch.as_ref().unwrap_or(&list.rows);
         let token = self.favorites.pending.begin();
+        self.favorites.sync_douyin_session(&self.account.hub);
         let jobs = self.favorites.plan(rows, Instant::now());
         self.favorites.trace_order = None;
         if jobs.is_empty() {
@@ -585,7 +608,7 @@ impl Home {
             return;
         }
         if self.favorites.pool.is_none() {
-            self.favorites.pool = Pool::new();
+            self.favorites.pool = Pool::new(self.account.hub.clone());
         }
         let Some(pool) = &self.favorites.pool else {
             self.finish_checks(batch, cx);
@@ -697,6 +720,11 @@ impl Home {
     pub(crate) fn favorite_tools(&self, width: f32, cx: &Context<Self>) -> Div {
         let status = &self.favorites;
         let compact = width < 560.;
+        let live_shortcut = if cfg!(target_os = "macos") {
+            "Meta+L"
+        } else {
+            "Control+L"
+        };
         let p = self.palette;
         let tool = |label, icon, action, shortcut| {
             let selected = self.navigation.matches(&action);
@@ -723,10 +751,26 @@ impl Home {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .text_size(px(24.))
-                    .line_height(px(32.))
-                    .child("我的关注"),
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(24.))
+                            .line_height(px(32.))
+                            .child("我的关注"),
+                    )
+                    .when_some(status.scan.as_ref(), |title, scan| {
+                        title.child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(12.))
+                                .text_color(p.dim)
+                                .child(scan.progress()),
+                        )
+                    }),
             );
         if let Some(scan) = &status.scan {
             bar = bar.child(
@@ -736,11 +780,16 @@ impl Home {
                     Action::Favorites(Command::All),
                     "Escape",
                 )
-                .aria_description(format!(
-                    "已查 {} / {}，未知 {}",
-                    scan.checked, scan.total, scan.unknown
-                )),
+                .aria_description(scan.progress()),
             );
+            if !status.checking() && scan.next().is_some() {
+                bar = bar.child(tool(
+                    "继续检查",
+                    "\u{e70d}",
+                    Action::Favorites(Command::NextBatch),
+                    live_shortcut,
+                ));
+            }
         } else if (!self.offline || self.fixture_favorites())
             && self
                 .entries
@@ -752,11 +801,7 @@ impl Home {
                 "筛选在播",
                 "\u{e71c}",
                 Action::Favorites(Command::Live),
-                if cfg!(target_os = "macos") {
-                    "Meta+L"
-                } else {
-                    "Control+L"
-                },
+                live_shortcut,
             ));
         }
         if status.checking() {

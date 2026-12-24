@@ -1,7 +1,6 @@
 use super::{REFERER, array, number};
 use crate::fields::text;
 use crate::{Quality, SiteError, SiteResult, Source, VideoCodec, http};
-use player_net::LiveStream;
 use reqwest::Url;
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashSet};
@@ -254,19 +253,7 @@ fn source(
         "line_id": id,
         "expires_at": expires,
     });
-    let bytes = serde_json::to_vec(&data).map_err(|_| SiteError::Malformed)?;
-    let stream = LiveStream::from_json(&bytes)
-        .and_then(|s| {
-            if hls {
-                Ok(s)
-            } else {
-                s.with_public_cdn(&["bilivideo.com", "bilivideo.cn"])
-            }
-        })
-        .map_err(|_| SiteError::Malformed)?;
-    if stream.expired() {
-        return Err(SiteError::Expired);
-    }
+    let stream = http::media_stream(&data)?;
     Ok((
         Source {
             label: if hls {

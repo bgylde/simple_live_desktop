@@ -269,6 +269,7 @@ fn snapshot_from_state(site: SiteId, state: AccountState) -> AccountSnapshot {
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct WebLoginConfig {
     pub site: String,
+    pub user_agent: Option<String>,
     pub login_url: String,
     pub qr_login_url: String,
     pub allowed_hosts: Vec<String>,
@@ -408,6 +409,8 @@ pub fn account_web_config(site: String) -> Result<WebLoginConfig, LiveError> {
     let spec = site_id.web_login_spec();
     Ok(WebLoginConfig {
         site: site_id.as_str().to_owned(),
+        user_agent: (site_id == SiteId::Douyu)
+            .then(|| simple_live_sites::Douyu::WEB_USER_AGENT.to_owned()),
         login_url: spec.login_url.to_owned(),
         qr_login_url: spec.qr_login_url.to_owned(),
         allowed_hosts: spec.allowed_hosts.iter().map(|&s| s.to_owned()).collect(),
@@ -768,6 +771,7 @@ mod tests {
         for site in ["bilibili", "douyu", "huya", "douyin"] {
             let cfg = account_web_config(site.into()).unwrap();
             assert_eq!(cfg.site, site);
+            assert_eq!(cfg.user_agent.is_some(), site == "douyu");
             assert!(cfg.login_url.starts_with("https://"));
             assert!(!cfg.allowed_hosts.is_empty());
             assert!(!cfg.cookie_urls.is_empty());
@@ -782,6 +786,10 @@ mod tests {
         assert!(account_validate_cookies(
             "douyu".into(),
             "acf_uid=1; acf_auth=ok".into()
+        ));
+        assert!(account_validate_cookies(
+            "douyu".into(),
+            "m_uid=42; dy_did=fixture; dy_did=fixture; acf_jwt_token=a.b.c".into()
         ));
 
         let req = SiteRequest::new();
@@ -822,6 +830,17 @@ mod tests {
         assert_eq!(visitor.state, AccountStateKind::Authenticated);
         assert!(visitor.visitor_only);
         assert!(live_site("douyin").is_ok());
+        for _ in 0..2 {
+            let refreshed = req
+                .account_verify(
+                    "douyin".into(),
+                    Box::new(MockAccountVault(Mutex::new(None), false)),
+                    None,
+                )
+                .unwrap();
+            assert_eq!(refreshed.state, AccountStateKind::Authenticated);
+            assert!(current("douyin").unwrap().unwrap().is_active());
+        }
 
         // 退出同时清除存储与状态
         account_sign_out(

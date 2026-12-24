@@ -51,7 +51,9 @@ impl Home {
         let invalid = self.pane(window).overlay && self.notice.as_deref() == Some(EMPTY_QUERY);
         let placeholder = match self.remote.field {
             _ if invalid => EMPTY_QUERY,
-            Some(crate::remote::Field::Url) => "https://",
+            Some(crate::remote::Field::Url) => "https:// 或内网 http://192.168.x.x",
+            Some(crate::remote::Field::DavUser) => "WebDAV 用户名（匿名留空）",
+            Some(crate::remote::Field::DavPass) => "WebDAV 密码（加密保存）",
             Some(crate::remote::Field::Address) => "对方设备的局域网 IPv4 地址",
             None if self.account.cookie_site().is_some() => {
                 match self.account.cookie_site().unwrap() {

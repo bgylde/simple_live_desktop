@@ -204,24 +204,23 @@ internal abstract class TvPlaybackScenario {
             if (button == name) break
         }
         center()
-        fun list() = screen.dialogs.visibleDialog?.listView
-        waitFor("选项未展示") { ui { list()?.run { hasWindowFocus() && selectedItemPosition >= 0 } == true } }
-        val before = ui { checkNotNull(list()).checkedItemPosition }
-        check(before in 0 until count && ui { list()?.selectedItemPosition == before }) { "当前选项未聚焦" }
+        waitFor("选项未展示") { ui { screen.drawers.isOpen && screen.drawers.side == WatchDrawerHost.Side.RIGHT && screen.drawers.itemCount == count } }
+        val before = ui { screen.drawers.focusedItemLabel()?.let { lbl -> (0 until count).indexOfFirst { screen.drawers.itemLabel(it) == lbl } } ?: -1 }
+        check(before in 0 until count) { "当前选项未聚焦" }
         val expected = targetNumber?.minus(1) ?: if (before + 1 < count) before + 1 else before - 1
         check(expected != before) { "指定${name}不可选" }
         val down = expected > before
         val steps = if (down) (before + 1)..expected else (before - 1) downTo expected
         for (position in steps) {
             key(if (down) KeyEvent.KEYCODE_DPAD_DOWN else KeyEvent.KEYCODE_DPAD_UP)
-            waitFor("方向键未切至相邻选项") { ui { list()?.selectedItemPosition == position } }
+            waitFor("方向键未切至相邻选项") { ui { screen.drawers.focusedItemLabel() == screen.drawers.itemLabel(position) } }
         }
         return expected
     }
 
     protected fun confirm() {
         center()
-        waitFor("选择窗口未关闭") { ui { screen.dialogs.visibleDialog == null && host.hasWindowFocus() } }
+        waitFor("选择抽屉未关闭") { ui { !screen.drawers.isOpen && screen.dialogs.visibleDialog == null && host.hasWindowFocus() } }
     }
 
     protected fun switch(

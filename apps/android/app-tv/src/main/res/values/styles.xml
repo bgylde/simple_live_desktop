@@ -12,4 +12,14 @@
         <item name="android:colorBackgroundFloating">#142338</item>
         <item name="android:colorControlHighlight">#3A82A6</item>
     </style>
+    <style name="LiveModal" parent="android:style/Theme.Material.Dialog">
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowIsFloating">false</item>
+        <item name="android:backgroundDimEnabled">true</item>
+        <item name="android:backgroundDimAmount">0.62</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:colorAccent">#67D5FF</item>
+        <item name="android:windowSoftInputMode">adjustResize|stateHidden</item>
+    </style>
 </resources>

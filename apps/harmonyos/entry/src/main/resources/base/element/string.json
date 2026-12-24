@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "Simple Live"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "Simple Live 直播聚合客户端"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "Simple Live"
+    }
+  ]
+}

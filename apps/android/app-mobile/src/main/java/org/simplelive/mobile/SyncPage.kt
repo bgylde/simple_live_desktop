@@ -22,13 +22,12 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import org.simplelive.android.Exchange
 import org.simplelive.android.WebDav
+import org.simplelive.bridge.WebDavStore
 import uniffi.simple_live_ffi.LanPeer
-import java.text.DateFormat
-import java.util.Date
 
 private val MobileApp.davTimes get() = getSharedPreferences("davTimes", Context.MODE_PRIVATE)
 
-/** 只记录服务器已确认的上传和本机实际写入的时间，绝不保存地址、用户名或密码。 */
+/** 保留旧时间戳记录以兼容历史状态。 */
 internal fun MobileApp.recordDavTransfer(upload: Boolean) {
     davTimes.edit().putLong(if (upload) "sent" else "restored", System.currentTimeMillis()).apply()
 }
@@ -40,34 +39,73 @@ private sealed interface SyncRoute {
 }
 
 @Composable
-private fun DavActions(app: MobileApp, dav: WebDav) {
-    val store = remember(app) { app.davTimes }
-    fun last(key: String): String {
-        val at = store.getLong(key, 0)
-        return if (at > 0) DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(at)) else "暂无"
-    }
-    fun info() = "上次上传　${last("sent")}\n上次恢复　${last("restored")}"
-    var detail by remember { mutableStateOf(info()) }
-    DisposableEffect(store) {
-        val change = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> detail = info() }
-        store.registerOnSharedPreferenceChangeListener(change)
-        onDispose { store.unregisterOnSharedPreferenceChangeListener(change) }
-    }
-    OptionGroup("WebDAV") {
-        MenuLink(Icons.Outlined.CloudSync, "连接并预览", detail, action = dav::connect)
-        Text(
-            "填写 HTTPS 地址后可上传或选择要恢复的列表。仅保存操作时间，连接信息只用于本次操作。",
-            Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+private fun DavActions(app: MobileApp, dav: WebDav, refreshTick: Int, onUpdated: () -> Unit) {
+    val cfg = remember(app, refreshTick, app.davRevision) { WebDavStore.load(app) }
+    OptionGroup("WebDAV 云同步") {
+        if (!cfg.configured) {
+            MenuLink(
+                Icons.Outlined.CloudSync,
+                "配置 WebDAV",
+                "支持 HTTPS 或内网 HTTP（如 http://192.168.1.10:5244），凭据加密保存",
+                action = dav::configure,
+            )
+        } else {
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(cfg.url, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (cfg.isPlainHttp) {
+                    Text("内网 HTTP 明文传输", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary)
+                }
+                Text("上次同步：${cfg.formatLastSync()}", style = MaterialTheme.typography.bodySmall)
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(onClick = { dav.syncNow() }) {
+                        Text("立即双向同步")
+                    }
+                    OutlinedButton(onClick = { dav.menu() }) {
+                        Text("更多")
+                    }
+                }
+            }
+            HorizontalDivider()
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("启动时自动同步", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                Switch(
+                    checked = cfg.autoOnStart,
+                    onCheckedChange = {
+                        WebDavStore.setAutoOptions(app, it, cfg.autoOnChange)
+                        onUpdated()
+                    },
+                )
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("变更后自动同步", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                Switch(
+                    checked = cfg.autoOnChange,
+                    onCheckedChange = {
+                        WebDavStore.setAutoOptions(app, cfg.autoOnStart, it)
+                        onUpdated()
+                    },
+                )
+            }
+        }
     }
 }
 
-/** 对齐 dart_simple_live 的数据同步入口：移除远程房间同步，保留局域网同步、WebDAV 与本机文件。 */
 @Composable
 internal fun SyncPage(app: MobileApp, exchange: Exchange, dav: WebDav, back: () -> Unit) {
     var route by remember { mutableStateOf<SyncRoute>(SyncRoute.Home) }
+    var davTick by remember { mutableIntStateOf(0) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
 
     fun navigate(next: SyncRoute) {
@@ -84,6 +122,8 @@ internal fun SyncPage(app: MobileApp, exchange: Exchange, dav: WebDav, back: () 
                 exchange.stop()
                 dav.stop()
                 if (route is SyncRoute.Device) navigate(SyncRoute.Home)
+            } else if (event == Lifecycle.Event.ON_RESUME) {
+                davTick++
             }
         }
         lifecycle.addObserver(observer)
@@ -112,8 +152,7 @@ internal fun SyncPage(app: MobileApp, exchange: Exchange, dav: WebDav, back: () 
             val scan = rememberLanQrScanner { address ->
                 navigate(SyncRoute.Local(initialAddress = address))
             }
-            // 上方使用单独的标题行与扫一扫动作，避免嵌套滚动容器
-            SyncHomeContent(app, exchange, dav, back, scan) {
+            SyncHomeContent(app, exchange, dav, davTick, { davTick++ }, back, scan) {
                 navigate(SyncRoute.Local())
             }
         }
@@ -125,6 +164,8 @@ private fun SyncHomeContent(
     app: MobileApp,
     exchange: Exchange,
     dav: WebDav,
+    davTick: Int,
+    onDavUpdated: () -> Unit,
     back: () -> Unit,
     scan: () -> Unit,
     openLocal: () -> Unit,
@@ -145,18 +186,18 @@ private fun SyncHomeContent(
             MenuLink(
                 Icons.Outlined.Devices,
                 "局域网同步",
-                "在局域网内同步关注、历史、屏蔽词与哔哩哔哩账号",
+                "一键双向同步关注、分组、历史、屏蔽词、WebDAV 配置与四平台账号",
                 action = openLocal,
             )
         }
         Spacer(Modifier.height(8.dp))
-        DavActions(app, dav)
+        DavActions(app, dav, davTick, onDavUpdated)
         Spacer(Modifier.height(8.dp))
         OptionGroup("本机文件") {
             MenuLink(Icons.Outlined.FolderZip, "导出列表备份", "将关注、分组、历史和普通屏蔽词保存为 ZIP", action = dav::exportZip)
-            MenuLink(Icons.Outlined.FileOpen, "从 ZIP 恢复列表", action = exchange::importZip)
+            MenuLink(Icons.Outlined.FileOpen, "导入 ZIP 备份（一键合并）", action = exchange::importZip)
             MenuLink(Icons.Outlined.Description, "从 JSON 导入单个列表", action = exchange::importJson)
-            MenuLink(Icons.Outlined.Restore, "撤销最近一次列表更改", action = exchange::confirmUndo)
+            MenuLink(Icons.Outlined.Restore, "撤销上次同步或导入", action = exchange::confirmUndo)
         }
     }
 }

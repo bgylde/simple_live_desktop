@@ -1,52 +1,60 @@
 package org.simplelive.tv
 
-import org.simplelive.android.Account
-import org.simplelive.android.AppUpdates
-import org.simplelive.android.UpdatePrompt
-import org.simplelive.android.dialogMessage
-import org.simplelive.android.notice
-import org.simplelive.android.openReleasePage
-import org.simplelive.android.publicMessage
-
-import org.simplelive.android.Exchange
-import org.simplelive.android.WebDav
-
-import org.simplelive.bridge.Library
-
-import android.app.AlertDialog
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.LayerDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
-import android.widget.*
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.TextClock
+import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.addCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.doOnNextLayout
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import org.simplelive.android.AppUpdates
+import org.simplelive.android.Exchange
+import org.simplelive.android.NoticeHost
+import org.simplelive.android.UpdatePrompt
+import org.simplelive.android.WebDav
+import org.simplelive.android.dialogMessage
+import org.simplelive.android.notice
+import org.simplelive.android.openReleasePage
+import org.simplelive.android.publicMessage
+import org.simplelive.bridge.Library
+import org.simplelive.bridge.WebDavAutoSync
 import uniffi.simple_live_ffi.*
 import uniffi.simple_live_ffi.Collection as Kind
 
-class MainActivity : ComponentActivity() {
+class MainActivity : ComponentActivity(), NoticeHost {
     private val library by lazy { Library(filesDir.resolve("library.db").path) { notice(it.publicMessage()) } }
-    internal val account by lazy { Account(this, R.drawable.bilibili) }
+    internal val webDavAutoSync by lazy {
+        WebDavAutoSync(this, library) { _, localChanged ->
+            if (localChanged) libraryChanged(null)
+            syncPanel?.refreshDavCard()
+        }
+    }
     internal val updates by lazy { AppUpdates(this, tv = true, BuildConfig.VERSION_CODE.toLong()) }
     private val settings by lazy { Preferences(this, library) }
     internal var directory: DirectorySource = LiveDirectory({ library }, { settings })
-    internal var searchDialog: AlertDialog? = null
-        private set
     internal val dialogs = TvDialogs(this)
     internal lateinit var sync: Exchange
         private set
     internal lateinit var dav: WebDav
         private set
     internal lateinit var migration: LegacyTvMigration
+        private set
+    internal lateinit var searchBar: SearchBarPanel
+        private set
+    internal lateinit var banner: TvBanner
         private set
     private lateinit var root: FrameLayout
     private lateinit var home: LinearLayout
@@ -101,6 +109,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun showNotice(message: String, long: Boolean) {
+        if (isFinishing || isDestroyed || !::banner.isInitialized) return
+        banner.show(message, long)
+    }
+
     internal fun exportMetrics(snapshot: String) {
         // 快照只取播放器与弹幕的计数，不读取卡片、交互文本、异常或系统日志。
         if (snapshot.isBlank() || snapshot.length > 2048 || "://" in snapshot || '?' in snapshot ||
@@ -122,8 +135,7 @@ class MainActivity : ComponentActivity() {
             if (isFinishing || isDestroyed) return@check
             val prompt = state.prompt
             if (prompt != null) {
-                val idle = watching == null && settingsPanel == null &&
-                    dialogs.visibleDialog == null && searchDialog?.isShowing != true
+                val idle = watching == null && settingsPanel == null && dialogs.visibleDialog == null
                 if (manual || idle) {
                     updates.consumePrompt()
                     showUpdatePrompt(prompt)
@@ -131,13 +143,18 @@ class MainActivity : ComponentActivity() {
             } else if (manual) {
                 val page = state.manualPage
                 if (page != null) {
-                    dialogs.show(AlertDialog.Builder(this)
-                        .setTitle("检查更新")
-                        .setMessage("${state.status}\n\n$page")
-                        .setNegativeButton("关闭", null)
-                        .setPositiveButton("打开发布页") { _, _ ->
+                    dialogs.show(
+                        TvUpdateModal(
+                            host = this,
+                            title = "检查更新",
+                            message = "${state.status}\n\n$page",
+                            pageUrl = page,
+                            positiveText = "打开发布页",
+                            negativeText = "关闭",
+                        ) {
                             if (!openReleasePage(this, page)) notice("此设备没有可打开链接的浏览器")
-                        })
+                        }
+                    )
                 } else {
                     notice(state.status ?: "检查失败，请稍后重试")
                 }
@@ -146,19 +163,34 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun showUpdatePrompt(prompt: UpdatePrompt) {
-        dialogs.show(AlertDialog.Builder(this)
-            .setTitle("发现 Simple Live 新版本 ${prompt.version}")
-            .setMessage("${prompt.dialogMessage(BuildConfig.VERSION_NAME)}\n\n${prompt.page}")
-            .setNegativeButton("稍后", null)
-            .setPositiveButton("打开发布页") { _, _ ->
+        dialogs.show(
+            TvUpdateModal(
+                host = this,
+                title = "发现 Simple Live 新版本 ${prompt.version}",
+                message = "${prompt.dialogMessage(BuildConfig.VERSION_NAME)}\n\n${prompt.page}",
+                pageUrl = prompt.page,
+                positiveText = "打开发布页",
+                negativeText = "稍后",
+            ) {
                 if (!openReleasePage(this, prompt.page)) notice("此设备没有可打开链接的浏览器")
-            })
+            }
+        )
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        sync = Exchange(this, library, ::libraryChanged)
-        dav = WebDav(this, library, onChanged = ::libraryChanged)
+        val syncUi = TvSyncDialogHost(this)
+        sync = Exchange(this, library, ::libraryChanged, onWebDavUpdated = { syncPanel?.refreshDavCard() }, dialogHost = syncUi)
+        dav = WebDav(
+            this,
+            library,
+            onUploaded = { syncPanel?.refreshDavCard() },
+            onChanged = { collection ->
+                libraryChanged(collection)
+                syncPanel?.refreshDavCard()
+            },
+            dialogHost = syncUi,
+        )
         settings.registerConfigPicker(this)
         migration = LegacyTvMigration(this, library, changed = ::libraryChanged)
         root = FrameLayout(this)
@@ -209,6 +241,18 @@ class MainActivity : ComponentActivity() {
             contentDescription = "正在加载更多"
         }
         directoryView.addView(tools, FILL, dp(54))
+        searchBar = SearchBarPanel(this) { value, direct ->
+            if (direct) play(RoomInfo(site, value, "", "", "", "", 0, false))
+            else {
+                keyword = value
+                load(1, enterGrid = true)
+            }
+        }.apply {
+            visibility = View.GONE
+        }
+        directoryView.addView(searchBar, LinearLayout.LayoutParams(FILL, WRAP).apply {
+            bottomMargin = dp(10)
+        })
         feedback = column().apply { gravity = Gravity.CENTER }
         cards = RoomGrid({ play(it) }, ::options) { selected = it.key }
         grid = object : TvGridView(this) {
@@ -233,11 +277,14 @@ class MainActivity : ComponentActivity() {
             addView(feedback, FILL, FILL)
         }
         directoryView.addView(content, LinearLayout.LayoutParams(FILL, 0, 1f))
+        banner = TvBanner(this)
+        root.addView(banner, FILL, FILL)
         onBackPressedDispatcher.addCallback(this) {
             when {
                 watching != null -> watching?.back()
                 settingsPanel != null -> leaveSettings()
                 tab == Tab.CATEGORY && category != null -> browseCategories()
+                tab == Tab.SEARCH && searchBar.hasFocus() -> tabs.getValue(Tab.SEARCH).requestFocus()
                 syncPanel?.hasFocus() == true || categoryPanel?.hasFocus() == true || grid.hasFocus() || feedback.hasFocus() || tools.hasFocus() ->
                     tabs.getValue(tab).requestFocus()
                 tab != Tab.HOME -> navigate(Tab.HOME)
@@ -257,8 +304,7 @@ class MainActivity : ComponentActivity() {
                 updates.addListener { state ->
                     if (!isFinishing && !isDestroyed && !state.checking) {
                         val prompt = state.prompt
-                        val idle = watching == null && settingsPanel == null &&
-                            dialogs.visibleDialog == null && searchDialog?.isShowing != true
+                        val idle = watching == null && settingsPanel == null && dialogs.visibleDialog == null
                         if (prompt != null && idle) {
                             updates.consumePrompt()
                             showUpdatePrompt(prompt)
@@ -266,6 +312,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 updates.scheduleAutoCheck()
+                webDavAutoSync.syncOnStart()
             }
             navigate(Tab.HOME)
         }
@@ -323,6 +370,7 @@ class MainActivity : ComponentActivity() {
         appendCommit = null
         categoryPanel?.let { content.removeView(it) }
         categoryPanel = null
+        searchBar.visibility = View.GONE
         directoryView.visibility = View.GONE
         val panel = syncPanel ?: SyncPanel(this, library, dialogs).also {
             syncPanel = it
@@ -355,7 +403,10 @@ class MainActivity : ComponentActivity() {
             return
         }
         if (syncPanel != null) closeSyncTab()
-        if (tab == Tab.SEARCH && next == tab && keyword.isNotBlank()) return search()
+        if (tab == Tab.SEARCH && next == tab) {
+            searchBar.focusInput(selectAll = keyword.isNotBlank())
+            return
+        }
         if (tab != next) {
             selected = null
             category = null
@@ -388,6 +439,7 @@ class MainActivity : ComponentActivity() {
 
     private fun closeSettings(restore: Boolean) {
         val panel = settingsPanel ?: return
+        panel.cleanup()
         home.removeView(panel)
         settingsPanel = null
         if (tab == Tab.SYNC && restore) {
@@ -411,6 +463,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun focusTools() {
+        if (tab == Tab.SEARCH && searchBar.isShown) {
+            searchBar.focusInput()
+            return
+        }
         val actions = (0 until tools.childCount).asSequence().map { tools.getChildAt(it) }
             .filter { it.isFocusable && it.isShown }
         (actions.firstOrNull { it.isSelected } ?: actions.firstOrNull() ?: tabs.getValue(tab)).requestFocus()
@@ -419,6 +475,8 @@ class MainActivity : ComponentActivity() {
     private fun updateTools() {
         val oldFocus = tools.focusedChild?.tag
         tools.removeAllViews()
+        searchBar.visibility = if (tab == Tab.SEARCH) View.VISIBLE else View.GONE
+        if (tab == Tab.SEARCH) searchBar.syncSiteAndKeyword(site, keyword)
         fun button(title: String, id: String = title, click: () -> Unit): TextView {
             val v = action(title, true, click)
             v.tag = id
@@ -433,8 +491,30 @@ class MainActivity : ComponentActivity() {
             tools.gap(6)
             tools.addView(label(if (tab == Tab.FOLLOW) "我的关注" else "观看历史", 17, bold = true))
             if (pageRows.isNotEmpty()) {
-                button(siteFilter?.let { sites[it] } ?: "全部站点", "filter") {
-                    if (pendingLoad) notice("正在加载") else chooseFilter()
+                val counts = pageRows.groupingBy { it.site }.eachCount()
+                fun applyFilter(target: String?) {
+                    if (pendingLoad) {
+                        notice("正在加载")
+                        return
+                    }
+                    if (siteFilter == target) return
+                    filterAnchor = cardAnchor()
+                    siteFilter = target
+                    updateTools()
+                    displayRows()
+                }
+                button("全部站点", "filter:all") { applyFilter(null) }.apply {
+                    isSelected = siteFilter == null
+                    contentDescription = "全部站点 · ${pageRows.size}"
+                }
+                sites.keys.filter { it in counts }.forEach { id ->
+                    button(sites.getValue(id), "filter:$id") { applyFilter(id) }.apply {
+                        isSelected = siteFilter == id
+                        contentDescription = "${sites[id]} · ${counts[id]}"
+                        val icon = siteIconDrawable(id, 18)
+                        setCompoundDrawables(icon, null, null, null)
+                        compoundDrawablePadding = dp(5)
+                    }
                 }
                 tools.gap(12)
                 tools.addView(label("长按确认可管理", 13, secondary))
@@ -449,24 +529,19 @@ class MainActivity : ComponentActivity() {
                         sections = emptyList()
                         selected = null
                     }
+                    if (tab == Tab.SEARCH) searchBar.syncSiteAndKeyword(site, keyword)
                     load(1)
                 }.apply {
                     isSelected = id == site
-                    val image = getDrawable(logo(id))!!.mutate()
-                    val icon = if (id == "bilibili") LayerDrawable(
-                        arrayOf(box(Color.WHITE, 5), image)
-                    ) else image
-                    icon.setBounds(0, 0, dp(20), dp(20))
+                    val icon = siteIconDrawable(id, 20)
                     setCompoundDrawables(icon, null, null, null)
                     compoundDrawablePadding = dp(6)
                 }
             }
-            when (tab) {
-                Tab.CATEGORY -> category?.let { item ->
+            if (tab == Tab.CATEGORY) {
+                category?.let { item ->
                     button("分区 · ${item.name}", "category", ::browseCategories).maxWidth = dp(165)
                 }
-                Tab.SEARCH -> button(keyword.ifBlank { "搜索或进房" }, "query") { search() }.maxWidth = dp(150)
-                else -> {}
             }
         }
         tools.spacer()
@@ -480,8 +555,13 @@ class MainActivity : ComponentActivity() {
         if (!pendingLoad && oldFocus != null && !tools.hasFocus()) refresh.requestFocus()
     }
 
-    private fun showMessage(text: String, primary: String, focus: Boolean, loading: Boolean = false,
-                            click: () -> Unit) {
+    private fun showMessage(
+        text: String,
+        primary: String,
+        focus: Boolean,
+        loading: Boolean = false,
+        click: () -> Unit,
+    ) {
         // 等待期间若已用方向键选择返回，失败或空结果不能把确认键的目标改成重试。
         val keepReturn = !loading && feedback.findFocus()?.tag == "return"
         feedback.removeAllViews()
@@ -495,31 +575,18 @@ class MainActivity : ComponentActivity() {
         feedback.gap(18)
         val retry = action(primary, true, click)
         val back = if (tab == Tab.HOME) action("返回栏目", true) { tabs.getValue(Tab.HOME).requestFocus() }
-            else action("返回推荐", true) { navigate(Tab.HOME) }
+        else action("返回推荐", true) { navigate(Tab.HOME) }
         back.tag = "return"
         feedback.addView(row().apply {
             addView(retry)
             if (!loading && tab == Tab.SEARCH && keyword.isNotBlank()) {
                 gap(10)
-                addView(action("换个关键词", true, ::search))
+                addView(action("换个关键词", true) { searchBar.focusInput(selectAll = true) })
             }
             gap(10)
             addView(back)
         }, WRAP, WRAP)
         if (focus) (if (keepReturn) back else retry).requestFocus()
-    }
-
-    private fun search() {
-        if (searchDialog?.isShowing == true) return
-        searchDialog = directorySearch(site, keyword) { value, direct ->
-            if (direct) play(RoomInfo(site, value, "", "", "", "", 0, false))
-            else {
-                keyword = value
-                load(1, enterGrid = true)
-            }
-        }.also { dialog ->
-            dialog.setOnDismissListener { if (searchDialog === dialog) searchDialog = null }
-        }
     }
 
     private data class CardAnchor(
@@ -570,20 +637,6 @@ class MainActivity : ComponentActivity() {
         categoryPanel = panel
         content.addView(panel, FILL, FILL)
         if (focus) panel.focusSelection()
-    }
-
-    private fun chooseFilter() {
-        val counts = pageRows.groupingBy { it.site }.eachCount()
-        val choices = listOf<String?>(null) + sites.keys.filter { it in counts }
-        val labels = choices.map { id ->
-            if (id == null) "全部站点 · ${pageRows.size}" else "${sites[id]} · ${counts[id]}"
-        }
-        dialogs.pick("筛选站点", labels, choices.indexOf(siteFilter)) {
-            filterAnchor = cardAnchor()
-            siteFilter = choices[it]
-            updateTools()
-            displayRows()
-        }
     }
 
     private fun displayRows(done: () -> Unit = {}) {
@@ -716,8 +769,8 @@ class MainActivity : ComponentActivity() {
             }
             view == Tab.SEARCH && keyword.isBlank() -> {
                 pendingLoad = false
-                showMessage("按主播名搜索，或直接输入房间号", "搜索", true, click = ::search)
-                if (running) search()
+                showMessage("在上方输入主播名搜索，或直接输入房间号", "开始搜索", false) { searchBar.focusInput() }
+                if (running && settingsPanel == null) searchBar.focusInput()
             }
             else -> requestRooms(1, ::failed, ::ready)
         }
@@ -816,25 +869,39 @@ class MainActivity : ComponentActivity() {
         fun current() = epoch == revision && running && watching == null
         directory.followed(room) { followed ->
             if (!current() || !grid.hasFocus() || selected != room.key || dialogs.visibleDialog != null) return@followed
-            val actions = mutableListOf("进入直播间", if (followed) "取消关注" else "关注主播")
-            if (tab == Tab.HISTORY) actions.add("删除此记录")
-            dialogs.pick(room.name, actions) { choice ->
-                if (!current()) return@pick
-                when (choice) {
-                    0 -> play(room)
-                    1 -> directory.follow(room, !followed) {
-                        if (!current()) return@follow
-                        notice(if (followed) "已取消关注" else "已关注")
-                        // 写入期间可能已移到别的卡片或栏目，按回调时的焦点刷新。
-                        libraryChanged(Kind.FAVORITES)
-                    }
-                    2 -> directory.forget(room) {
-                        if (!current()) return@forget
-                        notice("已删除观看记录")
-                        libraryChanged(Kind.HISTORY)
-                    }
-                }
+            val items = buildList {
+                add(ChoiceItem("进入直播间"))
+                add(ChoiceItem(if (followed) "取消关注" else "关注主播"))
+                if (tab == Tab.HISTORY) add(ChoiceItem("删除此记录", danger = true))
             }
+            lateinit var modal: TvChoiceModal
+            modal = TvChoiceModal(
+                host = this,
+                title = room.name,
+                subtitle = room.title.ifBlank { sites[room.site] },
+                siteIcon = room.site,
+                items = items,
+                onSelect = { choice ->
+                    modal.dismiss()
+                    if (!current()) return@TvChoiceModal
+                    when (choice) {
+                        0 -> play(room)
+                        1 -> directory.follow(room, !followed) {
+                            if (!current()) return@follow
+                            webDavAutoSync.scheduleAfterChange()
+                            notice(if (followed) "已取消关注" else "已关注")
+                            libraryChanged(Kind.FAVORITES)
+                        }
+                        2 -> directory.forget(room) {
+                            if (!current()) return@forget
+                            webDavAutoSync.scheduleAfterChange()
+                            notice("已删除观看记录")
+                            libraryChanged(Kind.HISTORY)
+                        }
+                    }
+                },
+            )
+            dialogs.show(modal)
         }
     }
 
@@ -871,7 +938,7 @@ class MainActivity : ComponentActivity() {
             checkEnd()
         }
         watching = screen
-        root.addView(screen, FILL, FILL)
+        root.addView(screen, 1, FrameLayout.LayoutParams(FILL, FILL))
         screen.start()
     }
 
@@ -917,7 +984,6 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         running = false
         retiring?.finish()
-        account.stop()
         syncPanel?.stop()
         sync.stop()
         dav.stop()
@@ -943,9 +1009,11 @@ class MainActivity : ComponentActivity() {
         revision++
         directory.cancel()
         updates.cancel()
+        webDavAutoSync.stop()
+        banner.stop()
+        settingsPanel?.cleanup()
         syncPanel?.stop()
         dialogs.close()
-        searchDialog?.dismiss()
         watching?.close()
         watching = null
         library.close()

@@ -102,11 +102,11 @@ class LegacyTvDeviceTest {
         ui { flow.preview() }
         displayed("合并 5 项")
         displayed("正则等不支持 1 项")
-        assertTrue(ui { flow.visibleDialog!!.getButton(AlertDialog.BUTTON_NEGATIVE).hasFocus() })
+        assertTrue(ui { flow.visibleDialog!!.negativeButton!!.hasFocus() })
     }
 
     private fun confirm() {
-        ui { check(flow.visibleDialog!!.getButton(AlertDialog.BUTTON_POSITIVE).requestFocus()) }
+        ui { check(flow.visibleDialog!!.positiveButton!!.requestFocus()) }
         inst.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
     }
 
@@ -134,7 +134,7 @@ class LegacyTvDeviceTest {
         verify(true)
         ui { flow.preview() }
         displayed("没有可合并的记录")
-        assertFalse(ui { flow.visibleDialog!!.getButton(AlertDialog.BUTTON_POSITIVE).isShown })
+        assertTrue(ui { flow.visibleDialog!!.positiveButton == null })
         close()
         LiveLibrary(path.path).use { db -> assertEquals(5, db.undo()) }
         verify(false)

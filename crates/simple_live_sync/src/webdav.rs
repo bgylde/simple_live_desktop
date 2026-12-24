@@ -16,8 +16,11 @@ use std::{
     time::Duration,
 };
 use tokio::{runtime::Builder, time::timeout};
-use url::Url;
+use url::{Host, Url};
 use zeroize::Zeroizing;
+
+pub mod vault;
+pub use vault::{MasterKeyStore, SavedWebDav, SealedWebDavStore, SystemMasterKey};
 
 const LIMIT: usize = 8 * 1024 * 1024;
 const DEADLINE: Duration = Duration::from_secs(8);
@@ -43,7 +46,7 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::InvalidAddress => "请填写 HTTPS 文件地址，不含账号、查询参数或片段",
+            Self::InvalidAddress => "请填写 HTTPS 地址或内网局域网 HTTP 地址（如 http://192.168.x.x），不含账号、查询参数或片段",
             #[cfg(target_os = "macos")]
             Self::Credential => "请检查钥匙串访问权限和账号，确保此服务只有一个匹配的密码项",
             #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
@@ -74,22 +77,40 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+fn is_private_http_host(url: &Url) -> bool {
+    match url.host() {
+        Some(Host::Ipv4(ip)) => ip.is_private() || ip.is_loopback(),
+        Some(Host::Ipv6(ip)) => ip.is_loopback() || ip.is_unique_local(),
+        _ => false,
+    }
+}
+
+/// 判断用户输入是否为允许的内网明文 HTTP 地址（用于界面提示明文传输风险）。
+pub fn is_plain_http(input: &str) -> bool {
+    let raw = input.trim();
+    raw.split_once("://")
+        .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("http"))
+}
+
 fn endpoint(input: &str) -> Result<Url, Error> {
     let (scheme, rest) = input.split_once("://").ok_or(Error::InvalidAddress)?;
     let authority = rest.split('/').next().unwrap_or_default();
+    let is_https = scheme.eq_ignore_ascii_case("https");
+    let is_http = scheme.eq_ignore_ascii_case("http");
     // URL 解析可能归一化多余的斜杠、空用户名及控制字符，先检查原始形式。
     if input.len() > 4096
         || input.chars().any(|c| c.is_control() || c.is_whitespace())
         || input.contains(['\\', '?', '#'])
-        || !scheme.eq_ignore_ascii_case("https")
+        || (!is_https && !is_http)
         || authority.is_empty()
         || authority.contains('@')
     {
         return Err(Error::InvalidAddress);
     }
     let url = Url::parse(input).map_err(|_| Error::InvalidAddress)?;
-    if url.scheme() != "https"
+    if !matches!(url.scheme(), "https" | "http")
         || !url.has_host()
+        || (url.scheme() == "http" && !is_private_http_host(&url))
         || url.port() == Some(0)
         || !url.username().is_empty()
         || url.password().is_some()
@@ -327,32 +348,37 @@ fn credentials(_: &Url) -> Result<Credentials, Error> {
     Err(Error::Credential)
 }
 
-enum Condition {
+#[derive(Clone)]
+pub(crate) enum Condition {
     Create,
-    Replace(HeaderValue),
-    ReadOnly,
+    StrongEtag(HeaderValue),
+    LastModified(HeaderValue),
+    Unconditional,
 }
 
 fn condition(headers: &HeaderMap) -> Condition {
     let mut tags = headers.get_all(header::ETAG).iter();
-    let Some(tag) = tags.next() else {
-        return Condition::ReadOnly;
-    };
-    let bytes = tag.as_bytes();
-    // 只接受单个强实体标签。弱标签、* 和标签列表都不能作为覆盖条件。
-    if tags.next().is_some()
-        || bytes.len() < 2
-        || !bytes.starts_with(b"\"")
-        || !bytes.ends_with(b"\"")
-        || !bytes[1..bytes.len() - 1]
-            .iter()
-            .all(|&b| matches!(b, 0x21 | 0x23..=0x7e | 0x80..=0xff))
-    {
-        return Condition::ReadOnly;
+    if let Some(tag) = tags.next() {
+        let bytes = tag.as_bytes();
+        // 单个强实体标签走严格 If-Match。
+        if tags.next().is_none()
+            && bytes.len() >= 2
+            && bytes.starts_with(b"\"")
+            && bytes.ends_with(b"\"")
+            && bytes[1..bytes.len() - 1]
+                .iter()
+                .all(|&b| matches!(b, 0x21 | 0x23..=0x7e | 0x80..=0xff))
+        {
+            let mut value = tag.clone();
+            value.set_sensitive(true);
+            return Condition::StrongEtag(value);
+        }
     }
-    let mut value = tag.clone();
-    value.set_sensitive(true);
-    Condition::Replace(value)
+    // 弱 ETag 或无 ETag（常见于坚果云/Alist/NAS）时退回 Last-Modified 或无条件写入。
+    if let Some(modified) = headers.get(header::LAST_MODIFIED) {
+        return Condition::LastModified(modified.clone());
+    }
+    Condition::Unconditional
 }
 
 /// 只在本次预览到确认之间持有地址、账号标识和远端版本，不持有密码。
@@ -479,12 +505,12 @@ fn visit_rooms(
 }
 
 fn client(url: &Url) -> Result<Client, Error> {
-    // 单元测试仅允许私有测试辅助函数连接本机模拟端点。公开入口始终要求 HTTPS。
+    // 单元测试仅允许私有测试辅助函数连接本机模拟端点。公开入口仍要求 HTTPS 或内网私网/回环 HTTP。
     if cfg!(test) && url.host_str() != Some("127.0.0.1") {
         return Err(Error::InvalidAddress);
     }
     Client::builder()
-        .https_only(!cfg!(test))
+        .https_only(url.scheme() == "https" && !cfg!(test))
         .no_proxy()
         .redirect(redirect::Policy::none())
         .retry(retry::never())
@@ -580,6 +606,107 @@ fn download(url: Url, auth: Option<Credentials>, cancel: &AtomicBool) -> Result<
     })
 }
 
+pub(crate) struct RemoteFile {
+    pub(crate) url: Url,
+    pub(crate) is_archive: bool,
+    pub(crate) body: Option<Vec<u8>>,
+    pub(crate) condition: Condition,
+}
+
+/// 供统一同步引擎使用：显式凭据拉取远端文件（404 返回 body=None, condition=Create）。
+pub(crate) fn fetch_with_credentials(
+    input: &str,
+    user: &str,
+    password: &[u8],
+    cancel: &AtomicBool,
+) -> Result<RemoteFile, Error> {
+    let auth = temporary(user.to_owned(), password.to_vec())?;
+    check(cancel)?;
+    let url = endpoint(&address(input)?)?;
+    let is_archive = archive(&url);
+    let preview = download(url.clone(), auth, cancel)?;
+    Ok(RemoteFile {
+        url,
+        is_archive,
+        body: preview.body,
+        condition: preview.condition,
+    })
+}
+
+/// 供统一同步引擎使用：按获取到的条件（强 ETag / Last-Modified / Create / Unconditional）上传。
+pub(crate) fn put_with_credentials(
+    url: &Url,
+    is_archive: bool,
+    cond: &Condition,
+    user: &str,
+    password: &[u8],
+    data: Vec<u8>,
+    cancel: &AtomicBool,
+) -> Result<(), Error> {
+    check(cancel)?;
+    let auth = temporary(user.to_owned(), password.to_vec())?;
+    let content_type = if is_archive {
+        "application/zip"
+    } else {
+        validate(&data)?;
+        "application/json"
+    };
+    let cond_header = match cond {
+        Condition::Create => Some((header::IF_NONE_MATCH, HeaderValue::from_static("*"))),
+        Condition::StrongEtag(tag) => Some((header::IF_MATCH, tag.clone())),
+        Condition::LastModified(lm) => Some((header::IF_UNMODIFIED_SINCE, lm.clone())),
+        Condition::Unconditional => None,
+    };
+    let create_folder =
+        matches!(cond, Condition::Create) && url.path().ends_with("/simple_live_app/backup.zip");
+    let url = url.clone();
+    run(cancel, async move {
+        let http = client(&url)?;
+        if create_folder {
+            let folder = url.join("./").map_err(|_| Error::InvalidAddress)?;
+            let mkcol = reqwest::Method::from_bytes(b"MKCOL").map_err(|_| Error::Network)?;
+            let response = authorize(http.request(mkcol, folder), auth.as_ref())
+                .send()
+                .await
+                .map_err(network)?;
+            match response.status().as_u16() {
+                200..=299 | 405 => (),
+                code => return Err(status(code)),
+            }
+            check(cancel)?;
+        }
+        let mut request =
+            authorize(http.put(url), auth.as_ref()).header(header::CONTENT_TYPE, content_type);
+        if let Some((name, value)) = cond_header {
+            request = request.header(name, value);
+        }
+        let response = request.body(data).send().await.map_err(network)?;
+        match response.status().as_u16() {
+            200 | 201 | 204 => Ok(()),
+            code => Err(status(code)),
+        }
+    })
+}
+
+/// 验证地址连通性与凭据（404 视为可正常新建）。
+pub fn test_connection(
+    input: &str,
+    user: &str,
+    password: &[u8],
+    cancel: &AtomicBool,
+) -> Result<String, Error> {
+    let normalized = address(input)?;
+    let _ = fetch_with_credentials(&normalized, user, password, cancel)?;
+    Ok(normalized)
+}
+
+/// 兼容回退读取桌面端旧版手工配置的系统凭据（供无缝迁移）。
+pub fn legacy_credentials(url: &str) -> Result<(Zeroizing<String>, Zeroizing<String>), Error> {
+    let parsed = endpoint(url)?;
+    let creds = credentials(&parsed)?;
+    Ok((creds.user, creds.password))
+}
+
 /// 仅在用户确认读取后调用。匿名模式不会查询系统凭据。404 表示可条件新建。
 pub fn preview(url: &str, use_credential: bool, cancel: &AtomicBool) -> Result<Preview, Error> {
     check(cancel)?;
@@ -656,7 +783,11 @@ impl Preview {
     }
 
     pub fn can_upload(&self) -> bool {
-        !matches!(self.condition, Condition::ReadOnly)
+        true
+    }
+
+    pub fn has_strong_etag(&self) -> bool {
+        matches!(self.condition, Condition::StrongEtag(_))
     }
 
     /// 仅在用户确认本次预览后调用。冲突、取消、超时后需重新预览，不能强制覆盖。
@@ -671,10 +802,11 @@ impl Preview {
         read: impl FnOnce(&Url) -> Result<Credentials, Error>,
     ) -> Result<(), Error> {
         check(cancel)?;
-        let (name, value) = match self.condition {
-            Condition::Create => (header::IF_NONE_MATCH, HeaderValue::from_static("*")),
-            Condition::Replace(tag) => (header::IF_MATCH, tag),
-            Condition::ReadOnly => return Err(Error::NoStrongEtag),
+        let cond_header = match self.condition {
+            Condition::Create => Some((header::IF_NONE_MATCH, HeaderValue::from_static("*"))),
+            Condition::StrongEtag(tag) => Some((header::IF_MATCH, tag)),
+            Condition::LastModified(lm) => Some((header::IF_UNMODIFIED_SINCE, lm)),
+            Condition::Unconditional => None,
         };
         drop(self.body);
         let content_type = if self.archive {
@@ -697,11 +829,13 @@ impl Preview {
             }
             None => None,
         };
+        let create_folder = cond_header
+            .as_ref()
+            .is_some_and(|(n, _)| *n == header::IF_NONE_MATCH)
+            && self.url.path().ends_with("/simple_live_app/backup.zip");
         run(cancel, async move {
             let http = client(&self.url)?;
-            if name == header::IF_NONE_MATCH
-                && self.url.path().ends_with("/simple_live_app/backup.zip")
-            {
+            if create_folder {
                 let folder = self.url.join("./").map_err(|_| Error::InvalidAddress)?;
                 let mkcol = reqwest::Method::from_bytes(b"MKCOL").map_err(|_| Error::Network)?;
                 let response = authorize(http.request(mkcol, folder), auth.as_ref())
@@ -714,10 +848,12 @@ impl Preview {
                 }
                 check(cancel)?;
             }
-            let request = authorize(http.put(self.url), auth.as_ref());
+            let mut request = authorize(http.put(self.url), auth.as_ref());
             drop(auth);
+            if let Some((name, value)) = cond_header {
+                request = request.header(name, value);
+            }
             let response = request
-                .header(name, value)
                 .header(header::CONTENT_TYPE, content_type)
                 .body(json)
                 .send()

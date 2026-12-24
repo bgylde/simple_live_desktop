@@ -66,6 +66,8 @@ public struct RoomPlayerView: View {
 
     @Environment(\.adaptiveContext) private var context
 
+    @State private var directionOverride: FullscreenDirection?
+    @State private var portrait = false
     @State private var showControls = true
     @State private var locked = false
     @State private var gestureHint = ""
@@ -140,7 +142,14 @@ public struct RoomPlayerView: View {
             )
             let immersive = (arrangement == .immersive)
             let showPanel = !pipActive && !immersive
-            let scOnVideo = immersive && session.app.settings.showPlayerSc && session.app.settings.danmaku.superChats &&
+            let phone = UIDevice.current.userInterfaceIdiom == .phone && !isWideOrDuo
+            let direction: FullscreenDirection = phone && session.fullscreen && !pipActive
+                ? (directionOverride ?? session.app.settings.fullscreenDirection.resolved(aspect: session.player.measuredAspect))
+                : .auto
+            let vertical = direction == .portrait
+            let showChat = showPanel || (vertical && (session.app.settings.portraitMessages == .chat || activeMenu == .chat))
+            let scOnVideo = immersive && (!vertical || session.app.settings.portraitMessages != .off) &&
+                session.app.settings.showPlayerSc && session.app.settings.danmaku.superChats &&
                 (session.room == nil || session.room?.site == "bilibili")
 
             ZStack {
@@ -164,9 +173,9 @@ public struct RoomPlayerView: View {
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
 
-                // Fullscreen right-side slide-out drawer for ALL menus (danmaku, quality, source, settings, etc.)
+                // 横屏从右侧打开菜单，竖屏从底部打开。
                 if immersive, let menu = activeMenu {
-                    fullscreenDrawerOverlay(menu: menu, size: proxy.size, safeInsets: safeInsets)
+                    fullscreenDrawerOverlay(menu: menu, size: proxy.size, safeInsets: safeInsets, phone: phone)
                         .zIndex(50)
                 }
             }
@@ -208,31 +217,39 @@ public struct RoomPlayerView: View {
                 )
             )
             .offset(x: immersive ? immersiveSwipeOffset : 0)
-            .statusBarHidden(immersive)
-            .onChange(of: showPanel) { _, _ in
-                session.updateInteractiveChat(showChat: showPanel, superChatOnly: scOnVideo, inPip: pipActive)
+            .statusBarHidden(immersive && !vertical)
+            .onChange(of: [showChat, scOnVideo, pipActive], initial: true) { _, _ in
+                session.updateInteractiveChat(showChat: showChat, superChatOnly: !showChat && scOnVideo, inPip: pipActive)
+            }
+            .onChange(of: direction) { _, next in
+                if session.fullscreen {
+                    OrientationController.shared.enterRoom(isWideOrDuo: isWideOrDuo, direction: next)
+                }
+            }
+            .onChange(of: vertical, initial: true) { _, enabled in
+                portrait = enabled
+                if enabled { showControls = true }
+                resetHideTimer()
             }
             .onChange(of: immersive) { _, nowImmersive in
                 lastImmersive = nowImmersive
                 menuHistory.removeAll()
             }
             .onChange(of: isWideOrDuo) { _, wide in
-                OrientationController.shared.updateWideState(isWideOrDuo: wide)
+                OrientationController.shared.enterRoom(isWideOrDuo: wide, direction: direction)
             }
             .onChange(of: pipActive) { _, isPip in
                 if isPip {
                     closeMenu()
                     showControls = false
                 }
-                session.updateInteractiveChat(showChat: showPanel, superChatOnly: scOnVideo, inPip: isPip)
             }
             .onAppear {
                 lastImmersive = immersive
                 OrientationController.shared.enterRoom(
                     isWideOrDuo: isWideOrDuo,
-                    autoFullscreen: session.fullscreen
+                    direction: direction
                 )
-                session.updateInteractiveChat(showChat: showPanel, superChatOnly: scOnVideo, inPip: pipActive)
                 resetHideTimer()
             }
         }
@@ -402,6 +419,7 @@ public struct RoomPlayerView: View {
     }
 
     private func closeMenu() {
+        if portrait { showControls = true }
         menuHistory.removeAll()
         if lastImmersive {
             withAnimation(.spring(response: 0.26, dampingFraction: 0.9)) {
@@ -414,10 +432,10 @@ public struct RoomPlayerView: View {
     }
 
     @ViewBuilder
-    private func fullscreenDrawerOverlay(menu: RoomMenuType, size: CGSize, safeInsets: EdgeInsets) -> some View {
+    private func fullscreenDrawerOverlay(menu: RoomMenuType, size: CGSize, safeInsets: EdgeInsets, phone: Bool) -> some View {
         let contentWidth = min(max(size.width * 0.40, 310), 360)
         let drawerWidth = min(contentWidth + safeInsets.trailing, size.width * 0.58)
-        ZStack(alignment: .trailing) {
+        ZStack(alignment: portrait ? .bottom : .trailing) {
             Color.black.opacity(0.26)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Rectangle())
@@ -430,6 +448,12 @@ public struct RoomPlayerView: View {
                 type: menu,
                 session: session,
                 isDrawer: true,
+                portrait: portrait,
+                onRotate: phone ? {
+                    closeMenu()
+                    directionOverride = portrait ? .landscape : .portrait
+                    session.fullscreen = true
+                } : nil,
                 trailingSafeInset: safeInsets.trailing,
                 bottomSafeInset: safeInsets.bottom,
                 onBack: menuHistory.isEmpty ? nil : { popOrCloseMenu() },
@@ -437,20 +461,20 @@ public struct RoomPlayerView: View {
                 onShare: { items in shareItems = items },
                 onClose: { closeMenu() }
             )
-            .padding(.top, max(safeInsets.top, 4))
-            .frame(width: drawerWidth, height: size.height)
+            .padding(.top, portrait ? 4 : max(safeInsets.top, 4))
+            .frame(width: portrait ? size.width : drawerWidth, height: portrait ? size.height * 0.66 : size.height)
             .background(.ultraThinMaterial)
             .background(Color.black.opacity(0.72))
             .environment(\.colorScheme, .dark)
-            .overlay(alignment: .leading) {
+            .overlay(alignment: portrait ? .top : .leading) {
                 Rectangle()
                     .fill(Color.white.opacity(0.18))
-                    .frame(width: 0.5)
+                    .frame(width: portrait ? nil : 0.5, height: portrait ? 0.5 : nil)
             }
-            .shadow(color: .black.opacity(0.35), radius: 18, x: -6, y: 0)
+            .shadow(color: .black.opacity(0.35), radius: 18, x: portrait ? 0 : -6, y: portrait ? -6 : 0)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("room.fullscreenDrawer")
-            .transition(.move(edge: .trailing))
+            .transition(.move(edge: portrait ? .bottom : .trailing))
         }
         .frame(width: size.width, height: size.height)
     }
@@ -564,14 +588,20 @@ public struct RoomPlayerView: View {
 
                 VideoLayerView(
                     layer: session.player.engine.displayLayer,
-                    scale: session.app.settings.videoScale,
+                    scale: portrait && !pipActive ? session.app.settings.portraitScale : session.app.settings.videoScale,
                     aspect: session.player.videoAspect
                 )
 
                 DanmakuCanvasView(
                     controller: session.danmaku,
-                    active: !pipActive && session.app.settings.danmakuEnabled
+                    active: !pipActive && session.app.settings.danmakuEnabled &&
+                        (!portrait || (showControls && session.app.settings.portraitMessages == .scroll))
                 )
+                .onChange(of: portrait && (!showControls || session.app.settings.portraitMessages != .scroll), initial: true) { _, hidden in
+                    session.danmaku.setScrollingSuppressed(hidden)
+                }
+                .padding(.top, portrait ? controlsSafeInsets.top + 56 : 0)
+                .padding(.bottom, portrait ? controlsSafeInsets.bottom + 56 : 0)
 
                 if !pipActive {
                     // Gesture layer (excludes left edge so interactive swipe-back wins cleanly)
@@ -603,7 +633,7 @@ public struct RoomPlayerView: View {
                         )
 
                     // Diagnostics overlay (isolated subview so 1Hz diagnostics never re-render RoomPlayerView)
-                    if session.showDiagnosticsOverlay {
+                    if session.showDiagnosticsOverlay && (!portrait || showControls) {
                         DiagnosticsOverlayView(
                             player: session.player,
                             showControls: showControls,
@@ -612,7 +642,7 @@ public struct RoomPlayerView: View {
                     }
 
                     // Fullscreen 15s floating SuperChat cards (isolated subview so chat updates never re-render RoomPlayerView)
-                    if scOnVideo && !showControls && !locked {
+                    if !portrait && scOnVideo && !showControls && !locked {
                         FloatingSuperChatHost(danmaku: session.danmaku, safeInsets: controlsSafeInsets)
                     }
 
@@ -637,6 +667,11 @@ public struct RoomPlayerView: View {
                                 .padding(.leading, max(20, controlsSafeInsets.leading + 8))
                                 Spacer()
                             }
+                        } else if portrait {
+                            PortraitRoomControls(
+                                session: session, safeInsets: controlsSafeInsets, showSc: scOnVideo,
+                                openMenu: openMenu, exit: { exitImmersive(isWideOrDuo: isWideOrDuo) }
+                            )
                         } else {
                             videoControlsOverlay(
                                 immersive: immersive,
@@ -857,6 +892,7 @@ public struct RoomPlayerView: View {
 
     private func exitImmersive(isWideOrDuo: Bool) {
         session.fullscreen = false
+        directionOverride = nil
         session.landscapePanel = false
         OrientationController.shared.exitFullscreen(isWideOrDuo: isWideOrDuo)
         showControls = true
@@ -881,7 +917,6 @@ public struct RoomPlayerView: View {
         } else {
             session.landscapePanel = false
             session.fullscreen = true
-            OrientationController.shared.enterFullscreen(isWideOrDuo: isWideOrDuo)
             showControls = true
             resetHideTimer()
         }
@@ -889,7 +924,7 @@ public struct RoomPlayerView: View {
 
     private func resetHideTimer() {
         hideControlsTask?.cancel()
-        guard showControls && activeMenu == nil && session.isPlaying else { return }
+        guard !portrait && showControls && activeMenu == nil && session.isPlaying else { return }
         hideControlsTask = Task {
             try? await Task.sleep(nanoseconds: 5_000_000_000)
             guard !Task.isCancelled else { return }
@@ -995,6 +1030,137 @@ private struct DiagnosticsOverlayView: View {
         .padding(.leading, safeInsets.leading + 10)
         .padding(.top, safeInsets.top + (showControls ? 54 : 10))
         .allowsHitTesting(false)
+    }
+}
+
+private struct PortraitRoomControls: View {
+    private let controlSize: CGFloat = 38
+    let session: RoomSession
+    let safeInsets: EdgeInsets
+    let showSc: Bool
+    let openMenu: (RoomMenuType) -> Void
+    let exit: () -> Void
+    @State private var previousMode: PortraitMessages = .chat
+
+    private var settings: AppSettings { session.app.settings }
+    private var messagesVisible: Bool {
+        settings.portraitMessages == .chat || (settings.portraitMessages == .scroll && settings.danmakuEnabled)
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let height = min(geo.size.height * 0.25, CGFloat(settings.chatAppearance.size + 16) * 6)
+            let chat = settings.portraitMessages == .chat && !session.danmaku.normalMessages.isEmpty
+            ZStack {
+                if showSc {
+                    FloatingSuperChatHost(danmaku: session.danmaku, safeInsets: EdgeInsets(
+                        top: safeInsets.top, leading: safeInsets.leading,
+                        bottom: safeInsets.bottom + 56 + (chat ? height : 0), trailing: safeInsets.trailing
+                    ))
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    header
+                    Spacer(minLength: 0)
+                    if chat {
+                        ChatListPanel(
+                            messages: session.danmaku.normalMessages, pinned: [], statusText: nil,
+                            appearance: settings.chatAppearance, enabled: true, floating: true
+                        )
+                        .frame(width: geo.size.width * 0.75, height: height)
+                        .mask(LinearGradient(colors: [.clear, .black, .black], startPoint: .top,
+                                             endPoint: UnitPoint(x: 0.5, y: 0.26)))
+                        .onTapGesture { openMenu(.chat) }
+                    }
+                    toolbar
+                }
+                .padding(safeInsets)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 4)
+            }
+        }
+        .foregroundStyle(.white)
+        .buttonStyle(.plain)
+    }
+
+    private var header: some View {
+        let room = session.room
+        return HStack(spacing: 6) {
+            HStack(spacing: 6) {
+                Button { openMenu(.profile) } label: {
+                    HStack(spacing: 6) {
+                        AvatarImageView(urlString: room?.avatar ?? "", fallbackAsset: "Logo", size: 30)
+                        Text(room?.displayName ?? session.title).font(.footnote.bold()).lineLimit(1)
+                    }
+                    .frame(minHeight: controlSize).contentShape(Rectangle())
+                }
+                if room != nil {
+                    Button {
+                        if session.followed { openMenu(.unfollow) } else { session.toggleFollow() }
+                    } label: {
+                        Text(session.followed ? "已关注" : "＋关注")
+                            .font(.caption.bold()).fixedSize()
+                            .padding(.horizontal, 8).padding(.vertical, 5)
+                            .background(session.followed ? Color.white.opacity(0.16) : Color.accentColor, in: Capsule())
+                            .frame(minHeight: controlSize).contentShape(Rectangle())
+                    }
+                }
+            }
+            .padding(.horizontal, 4).background(.black.opacity(0.43), in: Capsule())
+            Spacer(minLength: 0)
+            if let online = room?.online, online > 0 {
+                Text(FormattingHelpers.audienceLabel(online)).font(.caption.bold()).fixedSize()
+                    .padding(.horizontal, 8).padding(.vertical, 7).background(.black.opacity(0.43), in: Capsule())
+            }
+            icon("xmark", "退出全屏", exit)
+                .accessibilityIdentifier("room.immersiveBackButton")
+        }
+    }
+
+    private var toolbar: some View {
+        HStack(spacing: 3) {
+            Button { openMenu(.chat) } label: {
+                HStack {
+                    Text("聊天消息").lineLimit(1)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.up").font(.caption)
+                }
+                .font(.footnote).padding(.horizontal, 10)
+                .frame(maxWidth: .infinity, minHeight: controlSize)
+                .background(.black.opacity(0.43), in: Capsule())
+                .frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .accessibilityIdentifier("room.portraitChatButton")
+            icon(session.isPlaying ? "pause.fill" : "play.fill", session.isPlaying ? "暂停" : "继续", session.togglePlayback)
+            icon(messagesVisible ? "captions.bubble.fill" : "captions.bubble", messagesVisible ? "关闭消息" : "开启消息") {
+                if messagesVisible {
+                    previousMode = settings.portraitMessages
+                    settings.portraitMessages = .off
+                } else {
+                    if settings.portraitMessages == .off { settings.portraitMessages = previousMode }
+                    if settings.portraitMessages == .scroll && !settings.danmakuEnabled { session.toggleDanmaku() }
+                }
+            }
+            if let entry = session.entry, entry.ticket != nil {
+                let label = entry.qualities.indices.contains(session.qualityIndex) ? entry.qualities[session.qualityIndex].label : "画质"
+                Button { openMenu(.quality) } label: {
+                    Text(label).font(.caption.bold()).lineLimit(1).padding(.horizontal, 8)
+                        .frame(maxWidth: 66, minHeight: controlSize)
+                        .background(.black.opacity(0.43), in: Capsule())
+                        .frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("room.qualityButton")
+            }
+            icon("ellipsis", "更多") { openMenu(.more) }
+        }
+    }
+
+    private func icon(_ name: String, _ label: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: name).font(.subheadline).frame(width: controlSize, height: controlSize)
+                .background(.black.opacity(0.43), in: Circle())
+                .frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .accessibilityLabel(label)
     }
 }
 

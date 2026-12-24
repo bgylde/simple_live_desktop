@@ -341,8 +341,12 @@ pub(super) fn assign(db: &Connection, user: &str, tag: &str) -> Result<()> {
         db.prepare_cached("DELETE FROM favorite_members WHERE user_id=?")?
             .execute([user])?;
     } else {
-        db.prepare_cached("INSERT INTO favorite_tags(tag) VALUES(?) ON CONFLICT(tag) DO NOTHING")?
-            .execute([tag])?;
+        db.prepare_cached(
+            "INSERT INTO favorite_tags(tag, updated_at)
+             VALUES(?, (SELECT max(CAST(unixepoch('subsec') * 1000 AS INTEGER), clock_ms + 1) FROM sync_state WHERE id = 1))
+             ON CONFLICT(tag) DO NOTHING",
+        )?
+        .execute([tag])?;
         db.prepare_cached(
             "INSERT INTO favorite_members(user_id,tag) VALUES(?,?)
             ON CONFLICT(user_id) DO UPDATE SET tag=excluded.tag
@@ -360,7 +364,7 @@ pub(super) fn clear_log(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn snapshot(db: &Connection) -> Result<()> {
+pub(crate) fn snapshot(db: &Connection) -> Result<()> {
     db.execute_batch(
         "INSERT INTO undo_tags SELECT * FROM favorite_tags;
                       INSERT INTO undo_members SELECT * FROM favorite_members;",
@@ -392,7 +396,8 @@ pub(super) fn apply(db: &Connection, plan: Option<Plan>, policy: Policy) -> Resu
                 )?
                 .execute([&group.id, &group.name])?;
                 db.prepare_cached(
-                    "INSERT INTO favorite_tags(id,tag) VALUES(?,?)
+                    "INSERT INTO favorite_tags(id,tag,updated_at)
+                     VALUES(?,?,(SELECT max(CAST(unixepoch('subsec') * 1000 AS INTEGER), clock_ms + 1) FROM sync_state WHERE id = 1))
                      ON CONFLICT(tag) DO UPDATE SET id=excluded.id
                      WHERE favorite_tags.id!=excluded.id",
                 )?

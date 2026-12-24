@@ -1,0 +1,13 @@
+oh_modules/
+build/
+.cxx/
+local.properties
+entry/libs/
+entry/src/main/resources/rawfile/licenses/
+entry/src/main/resources/rawfile/simple-live-build.json
+entry/src/main/resources/rawfile/demo/
+signing/
+*.hap
+*.app
+*.p7b
+*.cer
