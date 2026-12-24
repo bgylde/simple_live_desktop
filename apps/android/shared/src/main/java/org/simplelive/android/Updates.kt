@@ -11,7 +11,9 @@ import android.os.Looper
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import uniffi.simple_live_ffi.AppUpdateStatus
+import uniffi.simple_live_ffi.TvUpdateApk
 import uniffi.simple_live_ffi.checkAppUpdate
+import uniffi.simple_live_ffi.checkTvUpdate
 import uniffi.simple_live_ffi.uniffiEnsureInitialized
 
 internal data class UpdatePrompt(
@@ -19,6 +21,7 @@ internal data class UpdatePrompt(
     val versionCode: Long,
     val notes: String,
     val page: String,
+    val apk: TvUpdateApk? = null,
 )
 
 internal data class UpdateUiState(
@@ -31,11 +34,15 @@ internal data class UpdateUiState(
 
 internal fun UpdatePrompt.dialogMessage(currentVersion: String): String = buildString {
     append("当前版本 $currentVersion")
+    if (apk != null) {
+        append("　·　安装包 %.1f MB".format(apk.size.toDouble() / (1024 * 1024)))
+        append("\n下载完成后将打开系统安装界面。")
+    }
     if (notes.isNotBlank()) {
         append("\n\n")
         append(notes)
     }
-    append("\n\n前往 GitHub 发布页下载安装包。")
+    if (apk == null) append("\n\n前往 GitHub 发布页下载安装包。")
 }
 
 internal fun openReleasePage(context: Context, url: String): Boolean {
@@ -47,6 +54,8 @@ internal fun openReleasePage(context: Context, url: String): Boolean {
         context.startActivity(intent)
         true
     } catch (_: ActivityNotFoundException) {
+        false
+    } catch (_: SecurityException) {
         false
     }
 }
@@ -97,10 +106,15 @@ internal class AppUpdates(
         publish(state.copy(checking = true, prompt = null, manualPage = null, status = "正在检查新版本…"))
         val abis = Build.SUPPORTED_ABIS.toList()
         executor.execute {
-            val result = runCatching {
+            val (result, apk) = runCatching {
                 uniffiEnsureInitialized()
-                checkAppUpdate(tv, versionCode.toULong(), abis)
-            }.getOrNull()
+                if (tv) {
+                    val check = checkTvUpdate(versionCode.toULong(), abis)
+                    check.status to check.apk
+                } else {
+                    checkAppUpdate(false, versionCode.toULong(), abis) to null
+                }
+            }.getOrElse { null to null }
             main.post {
                 val next = if (!manual && !state.autoCheck) {
                     UpdateUiState(autoCheck = false)
@@ -117,6 +131,7 @@ internal class AppUpdates(
                                 versionCode = result.versionCode.toLong(),
                                 notes = result.notes,
                                 page = result.page,
+                                apk = apk,
                             ),
                             autoCheck = state.autoCheck,
                         )

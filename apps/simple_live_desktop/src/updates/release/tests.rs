@@ -27,6 +27,7 @@ fn maps_shared_update_check_variants() {
         tag: "1.2.0".into(),
         notes: "修复播放问题".into(),
         page: format!("{page}/tag/1.2.0"),
+        assets: vec![],
     };
     let Check::Published(release) = from_check(UpdateCheck::Available(info)) else {
         panic!("expected Published");
