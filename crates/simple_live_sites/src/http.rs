@@ -20,6 +20,19 @@ const MAX_RESPONSE: usize = 2 * 1024 * 1024;
 pub(super) const DEADLINE: Duration = Duration::from_secs(8);
 const POLL: Duration = Duration::from_millis(20);
 
+/// 适配器已核对初始域名。四站的鉴权在取流接口完成，媒体请求只携带公开请求头，
+/// 当前没有需要跨域转交 Cookie 或 Authorization 的媒体主机。
+pub(super) fn media_stream(data: &Value) -> SiteResult<player_net::LiveStream> {
+    let bytes = serde_json::to_vec(data).map_err(|_| SiteError::Malformed)?;
+    let stream = player_net::LiveStream::from_json(&bytes)
+        .and_then(|s| s.with_site_redirects(&[]))
+        .map_err(|_| SiteError::Malformed)?;
+    if stream.expired() {
+        return Err(SiteError::Expired);
+    }
+    Ok(stream)
+}
+
 pub(super) fn check(cancel: &AtomicBool) -> SiteResult<()> {
     if cancel.load(Ordering::Acquire) {
         Err(SiteError::Cancelled)

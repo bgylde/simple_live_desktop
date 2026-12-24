@@ -1,4 +1,5 @@
 use super::*;
+use player_net::LiveStream;
 
 #[test]
 fn custom_ttwid_is_scoped_to_a_single_visitor() {
@@ -811,7 +812,7 @@ fn h264_ordering_expiry_and_redaction() {
 }
 
 #[test]
-fn hls_is_explicit_same_origin_and_secondary_to_flv() {
+fn hls_is_explicit_and_secondary_to_flv_with_site_redirects() {
     let mut info = stream_info();
     info["web_rid"] = "123".into();
     let path = sdk_path(&info).unwrap().unwrap();
@@ -835,7 +836,10 @@ fn hls_is_explicit_same_origin_and_secondary_to_flv() {
     });
     let direct = LiveStream::from_json(&serde_json::to_vec(&expected).unwrap()).unwrap();
     assert!(session.sources[1].stream.is_hls());
-    assert_eq!(session.sources[1].stream, direct);
+    assert_eq!(
+        session.sources[1].stream,
+        direct.with_site_redirects(&[]).unwrap()
+    );
     assert!(!format!("{:?}", session.sources).contains("signature"));
     info.pointer_mut(path).unwrap()["stream_data"]["data"]["hd"] = Value::Null;
     let only = initial(&info).unwrap();
@@ -987,7 +991,7 @@ fn protected_parent_cannot_be_overridden_by_public_looking_urls() {
 }
 
 #[test]
-fn public_flv_sources_pin_initial_and_redirect_domains() {
+fn public_flv_sources_pin_initial_domains_and_allow_site_redirects() {
     for (index, host) in [(1, "primary.douyinliving.com"), (2, "backup.douyincdn.com")] {
         let path = format!("{host}/live/f.flv?expire=4102444800&key=%2F");
         let expected = json!({
@@ -995,12 +999,9 @@ fn public_flv_sources_pin_initial_and_redirect_domains() {
             "headers": {"User-Agent": http::USER_AGENT, "Referer": WEB},
             "line_id": index.to_string(), "quality_id": "hd", "expires_at": 4102444800_u64,
         });
-        // LiveStream 比较同时覆盖授权域、原 URL 的编码、受限请求头及有效期。
+        // 同时覆盖跳转策略、原 URL 的编码、受限请求头及有效期。
         let initial = LiveStream::from_json(&serde_json::to_vec(&expected).unwrap()).unwrap();
-        let allowed = initial
-            .clone()
-            .with_public_cdn(&["douyinliving.com", "douyincdn.com"])
-            .unwrap();
+        let allowed = initial.clone().with_site_redirects(&[]).unwrap();
         for scheme in ["http", "https"] {
             let candidate = source(
                 &format!("{scheme}://{path}"),

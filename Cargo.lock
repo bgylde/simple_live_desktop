@@ -5297,6 +5297,7 @@ name = "player-net"
 version = "1.1.0"
 dependencies = [
  "bytes",
+ "if-addrs",
  "reqwest",
  "rustls",
  "serde",

@@ -2,7 +2,6 @@
 mod web;
 use super::{SITE, WEB, fetch, live, number, positive, restricted, room_entry, text};
 use crate::{Playback, Quality, Room, SiteError, SiteResult, Source, VideoCodec, http};
-use player_net::LiveStream;
 use reqwest::Url;
 use serde_json::{Value, json};
 use std::{collections::HashSet, sync::atomic::AtomicBool};
@@ -196,11 +195,7 @@ fn source(
         "line_id":index.to_string(),
         "expires_at":expires,
     });
-    let bytes = serde_json::to_vec(&data).map_err(|_| SiteError::Malformed)?;
-    let stream = LiveStream::from_json(&bytes).map_err(|_| SiteError::Malformed)?;
-    if stream.expired() {
-        return Err(SiteError::Expired);
-    }
+    let stream = http::media_stream(&data)?;
     Ok(Source {
         label: if hls(url) {
             format!("线路 {index} · HLS")

@@ -247,22 +247,13 @@ fn line(
     index: usize,
     started: u64,
 ) -> SiteResult<crate::Source> {
-    let mut line = source(
+    source(
         url,
         selected,
         index,
         Some(started),
         declared_codec(body, false)?,
-    )?;
-    // 这两条 H5 线路会通过 302 分配不同的 HTTPS FLV 边缘节点。只允许各自
-    // 已验证的域，不合并白名单。player-net 跨域时移除原站请求头。
-    line.stream = match body["rtmp_cdn"].as_str() {
-        Some("hs-h5") => line.stream.with_public_cdn(&["bytefcdnrd.com"]),
-        Some("hw-h5") => line.stream.with_public_cdn(&["livehwc4.com"]),
-        _ => return Ok(line),
-    }
-    .map_err(|_| SiteError::Malformed)?;
-    Ok(line)
+    )
 }
 
 fn add_line(
@@ -471,24 +462,25 @@ mod tests {
     }
 
     #[test]
-    fn public_cdn_is_scoped_to_the_returned_h5_route() {
+    fn h5_routes_share_public_redirects_without_authorizing_cdn_credentials() {
         let url = endpoint("https://fixture.douyucdn2.cn/live.flv").unwrap();
-        let stream = |route: &str| {
-            line(&json!({"rtmp_cdn":route}), "4", &url, 1, 4_102_444_800)
+        let expected = source(
+            &url,
+            "4",
+            1,
+            Some(4_102_444_800),
+            crate::VideoCodec::Unknown,
+        )
+        .unwrap()
+        .stream
+        .with_site_redirects(&[])
+        .unwrap();
+        for route in ["", "hw-h5", "hs-h5", "other"] {
+            let stream = line(&json!({"rtmp_cdn":route}), "4", &url, 1, 4_102_444_800)
                 .unwrap()
-                .stream
-        };
-        let direct = stream("");
-        assert_eq!(stream("hw-h5-extra"), direct);
-        assert_eq!(stream("hw"), direct);
-        assert_eq!(
-            stream("hw-h5"),
-            direct.clone().with_public_cdn(&["livehwc4.com"]).unwrap()
-        );
-        assert_eq!(
-            stream("hs-h5"),
-            direct.with_public_cdn(&["bytefcdnrd.com"]).unwrap()
-        );
+                .stream;
+            assert_eq!(stream, expected);
+        }
     }
 
     #[test]

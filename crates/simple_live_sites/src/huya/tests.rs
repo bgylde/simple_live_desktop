@@ -144,7 +144,7 @@ fn hdr_neither_hides_the_same_bitrate_nor_becomes_a_default() {
 }
 
 #[test]
-fn extra_huya_cdn_is_usable_without_broadening_redirects() {
+fn extra_huya_cdn_supports_public_redirects() {
     let mut stream = fixture_stream(DOC, 1234).unwrap();
     let line = &mut stream["data"][0]["gameStreamInfoList"][1];
     line["sCdnType"] = json!("CX");
@@ -152,6 +152,10 @@ fn extra_huya_cdn_is_usable_without_broadening_redirects() {
     let quality = playback::qualities(&stream).unwrap().remove(0);
     let sources = playback::sources(&stream, &quality).unwrap();
     assert_eq!(sources.len(), 1);
+    assert_eq!(
+        sources[0].stream,
+        sources[0].stream.clone().with_site_redirects(&[]).unwrap()
+    );
     assert_eq!(sources[0].video_codec, crate::VideoCodec::Unknown);
     for (name, expected) in [
         ("264", crate::VideoCodec::Avc),

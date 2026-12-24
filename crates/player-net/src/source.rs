@@ -23,8 +23,8 @@ const MAX_URL: usize = 8192;
 pub struct LiveStream {
     pub(crate) url: Url,
     hls: bool,
-    pub(crate) headers: HeaderMap,
-    public_cdn: &'static [&'static str],
+    headers: HeaderMap,
+    cdn_auth_hosts: Option<&'static [&'static str]>,
     expires_at: Option<SystemTime>,
     line_id: String,
     quality_id: String,
@@ -43,7 +43,7 @@ impl LiveStream {
             hls: is_playlist(&url),
             url,
             headers: HeaderMap::new(),
-            public_cdn: &[],
+            cdn_auth_hosts: None,
             expires_at: None,
             line_id: String::new(),
             quality_id: String::new(),
@@ -91,7 +91,7 @@ impl LiveStream {
             url,
             hls,
             headers: file.headers,
-            public_cdn: &[],
+            cdn_auth_hosts: None,
             expires_at: file
                 .expires_at
                 .map(|sec| {
@@ -110,38 +110,67 @@ impl LiveStream {
         self.hls
     }
 
-    /// 仅由站点代码为公开的 HTTPS FLV 选择固定 CDN 域。普通 URL 和 JSON
-    /// 都不能开启。跨域后不再发送源请求头，包括再次跳回原域的情况。
-    pub fn with_public_cdn(mut self, domains: &'static [&'static str]) -> Result<Self, NetError> {
-        if self.hls
-            || self.url.scheme() != "https"
+    /// 仅由站点适配器在校验初始域名后开启。允许公开 HTTPS CDN 调度。
+    /// 只有明确列出的完整主机名才能收到这条媒体线路的 Cookie 和 Authorization。
+    /// 不从站点账号、JSON 配置或重定向响应中自动取得授权。
+    pub fn with_site_redirects(
+        mut self,
+        auth_hosts: &'static [&'static str],
+    ) -> Result<Self, NetError> {
+        if self.url.scheme() != "https"
             || self.url.port().is_some()
-            || !self.url.path().ends_with(".flv")
-            || self
-                .headers
-                .keys()
-                .any(|key| !matches!(key.as_str(), "user-agent" | "referer"))
-            || domains.is_empty()
-            || domains.iter().any(|domain| {
-                !domain.contains('.')
-                    || domain.split('.').any(|label| {
-                        label.is_empty()
-                            || !label
-                                .bytes()
-                                .all(|c| c.is_ascii_alphanumeric() || c == b'-')
-                    })
-            })
+            || self.url.domain().is_none()
+            || crate::public::check_host(&self.url).is_err()
+            || (!self.hls && !self.url.path().ends_with(".flv"))
         {
             return Err(INVALID);
         }
-        self.public_cdn = domains;
+        // 对外只公开站点首页，不让查询参数或房间路径进入跨域 Referer。
+        if let Some(value) = self.headers.get(reqwest::header::REFERER) {
+            let referer = value.to_str().map_err(|_| INVALID)?;
+            let site = address(referer, None).map_err(|_| INVALID)?;
+            if site.scheme() != "https"
+                || site.path() != "/"
+                || site.query().is_some()
+                || site.as_str() != referer
+            {
+                return Err(INVALID);
+            }
+        }
+        self.cdn_auth_hosts = Some(auth_hosts);
         Ok(self)
+    }
+
+    pub(crate) fn site_redirects(&self) -> bool {
+        self.cdn_auth_hosts.is_some()
+    }
+
+    pub(crate) fn request_headers(&self, url: &Url, trusted: &mut bool) -> HeaderMap {
+        use reqwest::header::{AUTHORIZATION, COOKIE, REFERER, USER_AGENT};
+        let same_origin = url.origin() == self.url.origin();
+        if same_origin && *trusted {
+            return self.headers.clone();
+        }
+        let mut headers = HeaderMap::new();
+        let Some(hosts) = self.cdn_auth_hosts else {
+            return headers;
+        };
+        // 离开授权范围后，即使下一跳指回原站或授权节点也不再发送凭据。
+        *trusted &= url.domain().is_some_and(|host| hosts.contains(&host));
+        for name in [USER_AGENT, REFERER, COOKIE, AUTHORIZATION] {
+            if (*trusted || name == USER_AGENT || name == REFERER)
+                && let Some(value) = self.headers.get(&name)
+            {
+                headers.insert(name, value.clone());
+            }
+        }
+        headers
     }
 
     pub(crate) fn redirect(&self, current: &Url, location: &str) -> Result<Url, Reject> {
         let next = address(location, Some(current))?;
         if next.origin() != current.origin() {
-            if self.public_cdn.is_empty() {
+            if !self.site_redirects() {
                 return Err(Reject::Origin);
             }
             // 跨域只接受服务器明确返回的绝对地址，不拼接上游查询串。
@@ -152,20 +181,9 @@ impl LiveStream {
             if next.port().is_some() {
                 return Err(Reject::Port);
             }
-            let host = next
-                .domain()
-                .filter(|h| !h.split('.').any(str::is_empty))
-                .ok_or(Reject::Domain)?;
-            if !self.public_cdn.iter().any(|suffix| {
-                host.strip_suffix(suffix)
-                    .is_some_and(|prefix| prefix.len() > 1 && prefix.ends_with('.'))
-            }) {
-                return Err(Reject::Domain);
-            }
+            crate::public::check_host(&next)?;
         }
-        // 显式站点模式每一跳都必须是 FLV，包括已进入边缘节点后的相对跳转。
-        // 普通 URL 仍可在原站内重定向至没有扩展名的路径。
-        if !self.public_cdn.is_empty() && !next.path().ends_with(".flv") {
+        if self.site_redirects() && !self.hls && !next.path().ends_with(".flv") {
             return Err(Reject::Path);
         }
         Ok(next)
@@ -309,7 +327,7 @@ mod tests {
             LiveStream::from_json(br#"{"url":"https://site.invalid/live","protocol":"hls"}"#)
                 .unwrap();
         assert!(file.is_hls());
-        assert!(file.with_public_cdn(&["site.invalid"]).is_err());
+        assert!(file.with_site_redirects(&[]).is_ok());
         assert!(
             !LiveStream::from_json(
                 br#"{"url":"http://site.invalid/a.m3u8","protocol":"http-flv"}"#

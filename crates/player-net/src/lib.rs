@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod hls;
+mod public;
 mod source;
 mod stream;
 

@@ -14,6 +14,9 @@ $key = [ECDsa]::Create([ECCurve+NamedCurves]::nistP256)
 $req = [CertificateRequest]::new('CN=fixture.invalid',$key,[HashAlgorithmName]::SHA256)
 $san = [SubjectAlternativeNameBuilder]::new()
 $san.AddIpAddress([Net.IPAddress]::Parse($env:SIMPLE_LIVE_DESKTOP_TEST_IP))
+$san.AddDnsName('live.fixture.invalid')
+$san.AddDnsName('authorized.fixture.invalid')
+$san.AddDnsName('edge.fixture.invalid')
 $req.CertificateExtensions.Add($san.Build())
 $cert = $req.CreateSelfSigned([DateTimeOffset]::UtcNow.AddMinutes(-2),[DateTimeOffset]::UtcNow.AddMinutes(10))
 $pipe = [IO.BinaryWriter]::new([Console]::OpenStandardOutput())
@@ -90,6 +93,65 @@ fn handshake(
     }
     assert_eq!(&buf, b"FLV");
     Ok(())
+}
+
+#[test]
+#[ignore = "需 PowerShell 7，为三个仅在测试客户端中指向回环的 HTTPS 主机签发临时证书"]
+fn site_redirect_chain_sends_only_allowed_headers_over_tls() {
+    let (root, server) = local_cert("127.0.0.1");
+    let socket = listener();
+    let mut client = Client::builder().add_root_certificate(root);
+    for host in [
+        "live.fixture.invalid",
+        "authorized.fixture.invalid",
+        "edge.fixture.invalid",
+    ] {
+        client = client.resolve(host, socket.local_addr().unwrap());
+    }
+    let source = LiveStream::from_json(
+        br#"{"url":"https://live.fixture.invalid/start.flv?source=fixture","headers":{
+            "User-Agent":"App/1","Referer":"https://site.invalid/",
+            "Cookie":"session=TEST_ONLY","Authorization":"Bearer TEST_ONLY"
+        }}"#,
+    )
+    .unwrap()
+    .with_site_redirects(&["authorized.fixture.invalid"])
+    .unwrap();
+    let task = thread::spawn(move || {
+        for (i, next) in [
+            "authorized.fixture.invalid",
+            "edge.fixture.invalid",
+            "live.fixture.invalid",
+            "",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut peer = StreamOwned::new(
+                ServerConnection::new(server.clone()).unwrap(),
+                accept(&socket),
+            );
+            let req = headers(&mut peer).unwrap().to_ascii_lowercase();
+            assert!(req.contains("user-agent: app/1"));
+            assert!(req.contains("referer: https://site.invalid/"));
+            assert_eq!(req.contains("cookie: session=test_only"), i < 2);
+            assert_eq!(req.contains("authorization: bearer test_only"), i < 2);
+            assert_eq!(req.contains("source=fixture"), i == 0);
+            if next.is_empty() {
+                peer.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nFLV")
+                    .unwrap();
+            } else {
+                write!(peer, "HTTP/1.1 302 Found\r\nLocation: https://{next}/live.flv\r\nContent-Length: 0\r\n\r\n").unwrap();
+            }
+            peer.flush().unwrap();
+        }
+    });
+    let mut stream =
+        Stream::connect(&source, Arc::default(), Instant::now() + OPEN, client).unwrap();
+    let mut buf = [0; 3];
+    assert_eq!(stream.read(&mut buf).unwrap(), 3);
+    assert_eq!(&buf, b"FLV");
+    task.join().unwrap();
 }
 
 #[test]

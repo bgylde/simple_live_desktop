@@ -78,6 +78,11 @@ impl Stream {
         }
         let driver = Driver::new(cancel)?;
         let input = driver.wait(deadline, async {
+            let client = if source.site_redirects() {
+                client.dns_resolver(Arc::new(crate::public::PublicDns))
+            } else {
+                client
+            };
             let client = client
                 .http1_only()
                 .no_proxy()
@@ -224,16 +229,15 @@ pub(crate) async fn request(
     cancel: &AtomicBool,
     deadline: Instant,
 ) -> Result<Response, NetError> {
-    let mut forward_headers = source.url.origin() == url.origin();
+    let mut trusted = true;
     for hop in 0..=MAX_REDIRECTS {
         check(cancel, deadline)?;
         if source.expired() {
             return Err(NetError::new("expired", None));
         }
-        let mut request = client.get(url.clone());
-        if forward_headers {
-            request = request.headers(source.headers.clone());
-        }
+        let mut request = client
+            .get(url.clone())
+            .headers(source.request_headers(&url, &mut trusted));
         if source.is_hls() {
             request = request.header(header::ACCEPT_ENCODING, "identity");
         }
@@ -258,9 +262,7 @@ pub(crate) async fn request(
                 if locations.next().is_some() {
                     return Err(rejected(Reject::Format));
                 }
-                let target = source.redirect(&url, next).map_err(rejected)?;
-                forward_headers &= target.origin() == url.origin();
-                url = target;
+                url = source.redirect(&url, next).map_err(rejected)?;
             }
             _ => {
                 let kind = match code {
@@ -283,6 +285,9 @@ fn classify(err: reqwest::Error) -> NetError {
     }
     let mut next = err.source();
     while let Some(source) = next {
+        if let Some(error) = source.downcast_ref::<NetError>() {
+            return *error;
+        }
         if source.is::<rustls::Error>() {
             return NetError::new("tls", None);
         }

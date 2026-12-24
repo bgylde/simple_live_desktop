@@ -17,7 +17,6 @@ use crate::{
     fields::{array, image, number, page_id, positive, required, text},
     http,
 };
-use player_net::LiveStream;
 use reqwest::{Url, header::HeaderValue};
 use serde_json::{Value, json};
 use std::{collections::HashSet, sync::atomic::AtomicBool};
@@ -727,18 +726,7 @@ fn source(raw: &str, id: &str, index: usize, video_codec: VideoCodec) -> SiteRes
     let file = json!({"url":raw,"line_id":index.to_string(),"quality_id":id,"expires_at":expiry,
         "protocol": if hls { "hls" } else { "http-flv" },
         "headers":{"User-Agent":http::USER_AGENT,"Referer":WEB}});
-    let bytes = serde_json::to_vec(&file).map_err(|_| SiteError::Malformed)?;
-    // 原主机可能通过 302 分配边缘节点。只接受两种已知域内的 HTTPS FLV，
-    // 网络层在跨域时清除来源请求头，也不会把原查询串拼到目标地址。
-    let mut stream = LiveStream::from_json(&bytes).map_err(|_| SiteError::Malformed)?;
-    if !hls {
-        stream = stream
-            .with_public_cdn(&["douyinliving.com", "douyincdn.com"])
-            .map_err(|_| SiteError::Malformed)?;
-    }
-    if stream.expired() {
-        return Err(SiteError::Expired);
-    }
+    let stream = http::media_stream(&file)?;
     Ok(Source {
         label: if hls {
             format!("线路 {index} · HLS")
