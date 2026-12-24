@@ -1251,6 +1251,7 @@ internal class TvUpdateModal(
     pageUrl: String,
     positiveText: String = "打开发布页",
     negativeText: String = "稍后",
+    onDownload: (() -> Unit)? = null,
     private val onOpenPage: () -> Unit,
 ) : TvModal(host) {
     override val bodyText: String get() = message
@@ -1272,13 +1273,19 @@ internal class TvUpdateModal(
         val buttons = host.row()
         val neg = host.modalButton(negativeText) { cancel() }
         val pos = host.modalButton(positiveText, primary = true) {
-            onOpenPage()
             dismiss()
+            (onDownload ?: onOpenPage)()
         }
         negativeButton = neg
         positiveButton = pos
         buttons.addView(neg)
         buttons.gap(10)
+        if (onDownload != null) {
+            val page = host.modalButton("打开发布页") { onOpenPage() }
+            neutralButton = page
+            buttons.addView(page)
+            buttons.gap(10)
+        }
         buttons.addView(pos)
         left.addView(buttons, FILL, WRAP)
 
@@ -1303,7 +1310,7 @@ internal class TvUpdateModal(
             right.gap(10)
             right.addView(host.label("手机扫码打开发布页", 13, sky, bold = true).apply { gravity = Gravity.CENTER }, WRAP, WRAP)
             right.gap(4)
-            right.addView(host.label("电视无浏览器时推荐扫码下载", 12, secondary).apply {
+            right.addView(host.label("也可用手机下载安装包", 12, secondary).apply {
                 gravity = Gravity.CENTER
                 isSingleLine = false
             }, WRAP, WRAP)

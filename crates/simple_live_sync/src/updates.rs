@@ -19,12 +19,20 @@ const MAX_BYTES: usize = 256 * 1024;
 const MAX_NOTES_CHARS: usize = 500;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseAsset {
+    pub url: String,
+    pub size: u64,
+    pub digest: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReleaseInfo {
     pub version: Version,
     pub version_code: Option<u64>,
     pub tag: String,
     pub notes: String,
     pub page: String,
+    pub assets: Vec<ReleaseAsset>,
 }
 
 impl ReleaseInfo {
@@ -228,15 +236,22 @@ fn verify_release(data: &Value, candidate: &Candidate, repo: &str) -> Option<Rel
         return None;
     }
     let uploaded = data["assets"].as_array()?;
-    let all_present = candidate.assets.iter().all(|expected| {
-        uploaded.iter().any(|asset| {
+    let mut assets = Vec::with_capacity(candidate.assets.len());
+    for expected in &candidate.assets {
+        let asset = uploaded.iter().find(|asset| {
             asset["name"].as_str() == Some(expected.as_str())
                 && asset["state"] == "uploaded"
                 && asset["size"].as_u64().is_some_and(|size| size > 0)
-        })
-    });
-    if !all_present {
-        return None;
+        })?;
+        // 只使用已核验的仓库、标签和当前架构的文件名，不接受响应中的任意下载地址。
+        assets.push(ReleaseAsset {
+            url: format!(
+                "https://github.com/{repo}/releases/download/{}/{expected}",
+                candidate.tag
+            ),
+            size: asset["size"].as_u64()?,
+            digest: asset["digest"].as_str().map(str::to_owned),
+        });
     }
     Some(ReleaseInfo {
         version: candidate.version.clone(),
@@ -244,6 +259,7 @@ fn verify_release(data: &Value, candidate: &Candidate, repo: &str) -> Option<Rel
         tag: candidate.tag.clone(),
         notes: candidate.notes.clone(),
         page: format!("https://github.com/{repo}/releases/tag/{}", candidate.tag),
+        assets,
     })
 }
 

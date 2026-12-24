@@ -189,7 +189,7 @@ internal class SettingsPanel(
         content.gap(12)
         content.addView(host.label("更新通道", 16, sky, bold = true))
         content.gap(4)
-        content.addView(host.label("仅检查 Android TV 正式版，不跨平台误报。", 15).apply {
+        content.addView(host.label("仅检查 Android TV 正式版。发现新版本后，可直接在电视上下载并安装。", 15).apply {
             isSingleLine = false
         })
         content.gap(12)

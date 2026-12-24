@@ -23,9 +23,7 @@ import androidx.recyclerview.widget.RecyclerView
 import org.simplelive.android.AppUpdates
 import org.simplelive.android.Exchange
 import org.simplelive.android.NoticeHost
-import org.simplelive.android.UpdatePrompt
 import org.simplelive.android.WebDav
-import org.simplelive.android.dialogMessage
 import org.simplelive.android.notice
 import org.simplelive.android.openReleasePage
 import org.simplelive.android.publicMessage
@@ -43,6 +41,7 @@ class MainActivity : ComponentActivity(), NoticeHost {
         }
     }
     internal val updates by lazy { AppUpdates(this, tv = true, BuildConfig.VERSION_CODE.toLong()) }
+    internal var updateInstaller = TvUpdateInstaller(this)
     private val settings by lazy { Preferences(this, library) }
     internal var directory: DirectorySource = LiveDirectory({ library }, { settings })
     internal val dialogs = TvDialogs(this)
@@ -137,8 +136,7 @@ class MainActivity : ComponentActivity(), NoticeHost {
             if (prompt != null) {
                 val idle = watching == null && settingsPanel == null && dialogs.visibleDialog == null
                 if (manual || idle) {
-                    updates.consumePrompt()
-                    showUpdatePrompt(prompt)
+                    updates.consumePrompt()?.let { updateInstaller.show(it) }
                 }
             } else if (manual) {
                 val page = state.manualPage
@@ -162,23 +160,9 @@ class MainActivity : ComponentActivity(), NoticeHost {
         }
     }
 
-    private fun showUpdatePrompt(prompt: UpdatePrompt) {
-        dialogs.show(
-            TvUpdateModal(
-                host = this,
-                title = "发现 Simple Live 新版本 ${prompt.version}",
-                message = "${prompt.dialogMessage(BuildConfig.VERSION_NAME)}\n\n${prompt.page}",
-                pageUrl = prompt.page,
-                positiveText = "打开发布页",
-                negativeText = "稍后",
-            ) {
-                if (!openReleasePage(this, prompt.page)) notice("此设备没有可打开链接的浏览器")
-            }
-        )
-    }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        updateInstaller.pendingVersion = savedInstanceState?.getLong("pendingUpdate") ?: 0L
         val syncUi = TvSyncDialogHost(this)
         sync = Exchange(this, library, ::libraryChanged, onWebDavUpdated = { syncPanel?.refreshDavCard() }, dialogHost = syncUi)
         dav = WebDav(
@@ -306,8 +290,7 @@ class MainActivity : ComponentActivity(), NoticeHost {
                         val prompt = state.prompt
                         val idle = watching == null && settingsPanel == null && dialogs.visibleDialog == null
                         if (prompt != null && idle) {
-                            updates.consumePrompt()
-                            showUpdatePrompt(prompt)
+                            updates.consumePrompt()?.let { updateInstaller.show(it) }
                         }
                     }
                 }
@@ -318,9 +301,10 @@ class MainActivity : ComponentActivity(), NoticeHost {
         }
     }
 
-    // 只保留目录定位信息。进程被回收后不恢复直播、计时器、收件监听或任何票据。
+    // 只保留目录定位信息和等待安装授权的版本号，不恢复直播、计时器、收件监听或任何票据。
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putLong("pendingUpdate", updateInstaller.pendingVersion)
         outState.putString("tab", tab.name)
         outState.putBoolean("settings", settingsPanel != null)
         outState.putInt("page", page)
@@ -979,6 +963,11 @@ class MainActivity : ComponentActivity(), NoticeHost {
             }
         }
         if (tab == Tab.SYNC && settingsPanel == null && watching == null) syncPanel?.start()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        updateInstaller.resumeInstall()
     }
 
     override fun onStop() {

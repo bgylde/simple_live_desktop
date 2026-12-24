@@ -358,10 +358,58 @@ async fn android_uses_version_code_prefers_abi_and_falls_back_to_universal() {
         },
     )
     .await;
-    assert!(matches!(
-        tv_update,
-        Some(UpdateCheck::Available(ref info)) if info.version_code == Some(10102)
-    ));
+    let Some(UpdateCheck::Available(info)) = tv_update else {
+        panic!("expected TV update");
+    };
+    assert_eq!(info.version_code, Some(10102));
+    assert_eq!(
+        info.assets,
+        vec![ReleaseAsset {
+            url: format!(
+                "https://github.com/{RENAMED}/releases/download/1.1.2/simple_live-1.1.2-android-tv-universal.apk"
+            ),
+            size: 1024,
+            digest: None,
+        }]
+    );
+}
+
+#[test]
+fn tv_download_uses_only_the_verified_tag_and_matching_abi() {
+    let mut manifest = sample_manifest();
+    let tv = &mut manifest["platforms"]["android-tv"];
+    tv["tag"] = json!("v1.1.2");
+    let apk = "simple_live-1.1.2-android-tv-arm64-v8a.apk";
+    tv["assets"]["arm64-v8a"] = json!([apk]);
+    let target = Target::Android {
+        tv: true,
+        version_code: 1,
+        abis: &["arm64-v8a", "armeabi-v7a"],
+    };
+    let candidate = parse_manifest(&manifest, target).unwrap();
+    let digest = format!("sha256:{}", "ab".repeat(32));
+    let mut release = json!({
+        "tag_name": "v1.1.2", "draft": false, "prerelease": false,
+        "assets": [
+            {"name": "simple_live-1.1.2-android-universal.apk", "state": "uploaded", "size": 12},
+            {"name": apk, "state": "uploaded", "size": 345, "digest": digest,
+             "browser_download_url": "https://example.invalid/other.apk"}
+        ]
+    });
+    let info = verify_release(&release, &candidate, RENAMED).unwrap();
+    assert_eq!(
+        info.assets,
+        vec![ReleaseAsset {
+            url: format!("https://github.com/{RENAMED}/releases/download/v1.1.2/{apk}"),
+            size: 345,
+            digest: Some(digest),
+        }]
+    );
+    release["assets"][1]["state"] = json!("new");
+    assert!(verify_release(&release, &candidate, RENAMED).is_none());
+    manifest["platforms"]["android-tv"]["assets"]["arm64-v8a"] =
+        json!(["simple_live-1.1.2-android-arm64-v8a.apk"]);
+    assert!(parse_manifest(&manifest, target).is_none());
 }
 
 #[tokio::test]
