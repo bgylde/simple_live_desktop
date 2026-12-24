@@ -1,0 +1,80 @@
+name: 构建 HarmonyOS 未签名包
+
+on:
+  workflow_call:
+    inputs:
+      sha:
+        required: true
+        type: string
+      version:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: HarmonyOS (arm64-v8a / x86_64 nosign HAP)
+    runs-on: windows-2025
+    timeout-minutes: 120
+    env:
+      TARGET_VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - name: 准备 Rust 工具链并验证共享接口和 HAP 校验工具
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustup show active-toolchain
+          rustup target add aarch64-unknown-linux-ohos x86_64-unknown-linux-ohos
+          rustup component add rust-docs
+          cargo fmt --all --check
+          cargo fetch --locked
+          python -B -X utf8 tools/harmonyos/test_verify.py
+          cargo test --locked --release -p simple_live_sync -p simple_live_ffi -p simple_live_ohos
+      - name: 安装 HarmonyOS Command Line Tools 26.0.1.450
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          # 镜像按 GitHub 附件大小限制拆分。解压前按华为 Windows x64 原始 ZIP 的摘要校验。
+          url=https://github.com/ErBWs/ohos-sdk/releases/download/26.0.1.450/ohos-sdk-windows-amd64.zip
+          for part in aa ab; do
+            curl -fsSL --retry 4 --retry-all-errors "$url.$part" -o "sdk.$part"
+          done
+          cat sdk.aa sdk.ab > sdk.zip
+          rm sdk.aa sdk.ab
+          echo 'f06c201322dbfc8219ef845ee357ccff7cdda3c183b441cb1314aed42684697d  sdk.zip' | sha256sum -c -
+          # Git Bash 自带的 GNU tar 不能解压 ZIP，使用系统自带的 bsdtar。
+          "$SYSTEMROOT/System32/tar.exe" -xf sdk.zip command-line-tools/{bin,hvigor,ohpm,sdk,tool,version.txt}
+          rm sdk.zip
+      - name: 构建并校验未签名双架构 HAP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          & ./tools/harmonyos/setup-windows.ps1 -CommandLineTools "$env:RUNNER_TEMP/command-line-tools"
+          $abis = 'arm64-v8a,x86_64'
+          python -B -X utf8 tools/harmonyos/build.py --mode release --version $env:TARGET_VERSION --abis $abis --require-docs
+          $hap = "target/harmonyos/dist/simple_live-$env:TARGET_VERSION-harmonyos-universal-release.hap"
+          $verifyArgs = @(
+            '--hap', $hap, '--expected-version', $env:TARGET_VERSION, '--abis', $abis,
+            '--require-unsigned', '--require-build-info', '--release-dir', 'target/harmonyos-dist'
+          )
+          python -B -X utf8 tools/harmonyos/verify.py @verifyArgs
+          python -B -X utf8 tools/release.py verify-artifacts --dir target/harmonyos-dist --version $env:TARGET_VERSION --platforms harmonyos
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: packages-harmonyos
+          path: target/harmonyos-dist/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

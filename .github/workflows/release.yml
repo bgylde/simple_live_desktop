@@ -47,6 +47,11 @@ on:
         required: false
         default: false
         type: boolean
+      harmonyos:
+        description: '构建 HarmonyOS（arm64-v8a / x86_64 未签名 HAP）'
+        required: false
+        default: false
+        type: boolean
       mark_latest:
         description: '正式发布时设为 GitHub Latest（过渡期内可取消勾选）'
         required: false
@@ -81,6 +86,7 @@ jobs:
       android: ${{ steps.plan.outputs.android }}
       android_tv: ${{ steps.plan.outputs.android_tv }}
       ios: ${{ steps.plan.outputs.ios }}
+      harmonyos: ${{ steps.plan.outputs.harmonyos }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -99,6 +105,7 @@ jobs:
           AND: ${{ inputs.android }}
           TV: ${{ inputs.android_tv }}
           IOS: ${{ inputs.ios }}
+          HARMONYOS: ${{ inputs.harmonyos }}
         run: |
           selected=()
           [ "$WIN" = "true" ] && selected+=(windows)
@@ -107,6 +114,7 @@ jobs:
           [ "$AND" = "true" ] && selected+=(android)
           [ "$TV" = "true" ] && selected+=(android-tv)
           [ "$IOS" = "true" ] && selected+=(ios)
+          [ "$HARMONYOS" = "true" ] && selected+=(harmonyos)
           if [ "${#selected[@]}" -eq 0 ]; then
             echo "请至少选择一个发布平台" >&2
             exit 1
@@ -197,9 +205,17 @@ jobs:
       sha: ${{ needs.plan.outputs.sha }}
       version: ${{ needs.plan.outputs.version }}
 
+  harmonyos:
+    needs: plan
+    if: ${{ needs.plan.outputs.harmonyos == 'true' }}
+    uses: ./.github/workflows/build-harmonyos.yml
+    with:
+      sha: ${{ needs.plan.outputs.sha }}
+      version: ${{ needs.plan.outputs.version }}
+
   publish:
     name: 校验、发布并更新清单
-    needs: [plan, windows, macos, linux, android, android_tv, ios]
+    needs: [plan, windows, macos, linux, android, android_tv, ios, harmonyos]
     if: ${{ always() && needs.plan.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
     runs-on: ubuntu-24.04
     concurrency:

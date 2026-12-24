@@ -2,9 +2,11 @@
 import argparse
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
 APP_DIR = ROOT / "apps" / "harmonyos"
@@ -23,27 +25,20 @@ def find_hvigor():
     raise FileNotFoundError("未找到 hvigorw，请先配置 DEVECO_SDK_HOME 并将命令行工具 bin 加入 PATH")
 
 
-def read_workspace_version():
-    cargo = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
-    in_pkg = False
-    for line in cargo.splitlines():
-        s = line.strip()
-        if s == "[workspace.package]":
-            in_pkg = True
-        elif s.startswith("[") and in_pkg:
-            break
-        elif in_pkg and s.startswith("version"):
-            return s.split("=", 1)[1].strip().strip('"')
-    return "1.1.0"
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=("debug", "release"), default="debug")
     parser.add_argument("--abis", default="arm64-v8a,x86_64")
     parser.add_argument("--require-docs", action="store_true")
     parser.add_argument("--skip-rust", action="store_true")
+    parser.add_argument("--version", help="发布版本号，可带预发布后缀")
     args = parser.parse_args()
+
+    with (ROOT / "Cargo.toml").open("rb") as cargo:
+        base = tomllib.load(cargo)["workspace"]["package"]["version"]
+    version = args.version or base
+    if not re.fullmatch(re.escape(base) + r"(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?", version):
+        parser.error(f"发布版本必须与工作区版本 {base} 一致或仅增加预发布后缀")
 
     if not args.skip_rust:
         subprocess.run(
@@ -70,19 +65,13 @@ def main():
         "--no-daemon",
     ]
     print(" ".join(build_cmd), flush=True)
-    subprocess.run(build_cmd, cwd=APP_DIR, check=True)
+    env = dict(os.environ, SIMPLE_LIVE_HARMONYOS_VERSION=version)
+    subprocess.run(build_cmd, cwd=APP_DIR, env=env, check=True)
 
     out_dir = APP_DIR / "entry" / "build" / "default" / "outputs" / "default"
-    haps = sorted(out_dir.glob("*.hap"))
-    if not haps:
-        raise FileNotFoundError(f"未找到生成的 HAP 文件：{out_dir}")
-    # 优先选择 unsigned 或 signed 对应的目标文件
-    chosen = haps[0]
-    for h in haps:
-        if "unsigned" in h.name:
-            chosen = h
-            break
-    version = read_workspace_version()
+    chosen = out_dir / "entry-default-unsigned.hap"
+    if not chosen.is_file():
+        raise FileNotFoundError(f"未找到未签名 HAP：{chosen}")
     DIST_DIR.mkdir(parents=True, exist_ok=True)
     dest_name = f"simple_live-{version}-harmonyos-universal-{args.mode}.hap"
     dest = DIST_DIR / dest_name

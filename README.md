@@ -94,6 +94,7 @@ Simple Live 桌面版由 AI 使用 Rust 编写。在 Windows x64、macOS（Apple
 | Android 手机和平板 | `*-android-universal.apk` | 正式签名通用包，直接安装（最低 Android 7.0） |
 | Android TV | `*-android-tv-universal.apk` | 正式签名通用包，适配遥控器与盒子（最低 Android 6.0） |
 | iOS（iPhone / iPad） | `*-ios-nosign.ipa` | 未签名 IPA（最低 iOS 17.0），需自行签名或侧载安装 |
+| HarmonyOS（手机、平板、2in1） | `*-harmonyos-nosign.hap` | 未签名双架构 HAP（最低 HarmonyOS 5.0.0），安装前需要自行签名 |
 
 Linux 支持 Wayland 和 X11。安装包以 Ubuntu 24.04 为构建基线，需要兼容的系统库和 PulseAudio 或 PipeWire 的 PulseAudio 服务。各版本的可用附件以发布页为准。原生 Linux 与 WSL2 的使用和构建步骤见 [Linux 构建指南](docs/build.md#linux-x86_64)。
 

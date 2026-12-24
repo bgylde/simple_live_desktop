@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 import runpy
+import shutil
 import struct
 import sys
 from zipfile import BadZipFile, ZipFile
@@ -130,6 +131,8 @@ def check_module_json(raw, expected_version=None):
         "bundle_name": app.get("bundleName"),
         "version_name": ver_name,
         "version_code": ver_code,
+        "build_mode": app.get("buildMode"),
+        "debug": app.get("debug"),
         "device_types": dev_types,
     }
 
@@ -179,7 +182,21 @@ def check_licenses(archive, root):
     return {"files": len(names), "rust": count}
 
 
-def verify(hap_path, expected_version=None, abis=("arm64-v8a", "x86_64"), require_build_info=False, root=ROOT):
+def is_unsigned(archive):
+    # Hvigor 的未签名 HAP 最后一个文件紧接 ZIP 中央目录。签名工具会在两者之间插入签名块。
+    last = max(archive.infolist(), key=lambda entry: entry.header_offset)
+    with Path(archive.filename).open("rb") as stream:
+        stream.seek(last.header_offset + 26)
+        name_len, extra_len = struct.unpack("<HH", stream.read(4))
+        end = stream.tell() + name_len + extra_len + last.compress_size
+    return end == archive.start_dir and not any(
+        name.upper().startswith("META-INF/") and name.upper().endswith((".SF", ".RSA", ".EC", ".DSA"))
+        for name in archive.namelist()
+    )
+
+
+def verify(hap_path, expected_version=None, abis=("arm64-v8a", "x86_64"), require_build_info=False,
+           root=ROOT, *, require_unsigned=False):
     path = Path(hap_path)
     require(path.is_file() and path.stat().st_size > 0, f"HAP 不存在或为空：{path}")
     with ZipFile(path) as archive:
@@ -191,6 +208,9 @@ def verify(hap_path, expected_version=None, abis=("arm64-v8a", "x86_64"), requir
         demo = [n for n in names if n.startswith("resources/rawfile/demo/")]
         require(not demo, f"HAP 不应包含调试样片：{demo}")
         manifest = check_module_json(archive.read("module.json"), expected_version=expected_version)
+        unsigned = is_unsigned(archive)
+        if require_unsigned:
+            require(unsigned, "HAP 含签名或无法确认未签名")
         checked_libs = {}
         for abi in abis:
             for so in ("libentry.so", "libsimple_live_ohos.so"):
@@ -210,11 +230,43 @@ def verify(hap_path, expected_version=None, abis=("arm64-v8a", "x86_64"), requir
         "hap": path.as_posix(),
         "bytes": path.stat().st_size,
         "sha256": sha256,
+        "unsigned": unsigned,
         "manifest": manifest,
         "libs": checked_libs,
         "provenance": provenance,
         "licenses": licenses,
     }
+
+
+def release_metadata(report):
+    manifest = report["manifest"]
+    require(report["unsigned"], "仅允许发布未签名 HAP")
+    require(manifest["build_mode"] == "release" and manifest["debug"] is False, "仅允许发布 Release HAP")
+    for abi in EXPECTED_ELF_MACHINE:
+        require(f"libs/{abi}/libentry.so" in report["libs"], f"发布包缺少架构 {abi}")
+    version = manifest["version_name"]
+    require(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?", version), "发布版本号无效")
+    return {
+        "platform": "harmonyos",
+        "bundle_name": manifest["bundle_name"],
+        "version_name": version,
+        "version_code": manifest["version_code"],
+        "unsigned": True,
+        "abis": list(EXPECTED_ELF_MACHINE),
+        "hap": f"simple_live-{version}-harmonyos-nosign.hap",
+        "sha256": report["sha256"],
+    }
+
+
+def write_release_files(report, directory):
+    meta = release_metadata(report)
+    directory.mkdir(parents=True, exist_ok=True)
+    name = meta["hap"]
+    shutil.copyfile(report["hap"], directory / name)
+    (directory / (name + ".sha256")).write_text(f"{meta['sha256']}  {name}\n", encoding="ascii", newline="\n")
+    (directory / "harmonyos-meta.json").write_text(
+        json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
 
 
 def main():
@@ -223,10 +275,18 @@ def main():
     parser.add_argument("--expected-version")
     parser.add_argument("--abis", default="arm64-v8a,x86_64")
     parser.add_argument("--require-build-info", action="store_true")
+    parser.add_argument("--require-unsigned", action="store_true")
+    parser.add_argument("--release-dir", type=Path, help="严格校验后输出未签名 HAP、SHA-256 和发布元数据")
     args = parser.parse_args()
+    if args.release_dir and not args.expected_version:
+        parser.error("--release-dir 需要 --expected-version")
     abis = tuple(a.strip() for a in args.abis.split(",") if a.strip())
     try:
-        report = verify(args.hap, args.expected_version, abis, args.require_build_info)
+        report = verify(args.hap, args.expected_version, abis,
+                        args.require_build_info or bool(args.release_dir),
+                        require_unsigned=args.require_unsigned or bool(args.release_dir))
+        if args.release_dir:
+            write_release_files(report, args.release_dir)
     except (BadZipFile, OSError, ValueError, KeyError, TypeError, struct.error) as err:
         sys.exit(f"HAP 校验失败：{err}")
     print(json.dumps(report, indent=2, ensure_ascii=False))

@@ -8,9 +8,15 @@ import sys
 import tempfile
 import tomllib
 import unittest
+from zipfile import BadZipFile
+
+if __package__:
+    from .harmonyos import verify as hap
+else:
+    from harmonyos import verify as hap
 
 ROOT = Path(__file__).resolve().parents[1]
-PLATFORMS = ("windows", "macos", "linux", "android", "android-tv", "ios")
+PLATFORMS = ("windows", "macos", "linux", "android", "android-tv", "ios", "harmonyos")
 LABELS = {
     "windows": "Windows x64",
     "macos": "macOS Apple Silicon",
@@ -18,6 +24,7 @@ LABELS = {
     "android": "Android 手机和平板",
     "android-tv": "Android TV",
     "ios": "iOS (iPhone / iPad)",
+    "harmonyos": "HarmonyOS",
 }
 STABLE_VERSION = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 PRE_VERSION = re.compile(
@@ -40,6 +47,7 @@ ASSET_LABELS = {
     "android": [(".apk", "APK")],
     "android-tv": [(".apk", "APK")],
     "ios": [("-nosign.ipa", "IPA（未签名）"), (".ipa", "IPA")],
+    "harmonyos": [("-nosign.hap", "HAP（未签名）")],
 }
 
 
@@ -124,6 +132,16 @@ def read_ios_project_versions(root=ROOT):
     return ver_match[1], int(build_match[1])
 
 
+def harmonyos_version_code(version, root=ROOT):
+    app = json.loads((root / "apps/harmonyos/AppScope/app.json5").read_bytes())["app"]
+    if app["bundleName"] != hap.BUNDLE_NAME or app["versionName"] != version.split("-", 1)[0]:
+        raise ValueError("HarmonyOS AppScope 的 bundleName 或 versionName 与发布配置不一致")
+    code = app["versionCode"]
+    if type(code) is not int or code < 1:
+        raise ValueError("HarmonyOS versionCode 必须为正整数")
+    return code
+
+
 def expected_files(version, platform):
     """返回 (主发布附件映射, 附带校验/源码归档列表)。"""
     if platform == "windows":
@@ -153,6 +171,9 @@ def expected_files(version, platform):
         extras = []
     elif platform == "ios":
         assets = {"arm64": [f"simple_live-{version}-ios-nosign.ipa"]}
+        extras = []
+    elif platform == "harmonyos":
+        assets = {"universal": [f"simple_live-{version}-harmonyos-nosign.hap"]}
         extras = []
     else:
         raise ValueError(f"不支持的平台：{platform}")
@@ -209,10 +230,13 @@ def cmd_plan(args):
         "android": "android" in platforms,
         "android_tv": "android-tv" in platforms,
         "ios": "ios" in platforms,
+        "harmonyos": "harmonyos" in platforms,
         "android_version_code": mobile_code,
         "android_tv_version_code": tv_code,
         "ios_version_code": ios_code,
     }
+    if plan["harmonyos"]:
+        plan["harmonyos_version_code"] = harmonyos_version_code(version)
     if args.github_output:
         lines = []
         for k, v in plan.items():
@@ -276,11 +300,23 @@ def verify_ios_meta(meta_path, version):
     return meta
 
 
+def verify_harmonyos_meta(meta_path, version):
+    meta = json.loads(meta_path.read_bytes())
+    if meta.get("platform") != "harmonyos" or meta.get("bundle_name") != hap.BUNDLE_NAME:
+        raise ValueError("HarmonyOS 平台或包名不符")
+    if meta.get("unsigned") is not True or meta.get("abis") != list(hap.EXPECTED_ELF_MACHINE):
+        raise ValueError("HarmonyOS 产物必须为未签名双架构 HAP")
+    if (meta.get("version_name") != version or type(meta.get("version_code")) is not int
+            or meta["version_code"] != harmonyos_version_code(version)):
+        raise ValueError("HarmonyOS 版本与发布配置不一致")
+    if meta.get("hap") != expected_files(version, "harmonyos")[0]["universal"][0]:
+        raise ValueError("HarmonyOS 产物文件名不符")
+    return meta
+
+
 def verify_artifacts_dir(directory, version, platforms):
     base = Path(directory)
-    upload_files = []
-    android_meta = {}
-    ios_meta = None
+    payload = {"files": [], "android": {}}
     for platform in platforms:
         assets, extras = expected_files(version, platform)
         names = [name for group in assets.values() for name in group] + extras
@@ -289,20 +325,23 @@ def verify_artifacts_dir(directory, version, platforms):
             if not target.is_file() or target.stat().st_size == 0:
                 raise ValueError(f"缺少非空产物：{name}")
             verify_sha256_file(target)
-            upload_files.extend([name, name + ".sha256"])
+            payload["files"].extend([name, name + ".sha256"])
         if platform in ANDROID_PACKAGES:
-            android_meta[platform] = verify_android_meta(base / f"{platform}-meta.json", platform, version)
+            payload["android"][platform] = verify_android_meta(base / f"{platform}-meta.json", platform, version)
         elif platform == "ios":
-            ios_meta = verify_ios_meta(base / "ios-meta.json", version)
-    return upload_files, android_meta, ios_meta
+            payload["ios"] = verify_ios_meta(base / "ios-meta.json", version)
+        elif platform == "harmonyos":
+            meta = verify_harmonyos_meta(base / "harmonyos-meta.json", version)
+            report = hap.verify(base / meta["hap"], version, require_build_info=True, require_unsigned=True)
+            if hap.release_metadata(report) != meta:
+                raise ValueError("HarmonyOS 元数据与 HAP 实际内容不一致")
+            payload["harmonyos"] = meta
+    return payload
 
 
 def cmd_verify_artifacts(args):
     platforms = parse_platforms(args.platforms)
-    upload_files, android_meta, ios_meta = verify_artifacts_dir(args.dir, args.version.strip(), platforms)
-    payload = {"files": upload_files, "android": android_meta}
-    if ios_meta is not None:
-        payload["ios"] = ios_meta
+    payload = verify_artifacts_dir(args.dir, args.version.strip(), platforms)
     print(json.dumps(payload, indent=2, ensure_ascii=False))
 
 
@@ -331,28 +370,22 @@ def merge_manifest_data(existing, version, tag, platforms, notes, meta_dir=None)
             "assets": assets,
         }
         prev = merged["platforms"].get(platform)
-        if platform in ANDROID_PACKAGES:
+        if platform in ANDROID_PACKAGES or platform in ("ios", "harmonyos"):
             if meta_dir is None:
                 raise ValueError(f"合并 {platform} 清单需要提供 --meta-dir")
-            meta = verify_android_meta(Path(meta_dir) / f"{platform}-meta.json", platform, version)
+            meta_path = Path(meta_dir) / f"{platform}-meta.json"
+            if platform == "ios":
+                meta = verify_ios_meta(meta_path, version)
+            elif platform == "harmonyos":
+                meta = verify_harmonyos_meta(meta_path, version)
+            else:
+                meta = verify_android_meta(meta_path, platform, version)
             code = meta["version_code"]
             if prev and prev.get("tag") != tag:
                 prev_code = prev.get("versionCode", 0)
                 if code <= prev_code:
                     raise ValueError(
                         f"{platform} versionCode 必须递增：新值 {code} <= 现有 {prev_code}"
-                    )
-            entry["versionCode"] = code
-        elif platform == "ios":
-            if meta_dir is None:
-                raise ValueError("合并 ios 清单需要提供 --meta-dir")
-            meta = verify_ios_meta(Path(meta_dir) / "ios-meta.json", version)
-            code = meta["version_code"]
-            if prev and prev.get("tag") != tag:
-                prev_code = prev.get("versionCode", 0)
-                if code <= prev_code:
-                    raise ValueError(
-                        f"ios versionCode 必须递增：新值 {code} <= 现有 {prev_code}"
                     )
             entry["versionCode"] = code
         if prev and prev.get("tag") != tag:
@@ -618,8 +651,8 @@ class ReleaseToolTests(unittest.TestCase):
                 }),
                 encoding="utf-8",
             )
-            files, _, _ = verify_artifacts_dir(base, "1.1.0", ["android"])
-            self.assertEqual(len(files), 2)
+            report = verify_artifacts_dir(base, "1.1.0", ["android"])
+            self.assertEqual(len(report["files"]), 2)
             with self.assertRaises(ValueError):
                 verify_artifacts_dir(base, "1.1.0", ["windows"])
 
@@ -650,9 +683,9 @@ class ReleaseToolTests(unittest.TestCase):
                 }),
                 encoding="utf-8",
             )
-            files, _, ios_meta = verify_artifacts_dir(base, "1.1.0", ["ios"])
-            self.assertEqual(files, ["simple_live-1.1.0-ios-nosign.ipa", "simple_live-1.1.0-ios-nosign.ipa.sha256"])
-            self.assertEqual(ios_meta["version_code"], 10100)
+            report = verify_artifacts_dir(base, "1.1.0", ["ios"])
+            self.assertEqual(report["files"], ["simple_live-1.1.0-ios-nosign.ipa", "simple_live-1.1.0-ios-nosign.ipa.sha256"])
+            self.assertEqual(report["ios"]["version_code"], 10100)
 
             stable, _ = initial_manifests()
             merged = merge_manifest_data(stable, "1.1.0", "1.1.0", ["ios"], "iOS 首发", base)
@@ -682,6 +715,43 @@ class ReleaseToolTests(unittest.TestCase):
             )
             with self.assertRaises(ValueError):
                 merge_manifest_data(merged, "1.1.1", "1.1.1", ["ios"], "bad code", base)
+
+    def test_harmonyos_manifest_and_release_notes(self):
+        app = json.loads((ROOT / "apps/harmonyos/AppScope/app.json5").read_bytes())["app"]
+        version = app["versionName"] + "-beta.1"
+        code = harmonyos_version_code(version)
+        name = f"simple_live-{version}-harmonyos-nosign.hap"
+        meta = {
+            "platform": "harmonyos",
+            "bundle_name": "com.simple_live.app",
+            "version_name": version,
+            "version_code": code,
+            "unsigned": True,
+            "abis": ["arm64-v8a", "x86_64"],
+            "hap": name,
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            path = base / "harmonyos-meta.json"
+            for change in ({"unsigned": False}, {"version_code": code + 1}, {"version_name": "0.0.0"},
+                           {"abis": ["x86_64"]}, {"bundle_name": "invalid"}, {"hap": "other.hap"}):
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    path.write_text(json.dumps({**meta, **change}), encoding="utf-8")
+                    verify_harmonyos_meta(path, version)
+            path.write_text(json.dumps(meta), encoding="utf-8")
+            _, beta = initial_manifests()
+            merged = merge_manifest_data(beta, version, version, ["harmonyos"], "鸿蒙", base)
+            entry = merged["platforms"]["harmonyos"]
+            self.assertEqual(entry["versionCode"], code)
+            self.assertEqual(entry["assets"], {"universal": [name]})
+            self.assertEqual(merged["platforms"]["android"], beta["platforms"]["android"])
+            text = render_release_notes(merged, ["harmonyos"], version, "owner/repo", prerelease=True)
+            self.assertIn("HAP（未签名）", text)
+            self.assertIn(f"releases/download/{version}/{name}", text)
+            self.assertEqual(merged, merge_manifest_data(merged, version, version, ["harmonyos"], "鸿蒙", base))
+            entry.update(tag="0.0.1", version="0.0.1")
+            with self.assertRaisesRegex(ValueError, "versionCode"):
+                merge_manifest_data(merged, version, version, ["harmonyos"], "版本码未递增", base)
 
     def test_render_notes_highlights_updated_and_links_each_platform_tag(self):
         stable, _ = initial_manifests()
@@ -758,7 +828,7 @@ def main():
     args = parser.parse_args()
     try:
         args.func(args)
-    except (OSError, ValueError, KeyError, json.JSONDecodeError) as error:
+    except (OSError, ValueError, KeyError, BadZipFile) as error:
         sys.exit(f"发布工具失败：{error}")
 
 

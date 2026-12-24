@@ -47,11 +47,12 @@ def make_elf64(machine, soname=None, needed=()):
     return bytes(header) + ph_load + ph_dyn + bytes(strtab) + dyn_bytes
 
 
-def make_hap(path, root, version="1.1.0", include_demo=False, bad_needed=None):
+def make_hap(path, root, version="1.1.0", include_demo=False, bad_needed=None, *, debug=False, signed=False):
     lock_bytes = (root / "Cargo.lock").read_bytes()
     with ZipFile(path, "w") as z:
         z.writestr("module.json", json.dumps({
-            "app": {"bundleName": "com.simple_live.app", "versionName": version, "versionCode": 10100},
+            "app": {"bundleName": "com.simple_live.app", "versionName": version, "versionCode": 10100,
+                    "debug": debug, "buildMode": "debug" if debug else "release"},
             "module": {"deviceTypes": ["phone", "tablet", "2in1"]},
         }))
         z.writestr("ets/modules.abc", b"abc")
@@ -81,9 +82,42 @@ def make_hap(path, root, version="1.1.0", include_demo=False, bad_needed=None):
         z.writestr("resources/rawfile/licenses/rust/Cargo.lock", lock_bytes)
         if include_demo:
             z.writestr("resources/rawfile/demo/sample.flv", b"FLV")
+        if signed:
+            block = b"<hap sign block>" + struct.pack("<I", 3)
+            z.fp.write(block)
+            z.start_dir += len(block)
 
 
 class VerifyHarmonyOsTest(unittest.TestCase):
+    def test_release_files_and_rejection_of_signed_or_debug_build(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("Cargo.lock", "LICENSE", "THIRD_PARTY_NOTICES.md"):
+                (root / name).write_bytes(b"fixture")
+            source = root / "entry-default-unsigned.hap"
+            version = "1.1.0-beta.1"
+            make_hap(source, root, version)
+            report = verify.verify(source, version, root=root, require_unsigned=True)
+            out = root / "out"
+            verify.write_release_files(report, out)
+            meta = json.loads((out / "harmonyos-meta.json").read_bytes())
+            name = "simple_live-1.1.0-beta.1-harmonyos-nosign.hap"
+            self.assertEqual(meta["hap"], name)
+            self.assertEqual(meta["abis"], ["arm64-v8a", "x86_64"])
+            self.assertTrue(meta["unsigned"])
+            self.assertEqual(source.read_bytes(), (out / name).read_bytes())
+            self.assertEqual((out / (name + ".sha256")).read_text(), f"{meta['sha256']}  {name}\n")
+            with self.assertRaisesRegex(ValueError, "versionName"):
+                verify.verify(source, "1.1.0", root=root)
+            with self.assertRaisesRegex(ValueError, "x86_64"):
+                verify.release_metadata(verify.verify(source, abis=("arm64-v8a",), root=root))
+            make_hap(source, root, debug=True)
+            with self.assertRaisesRegex(ValueError, "Release"):
+                verify.release_metadata(verify.verify(source, root=root))
+            make_hap(source, root, signed=True)
+            with self.assertRaisesRegex(ValueError, "签名"):
+                verify.verify(source, root=root, require_unsigned=True)
+
     def test_valid_hap_and_demo_rejection(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
