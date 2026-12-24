@@ -1,6 +1,5 @@
 package org.simplelive.tv
 
-import android.app.AlertDialog
 import java.io.File
 import org.simplelive.bridge.Library
 import uniffi.simple_live_ffi.Collection as Kind
@@ -15,7 +14,7 @@ internal class LegacyTvMigration(
     private val directory: File = File(host.applicationInfo.dataDir, "app_flutter"),
     private val changed: (Kind?) -> Unit
 ) {
-    internal var visibleDialog: AlertDialog? = null
+    internal var visibleDialog: TvModal? = null
         private set
     private var pending: LegacyTvPlan? = null
 
@@ -27,33 +26,45 @@ internal class LegacyTvMigration(
         active?.dismiss()
     }
 
-    private fun show(builder: AlertDialog.Builder): AlertDialog {
+    private fun show(dialog: TvModal): TvModal {
         val previous = visibleDialog
-        val dialog = builder.create()
         visibleDialog = dialog
         previous?.dismiss()
         dialog.setOnDismissListener { if (visibleDialog === dialog) stop() }
         dialog.show()
-        dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.requestFocus()
         return dialog
     }
 
-    private fun message(title: String, body: String) {
-        show(AlertDialog.Builder(host).setTitle(title).setMessage(body).setNegativeButton("关闭", null))
+    private fun message(title: String, body: String, tone: TvConfirmModal.Tone = TvConfirmModal.Tone.NORMAL) {
+        show(
+            TvConfirmModal(
+                host = host,
+                title = title,
+                message = body,
+                negativeText = "关闭",
+                tone = tone,
+            )
+        )
     }
 
-    private fun active(dialog: AlertDialog) = visibleDialog === dialog && dialog.isShowing
+    private fun active(dialog: TvModal) = visibleDialog === dialog && dialog.isShowing
 
     fun preview() {
         stop()
-        val reading = show(AlertDialog.Builder(host).setTitle("从旧版 TV 迁移")
-            .setMessage("正在读取本机旧版列表…").setNegativeButton("取消", null))
+        val reading = show(TvBusyModal(host, "从旧版 TV 迁移", "正在读取本机旧版列表…", cancellable = true))
         library.run({ it.previewLegacyTv(directory.path) }, { error ->
             if (active(reading)) {
                 if (error is LiveException.NotFound) {
-                    message("未找到旧版 TV 列表", "仅能读取同一应用覆盖升级后保留的数据。跨设备可使用局域网同步或备份导入。")
+                    message(
+                        "未找到旧版 TV 列表",
+                        "仅能读取同一应用覆盖升级后保留的数据。跨设备可使用局域网同步或备份导入。",
+                    )
                 } else {
-                    message("无法读取旧版列表", "文件不完整、格式不兼容或存储不可用。未更改任何列表，旧版文件已保留。")
+                    message(
+                        "无法读取旧版列表",
+                        "文件不完整、格式不兼容或存储不可用。未更改任何列表，旧版文件已保留。",
+                        tone = TvConfirmModal.Tone.WARNING,
+                    )
                 }
             }
         }, { it.plan.close() }) { summary ->
@@ -72,10 +83,22 @@ internal class LegacyTvMigration(
             message("没有可合并的记录", text)
         } else {
             pending = plan
-            show(AlertDialog.Builder(host).setTitle("旧版 TV · 迁移预览").setMessage(text)
-                .setNegativeButton("取消", null)
-                .setPositiveButton("合并 $total 项") { dialog, _ ->
-                    if (dialog === visibleDialog && pending === plan) {
+            val stats = listOf(
+                TvPreviewModal.StatCard("关注", favorites.toString(), sky),
+                TvPreviewModal.StatCard("历史", (history + updatedHistory).toString(), 0xff62e2b4.toInt()),
+                TvPreviewModal.StatCard("屏蔽词", keywords.toString(), sky),
+                TvPreviewModal.StatCard("跳过/不支持", (skipped + unsupported).toString(), secondary),
+            )
+            lateinit var modal: TvPreviewModal
+            modal = TvPreviewModal(
+                host = host,
+                title = "旧版 TV · 迁移预览",
+                stats = stats,
+                message = text,
+                positiveText = "合并 $total 项",
+                negativeText = "取消",
+                onPositive = {
+                    if (modal === visibleDialog && pending === plan) {
                         pending = null
                         val affected = when {
                             favorites > 0 && history + updatedHistory > 0 -> null
@@ -85,19 +108,29 @@ internal class LegacyTvMigration(
                         }
                         merge(plan, affected)
                     }
-                })
+                },
+            )
+            show(modal)
         }
     }
 
     private fun merge(plan: LegacyTvPlan, affected: Kind?) {
-        val writing = show(AlertDialog.Builder(host).setTitle("正在合并列表").setCancelable(false))
-        // 确认后由后台任务独占句柄。Activity 离开前台时仅丢弃结果对话框。
+        val writing = show(TvBusyModal(host, "正在合并列表", "正在写入本地数据库，请勿退出…", cancellable = false))
         library.run({ db -> plan.use { db.mergeLegacyTv(it) } }, {
-            if (active(writing)) message("迁移未完成", "列表已变化或存储不可用。请重新预览，本次未写入任何记录。")
+            if (active(writing)) {
+                message(
+                    "迁移未完成",
+                    "列表已变化或存储不可用。请重新预览，本次未写入任何记录。",
+                    tone = TvConfirmModal.Tone.WARNING,
+                )
+            }
         }) { count ->
             if (count > 0) changed(affected)
             if (active(writing)) {
-                message("已合并 $count 项", "如需还原，请在设置中选择「局域网同步与导入」→「撤销上次列表更改」。")
+                message(
+                    "已合并 $count 项",
+                    "如需还原，请在顶部「同步」栏目选择「撤销上次同步或导入」。",
+                )
             }
         }
     }

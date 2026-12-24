@@ -1,27 +1,11 @@
 package org.simplelive.android
 
-import android.app.AlertDialog
+import android.app.Dialog
 import android.content.ActivityNotFoundException
 import android.content.pm.PackageManager
 import android.content.res.Configuration
-import android.os.Build
-import android.text.InputFilter
-import android.text.InputType
-import android.text.method.PasswordTransformationMethod
-import android.view.KeyEvent
-import android.view.View
-import android.view.WindowManager
-import android.view.inputmethod.EditorInfo
-import android.view.inputmethod.InputMethodManager
-import android.widget.EditText
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.TextView
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import org.simplelive.bridge.Library
@@ -78,12 +62,13 @@ internal class WebDav(
     private val library: Library,
     private val transport: DavTransport = NativeDav,
     private val onUploaded: () -> Unit = {},
+    private val dialogHost: SyncDialogHost = PlatformSyncDialogHost(host),
     private val onChanged: (Kind?) -> Unit = {},
 ) {
     private val television = webDavUsesRemote(host.resources.configuration.uiMode, host.packageManager::hasSystemFeature)
     private val request = RequestSlot()
-    private var dialog: AlertDialog? = null
-    internal val visibleDialog get() = dialog
+    private var handle: SyncDialogHandle? = null
+    internal val visibleDialog: Dialog? get() = handle?.takeIf { it.isShowing }?.dialog
     @Volatile private var generation = 0
 
     private var saving: ListBackup? = null
@@ -120,41 +105,34 @@ internal class WebDav(
         })
     }
 
-    private fun show(builder: AlertDialog.Builder, initialFocus: View? = null, release: () -> Unit = {}): AlertDialog {
-        val previous = dialog
-        val next = builder.create()
-        dialog = next
+    private fun present(create: (onDismiss: () -> Unit) -> SyncDialogHandle): SyncDialogHandle {
+        val previous = handle
+        handle = null
         previous?.dismiss()
-        next.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        if (television && initialFocus != null) {
-            next.window?.setSoftInputMode(
-                WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN or
-                    WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
-            )
+        lateinit var next: SyncDialogHandle
+        next = create {
+            if (handle === next) stop()
         }
-        next.setOnCancelListener { if (dialog === next) stop() }
-        next.setOnDismissListener {
-            release()
-            if (dialog === next) stop()
-        }
-        next.show()
-        when {
-            initialFocus != null -> initialFocus.requestFocus()
-            next.listView != null -> next.listView.requestFocus()
-            else -> next.getButton(AlertDialog.BUTTON_NEGATIVE)?.requestFocus()
-        }
+        handle = next
         return next
     }
 
     private fun busy(message: String, cancellable: Boolean = true) {
-        val builder = AlertDialog.Builder(host).setMessage(message).setCancelable(cancellable)
-        if (cancellable) builder.setNegativeButton("取消") { _, _ -> stop() }
-        show(builder)
+        present { release ->
+            dialogHost.showBusy(
+                title = message,
+                message = "",
+                cancellable = cancellable,
+                secure = true,
+                onCancel = { stop() },
+                onDismiss = release,
+            )
+        }
     }
 
     private fun finish(message: String) {
         stop()
-        Toast.makeText(host, message, Toast.LENGTH_LONG).show()
+        dialogHost.notify(message, long = true)
     }
 
     private fun failed(error: Throwable) = finish(
@@ -258,16 +236,20 @@ internal class WebDav(
                         finish(result.report.summary)
                     }
                     is DavSyncResultFfi.NeedsLegacyExtraConfirm -> {
-                        show(
-                            AlertDialog.Builder(host)
-                                .setTitle("旧版备份含额外文件")
-                                .setMessage(result.note)
-                                .setNegativeButton("取消", null)
-                                .setNeutralButton("另存远端原件") { _, _ -> downloadZip() }
-                                .setPositiveButton("继续并升级") { _, _ ->
-                                    syncNow(mode, allowLegacyExtras = true)
-                                }
-                        )
+                        present { release ->
+                            dialogHost.showConfirm(
+                                title = "旧版备份含额外文件",
+                                message = result.note,
+                                positiveText = "继续并升级",
+                                negativeText = "取消",
+                                neutralText = "另存远端原件",
+                                warning = true,
+                                secure = true,
+                                onPositive = { syncNow(mode, allowLegacyExtras = true) },
+                                onNeutral = { downloadZip() },
+                                onDismiss = release,
+                            )
+                        }
                     }
                 }
             }
@@ -278,33 +260,41 @@ internal class WebDav(
         if (host.isFinishing || host.isDestroyed) return
         val cfg = WebDavStore.load(host)
         if (!cfg.configured) return form()
-        show(
-            AlertDialog.Builder(host)
-                .setTitle(if (push) "用本机覆盖云端？" else "用云端覆盖本机？")
-                .setMessage(
-                    if (push) "远端备份将被替换为本机当前数据。"
-                    else "本机独有记录将被移除（完成后可撤销）。"
-                )
-                .setNegativeButton("取消", null)
-                .setPositiveButton("确认覆盖") { _, _ ->
+        present { release ->
+            dialogHost.showConfirm(
+                title = if (push) "用本机覆盖云端？" else "用云端覆盖本机？",
+                message = if (push) "远端备份将被替换为本机当前数据。"
+                else "本机独有记录将被移除（完成后可撤销）。",
+                positiveText = "确认覆盖",
+                negativeText = "取消",
+                danger = true,
+                secure = true,
+                onPositive = {
                     syncNow(if (push) DavSyncModeFfi.PUSH_OVERWRITE else DavSyncModeFfi.PULL_OVERWRITE, true)
-                }
-        )
+                },
+                onDismiss = release,
+            )
+        }
     }
 
     fun confirmClear() {
         if (host.isFinishing || host.isDestroyed) return
-        show(
-            AlertDialog.Builder(host)
-                .setTitle("清除 WebDAV 配置？")
-                .setMessage("仅清除本机保存的地址与加密凭据，远端备份不受影响。")
-                .setNegativeButton("取消", null)
-                .setPositiveButton("清除") { _, _ ->
+        present { release ->
+            dialogHost.showConfirm(
+                title = "清除 WebDAV 配置？",
+                message = "仅清除本机保存的地址与加密凭据，远端备份不受影响。",
+                positiveText = "清除",
+                negativeText = "取消",
+                danger = true,
+                secure = true,
+                onPositive = {
                     WebDavStore.clear(host)
                     onUploaded()
                     finish("已清除 WebDAV 配置")
-                }
-        )
+                },
+                onDismiss = release,
+            )
+        }
     }
 
     fun menu(parent: (() -> Unit)?) {
@@ -312,7 +302,7 @@ internal class WebDav(
         stop()
         val cfg = WebDavStore.load(host)
         val items = if (cfg.configured) {
-            arrayOf(
+            listOf(
                 "立即双向同步",
                 "用本机覆盖云端",
                 "用云端覆盖本机",
@@ -325,11 +315,15 @@ internal class WebDav(
                 "撤销上次同步或导入",
             )
         } else {
-            arrayOf("配置 WebDAV", "导出本机列表 ZIP", "撤销上次同步或导入")
+            listOf("配置 WebDAV", "导出本机列表 ZIP", "撤销上次同步或导入")
         }
-        val menu = show(
-            AlertDialog.Builder(host).setTitle("WebDAV 与备份")
-                .setItems(items) { _, index ->
+        val menuHandle = present { release ->
+            dialogHost.showChoices(
+                title = "WebDAV 与备份",
+                items = items,
+                negativeText = "返回",
+                secure = true,
+                onSelect = { index ->
                     if (!cfg.configured) {
                         when (index) {
                             0 -> form()
@@ -345,12 +339,12 @@ internal class WebDav(
                             4 -> {
                                 WebDavStore.setAutoOptions(host, !cfg.autoOnStart, cfg.autoOnChange)
                                 onUploaded()
-                                Toast.makeText(host, "已更新启动自动同步", Toast.LENGTH_SHORT).show()
+                                dialogHost.notify("已更新启动自动同步")
                             }
                             5 -> {
                                 WebDavStore.setAutoOptions(host, cfg.autoOnStart, !cfg.autoOnChange)
                                 onUploaded()
-                                Toast.makeText(host, "已更新变更自动同步", Toast.LENGTH_SHORT).show()
+                                dialogHost.notify("已更新变更自动同步")
                             }
                             6 -> form()
                             7 -> confirmClear()
@@ -358,10 +352,12 @@ internal class WebDav(
                             9 -> confirmUndo()
                         }
                     }
-                }.setNegativeButton("返回", null)
-        )
-        menu.restoreParentOnCancel(parent) {
-            if (dialog !== menu) false else {
+                },
+                onDismiss = release,
+            )
+        }
+        menuHandle.restoreParentOnCancel(parent) {
+            if (handle !== menuHandle) false else {
                 stop()
                 true
             }
@@ -369,106 +365,64 @@ internal class WebDav(
     }
 
     private fun confirmUndo() {
-        show(
-            AlertDialog.Builder(host).setTitle("撤销上次同步或导入？")
-                .setMessage("恢复最近一次同步或列表导入前的本机状态。")
-                .setNegativeButton("取消", null)
-                .setPositiveButton("撤销") { _, _ ->
+        present { release ->
+            dialogHost.showConfirm(
+                title = "撤销上次同步或导入？",
+                message = "恢复最近一次同步或列表导入前的本机状态。",
+                positiveText = "撤销",
+                negativeText = "取消",
+                warning = true,
+                secure = true,
+                onPositive = {
                     busy("正在撤销…", cancellable = false)
                     val token = generation
                     library.run({ it.undo() }, { if (token == generation) failed(it) }) {
                         if (it > 0) onChanged(null)
                         if (token == generation) finish(if (it > 0) "已还原 $it 项" else "没有可还原的记录")
                     }
-                }
-        )
+                },
+                onDismiss = release,
+            )
+        }
     }
 
     private fun form() {
         val current = WebDavStore.load(host)
-        val panel = LinearLayout(host).apply {
-            orientation = LinearLayout.VERTICAL
-            val margin = (20 * resources.displayMetrics.density).toInt()
-            setPadding(margin, margin / 2, margin, 0)
-            isSaveEnabled = false
-            isSaveFromParentEnabled = false
-            if (Build.VERSION.SDK_INT >= 26) importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
-            if (Build.VERSION.SDK_INT >= 30) importantForContentCapture = View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS
-        }
-        fun input(label: String, variation: Int, limit: Int, initial: String = "") = EditText(host).apply {
-            id = View.generateViewId()
-            hint = label
-            isSingleLine = true
-            inputType = InputType.TYPE_CLASS_TEXT or variation or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-            imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN or
-                (if (variation == InputType.TYPE_TEXT_VARIATION_PASSWORD) EditorInfo.IME_ACTION_DONE else EditorInfo.IME_ACTION_NEXT)
-            if (Build.VERSION.SDK_INT >= 26) imeOptions = imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
-            filters = arrayOf(InputFilter.LengthFilter(limit))
-            isSaveEnabled = false
-            if (initial.isNotEmpty()) setText(initial)
-            if (television) {
-                showSoftInputOnFocus = false
-                setOnClickListener {
-                    requestFocus()
-                    host.getSystemService(InputMethodManager::class.java)?.showSoftInput(this, 0)
-                }
-            }
-            panel.addView(this)
-        }
-        val url = input("HTTPS 地址或内网 HTTP（如 http://192.168.1.10:5244）", InputType.TYPE_TEXT_VARIATION_URI, 4096, current.url)
-        val user = input("用户名（匿名留空）", InputType.TYPE_TEXT_VARIATION_NORMAL, 1024, current.username)
-        val password = input("密码（加密保存）", InputType.TYPE_TEXT_VARIATION_PASSWORD, 4096).apply {
-            transformationMethod = PasswordTransformationMethod.getInstance()
-        }
-        panel.addView(TextView(host).apply {
-            text = "支持 HTTPS 地址或局域网内网 HTTP 地址。根目录默认读写 simple_live_app/backup.zip，密码加密保存在本机。"
-        })
-        val form = show(
-            AlertDialog.Builder(host).setTitle("配置 WebDAV")
-                .setView(ScrollView(host).apply { addView(panel) })
-                .setNegativeButton("取消", null)
-                .setPositiveButton("测试并保存", null),
-            initialFocus = url,
-        ) {
-            password.text.clear()
-            user.text.clear()
-            url.text.clear()
-        }
-        val saveBtn = form.getButton(AlertDialog.BUTTON_POSITIVE)
-        fun vertical(top: View, bottom: View) {
-            top.nextFocusDownId = bottom.id
-            bottom.nextFocusUpId = top.id
-        }
-        vertical(url, user)
-        vertical(user, password)
-        vertical(password, saveBtn)
-        if (television) remoteNavigation(form)
-        saveBtn.setOnClickListener {
-            if (dialog !== form || !form.isShowing) return@setOnClickListener
-            val address = url.text.toString().trim()
-            val name = user.text.toString().trim()
-            fun reject(field: EditText, message: String) {
-                field.requestFocus()
-                field.error = message
-            }
-            if (address.isEmpty()) return@setOnClickListener reject(url, "请输入 WebDAV 地址")
-            if (name.isEmpty() && password.text.isNotEmpty()) {
-                return@setOnClickListener reject(user, "匿名访问请同时清空用户名和密码")
-            }
-            if (name.isNotEmpty() && password.text.isEmpty()) {
-                return@setOnClickListener reject(password, "请输入密码")
-            }
-            val encoded = Charsets.UTF_8.encode(CharBuffer.wrap(password.text))
-            val secret = try {
-                if (encoded.remaining() > 4096) return@setOnClickListener reject(password, "密码过长")
-                ByteArray(encoded.remaining()).also { encoded.get(it) }
-            } finally {
-                if (encoded.hasArray()) encoded.array().fill(0)
-            }
-            password.text.clear()
-            user.text.clear()
-            url.text.clear()
-            testAndSave(address, name, secret)
+        present { release ->
+            dialogHost.showWebDavForm(
+                initialUrl = current.url,
+                initialUser = current.username,
+                television = television,
+                onValidateAndSubmit = { rawAddress, rawUser, passwordChars, reject ->
+                    val address = rawAddress.trim()
+                    val name = rawUser.trim()
+                    if (address.isEmpty()) {
+                        reject(0, "请输入 WebDAV 地址")
+                        return@showWebDavForm false
+                    }
+                    if (name.isEmpty() && passwordChars.isNotEmpty()) {
+                        reject(1, "匿名访问请同时清空用户名和密码")
+                        return@showWebDavForm false
+                    }
+                    if (name.isNotEmpty() && passwordChars.isEmpty()) {
+                        reject(2, "请输入密码")
+                        return@showWebDavForm false
+                    }
+                    val encoded = Charsets.UTF_8.encode(CharBuffer.wrap(passwordChars))
+                    val secret = try {
+                        if (encoded.remaining() > 4096) {
+                            reject(2, "密码过长")
+                            return@showWebDavForm false
+                        }
+                        ByteArray(encoded.remaining()).also { encoded.get(it) }
+                    } finally {
+                        if (encoded.hasArray()) encoded.array().fill(0)
+                    }
+                    testAndSave(address, name, secret)
+                    true
+                },
+                onDismiss = release,
+            )
         }
     }
 
@@ -494,29 +448,6 @@ internal class WebDav(
         }
     }
 
-    private fun remoteNavigation(form: AlertDialog) {
-        form.setOnKeyListener { _, key, event ->
-            val current = form.currentFocus ?: return@setOnKeyListener false
-            if (ViewCompat.getRootWindowInsets(current)?.isVisible(WindowInsetsCompat.Type.ime()) == true)
-                return@setOnKeyListener false
-            when (key) {
-                KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
-                    if (event.action == KeyEvent.ACTION_DOWN) {
-                        val target = if (key == KeyEvent.KEYCODE_DPAD_UP) current.nextFocusUpId else current.nextFocusDownId
-                        if (target != View.NO_ID) form.findViewById<View>(target)?.requestFocus()
-                    }
-                    true
-                }
-                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
-                    if (current !is EditText) return@setOnKeyListener false
-                    if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) current.performClick()
-                    true
-                }
-                else -> false
-            }
-        }
-    }
-
     private fun save(make: (LiveLibrary) -> ListBackup) {
         busy("正在打包列表…")
         val token = generation
@@ -537,8 +468,8 @@ internal class WebDav(
     fun stop() {
         generation++
         request.cancel()
-        val current = dialog
-        dialog = null
+        val current = handle
+        handle = null
         current?.dismiss()
     }
 }

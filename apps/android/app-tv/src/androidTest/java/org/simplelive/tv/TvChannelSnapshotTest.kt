@@ -214,11 +214,11 @@ class TvChannelSnapshotTest {
             cleared()
             assertEquals(rows.getValue(3), room())
         }
-        await("快捷设置未获得窗口焦点") { screen.dialogs.visibleDialog?.listView?.hasWindowFocus() == true }
-        // 弹窗接管松键，原窗口不会再收到该事件。
+        await("快捷设置未获得焦点") { screen.drawers.isOpen && screen.drawers.side == WatchDrawerHost.Side.RIGHT }
+        // 抽屉消费返回键，关闭后焦点回到播放页。
         inst.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         await("关闭快捷设置没有回到播放页") {
-            host.hasWindowFocus() && screen.dialogs.visibleDialog == null && screen.isFocused
+            host.hasWindowFocus() && !screen.drawers.isOpen && screen.dialogs.visibleDialog == null && screen.isFocused
         }
         ui {
             press(down, 2)

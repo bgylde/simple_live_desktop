@@ -1,11 +1,12 @@
 package org.simplelive.tv
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.StateListDrawable
 import android.text.TextUtils
 import android.view.Gravity
@@ -21,6 +22,13 @@ internal const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
 internal val ink = 0xff0a1321.toInt()
 internal val secondary = 0xffa7b9d2.toInt()
 internal val sky = 0xff67d5ff.toInt()
+internal val panelBg = 0xff0f1e33.toInt()
+internal val panelSurface = 0xff162740.toInt()
+internal val panelBorder = 0xff284366.toInt()
+internal val drawerBg = 0xeb0b1729.toInt()
+internal val dangerTint = 0xffff6b7a.toInt()
+internal val warnTint = 0xffffc857.toInt()
+
 internal val sites = linkedMapOf(
     "bilibili" to "哔哩哔哩", "douyu" to "斗鱼", "huya" to "虎牙", "douyin" to "抖音"
 )
@@ -37,10 +45,10 @@ internal val RoomInfo.key get() = "$site:$id"
 internal val RoomInfo.name get() = anchor.ifBlank { "${sites[site]} · $id" }
 
 internal fun Context.dp(value: Int) = (resources.displayMetrics.density * value + .5f).toInt()
-internal fun Context.box(color: Int, radius: Int = 10, border: Int = 0) = GradientDrawable().apply {
+internal fun Context.box(color: Int, radius: Int = 10, border: Int = 0, strokeDp: Int = 2) = GradientDrawable().apply {
     cornerRadius = dp(radius).toFloat()
     setColor(color)
-    if (border != 0) setStroke(dp(2), border)
+    if (border != 0) setStroke(dp(strokeDp), border)
 }
 
 internal fun Context.label(value: String, size: Int = 15, tint: Int = Color.WHITE, bold: Boolean = false) =
@@ -60,6 +68,15 @@ internal fun Context.column() = LinearLayout(this).apply { orientation = LinearL
 internal fun LinearLayout.spacer() = addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
 internal fun LinearLayout.gap(n: Int) = addView(View(context), context.dp(n), context.dp(n))
 
+internal fun Context.siteIconDrawable(site: String, sizeDp: Int = 20): android.graphics.drawable.Drawable {
+    val image = getDrawable(logo(site))!!.mutate()
+    val icon = if (site == "bilibili") LayerDrawable(
+        arrayOf(box(Color.WHITE, 5), image)
+    ) else image
+    icon.setBounds(0, 0, dp(sizeDp), dp(sizeDp))
+    return icon
+}
+
 internal fun Context.action(title: String, compact: Boolean = false, click: () -> Unit) =
     label(title, if (compact) 14 else 16, bold = true).apply {
         gravity = Gravity.CENTER
@@ -71,12 +88,102 @@ internal fun Context.action(title: String, compact: Boolean = false, click: () -
             addState(intArrayOf(android.R.attr.state_selected), box(0xff1c4866.toInt(), 9))
             addState(intArrayOf(), box(if (compact) 0xff1a2b41.toInt() else Color.TRANSPARENT, 9))
         }
-        setTextColor(android.content.res.ColorStateList(
+        setTextColor(ColorStateList(
             arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf(android.R.attr.state_selected), intArrayOf()),
             intArrayOf(ink, sky, if (compact) Color.WHITE else secondary)
         ))
         setOnClickListener { click() }
     }
+
+internal fun Context.modalButton(
+    title: String,
+    primary: Boolean = false,
+    danger: Boolean = false,
+    click: () -> Unit,
+) = label(title, 15, bold = true).apply {
+    gravity = Gravity.CENTER
+    isFocusable = true
+    minHeight = dp(42)
+    minWidth = dp(92)
+    setPadding(dp(18), dp(8), dp(18), dp(8))
+    val normalBg = when {
+        danger -> 0xff46202a.toInt()
+        primary -> 0xff1c4f73.toInt()
+        else -> 0xff1b2e47.toInt()
+    }
+    val normalStroke = when {
+        danger -> dangerTint
+        primary -> sky
+        else -> panelBorder
+    }
+    val normalText = when {
+        danger -> dangerTint
+        primary -> Color.WHITE
+        else -> secondary
+    }
+    background = StateListDrawable().apply {
+        addState(intArrayOf(-android.R.attr.state_enabled), box(0xff132033.toInt(), 9, 0xff22334a.toInt(), 1))
+        addState(intArrayOf(android.R.attr.state_focused), box(Color.WHITE, 9))
+        addState(intArrayOf(android.R.attr.state_pressed), box(0xffc9eeff.toInt(), 9))
+        addState(intArrayOf(), box(normalBg, 9, normalStroke, 1))
+    }
+    setTextColor(ColorStateList(
+        arrayOf(
+            intArrayOf(-android.R.attr.state_enabled),
+            intArrayOf(android.R.attr.state_focused),
+            intArrayOf(android.R.attr.state_pressed),
+            intArrayOf(),
+        ),
+        intArrayOf(0xff5a6f8a.toInt(), ink, ink, normalText),
+    ))
+    setOnClickListener { click() }
+}
+
+/** 非 Checkable 的视觉开关胶囊，兼容遥控器焦点和无单选/复选控件约束。 */
+internal fun Context.switchPill(checked: Boolean, focusedParent: Boolean = false) =
+    label(if (checked) "开" else "关", 12, bold = true).apply {
+        gravity = Gravity.CENTER
+        minWidth = dp(46)
+        minHeight = dp(24)
+        setPadding(dp(10), dp(2), dp(10), dp(2))
+        updateSwitchPill(this, checked, focusedParent)
+    }
+
+internal fun updateSwitchPill(view: TextView, checked: Boolean, focusedParent: Boolean) {
+    val ctx = view.context
+    view.text = if (checked) "开" else "关"
+    when {
+        checked && focusedParent -> {
+            view.background = ctx.box(0xff0f658d.toInt(), 12)
+            view.setTextColor(Color.WHITE)
+        }
+        !checked && focusedParent -> {
+            view.background = ctx.box(0xffd7e2f0.toInt(), 12)
+            view.setTextColor(0xff354962.toInt())
+        }
+        checked -> {
+            view.background = ctx.box(0xff175f83.toInt(), 12, sky, 1)
+            view.setTextColor(Color.WHITE)
+        }
+        else -> {
+            view.background = ctx.box(0xff122033.toInt(), 12, panelBorder, 1)
+            view.setTextColor(secondary)
+        }
+    }
+}
+
+internal fun Context.styledInput(hintText: String): EditText = EditText(this).apply {
+    hint = hintText
+    setHintTextColor(0xff7289a8.toInt())
+    setTextColor(Color.WHITE)
+    textSize = 15f
+    setPadding(dp(14), dp(10), dp(14), dp(10))
+    minHeight = dp(44)
+    background = StateListDrawable().apply {
+        addState(intArrayOf(android.R.attr.state_focused), box(0xff142842.toInt(), 10, sky, 2))
+        addState(intArrayOf(), box(0xff102035.toInt(), 10, panelBorder, 1))
+    }
+}
 
 internal fun Context.iconAction(title: String, icon: Int, click: () -> Unit) =
     ImageButton(this).apply {
@@ -85,7 +192,7 @@ internal fun Context.iconAction(title: String, icon: Int, click: () -> Unit) =
         setImageResource(icon)
         setPadding(dp(8), dp(8), dp(8), dp(8))
         scaleType = ImageView.ScaleType.FIT_CENTER
-        imageTintList = android.content.res.ColorStateList(
+        imageTintList = ColorStateList(
             arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf(android.R.attr.state_selected), intArrayOf()),
             intArrayOf(ink, sky, Color.WHITE)
         )
@@ -100,9 +207,9 @@ internal fun Context.iconAction(title: String, icon: Int, click: () -> Unit) =
 internal fun Activity.pick(title: String, items: List<String>, selected: Int = -1, choose: (Int) -> Unit) =
     TvDialogs(this).pick(title, items, selected, choose)
 
-/** 播放器在定时退出时需要一起关闭独立的窗口，包括延迟读完屏蔽词后才创建的窗口。 */
+/** 播放器与主页统一管理 TV 自定义模态窗口，保留取消恢复与异步防抢焦语义。 */
 internal class TvDialogs(private val host: Activity) {
-    private var active: AlertDialog? = null
+    private var active: TvModal? = null
     val visibleDialog get() = active?.takeIf { it.isShowing }
     private var closed = false
     private var restore: (() -> Unit)? = null
@@ -118,7 +225,7 @@ internal class TvDialogs(private val host: Activity) {
         if (active?.isShowing == true) restore = callback
     }
 
-    fun show(builder: AlertDialog.Builder, onDismiss: () -> Unit = {}) {
+    fun show(modal: TvModal, onDismiss: () -> Unit = {}) {
         if (closed || host.isFinishing || host.isDestroyed) {
             onDismiss()
             return
@@ -126,35 +233,45 @@ internal class TvDialogs(private val host: Activity) {
         generation++
         restore = null
         active?.dismiss()
-        active = builder.setOnKeyListener { dialog, key, event ->
+        active = modal
+        modal.setOnKeyListener { dialog, key, event ->
             if (key != KeyEvent.KEYCODE_MENU) false else {
                 if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) dialog.cancel()
                 true
             }
-        }.setOnCancelListener {
+        }
+        modal.setOnCancelListener {
             if (!closed && active === it) {
-                // 恢复操作可能立即打开上一级窗口。旧窗口的异步 dismiss 不能接管新窗口。
                 val once = restore
                 restore = null
                 once?.invoke()
             }
-        }.setOnDismissListener {
+        }
+        modal.setOnDismissListener {
             if (active === it) {
                 active = null
                 restore = null
             }
             onDismiss()
-        }.show()
+        }
+        modal.show()
     }
-
-    fun pick(title: String, items: List<String>, selected: Int = -1, choose: (Int) -> Unit) =
-        pick(title, items, selected, onDismiss = {}, choose = choose)
 
     fun pick(
         title: String,
         items: List<String>,
         selected: Int = -1,
-        onDismiss: () -> Unit,
+        choose: (Int) -> Unit,
+    ) = pick(title, items, selected, dockEnd = false, onDismiss = {}, choose = choose)
+
+    fun pick(
+        title: String,
+        items: List<String>,
+        selected: Int = -1,
+        dockEnd: Boolean = false,
+        subtitle: String? = null,
+        iconRes: Int = 0,
+        onDismiss: () -> Unit = {},
         choose: (Int) -> Unit,
     ) {
         if (closed) {
@@ -165,21 +282,120 @@ internal class TvDialogs(private val host: Activity) {
             onDismiss()
             return host.notice("暂时没有可选项")
         }
-        val builder = AlertDialog.Builder(host).setTitle(title)
-            .setNegativeButton("返回") { dialog, _ -> dialog.cancel() }
-        val click = android.content.DialogInterface.OnClickListener { dialog, index ->
-            if (!closed) choose(index)
-            dialog.dismiss()
+        val choices = items.mapIndexed { index, text ->
+            ChoiceItem(title = text, selected = index == selected)
         }
-        // “进入房间”等操作没有持久选中值，读屏也不应将它们报为单选项。
-        if (selected in items.indices) builder.setSingleChoiceItems(items.toTypedArray(), selected, click)
-        else builder.setItems(items.toTypedArray(), click)
-        show(builder, onDismiss)
-        active?.listView?.selector = StateListDrawable().apply {
-            addState(intArrayOf(android.R.attr.state_pressed), host.box(0xff185b7b.toInt(), 6, Color.WHITE))
-            addState(intArrayOf(android.R.attr.state_focused), host.box(0xff144365.toInt(), 6, sky))
-            addState(intArrayOf(), host.box(Color.TRANSPARENT, 6))
+        pickChoices(
+            title = title,
+            items = choices,
+            selectedIndex = selected,
+            dockEnd = dockEnd,
+            subtitle = subtitle,
+            iconRes = iconRes,
+            onDismiss = onDismiss,
+            choose = choose,
+        )
+    }
+
+    fun pickChoices(
+        title: String,
+        items: List<ChoiceItem>,
+        selectedIndex: Int = -1,
+        dockEnd: Boolean = false,
+        subtitle: String? = null,
+        iconRes: Int = 0,
+        onDismiss: () -> Unit = {},
+        choose: (Int) -> Unit,
+    ) {
+        if (closed) {
+            onDismiss()
+            return
         }
+        if (items.none { !it.isHeader }) {
+            onDismiss()
+            return host.notice("暂时没有可选项")
+        }
+        lateinit var modal: TvChoiceModal
+        modal = TvChoiceModal(
+            host = host,
+            title = title,
+            items = items,
+            initialIndex = selectedIndex,
+            dockEnd = dockEnd,
+            subtitle = subtitle,
+            iconRes = iconRes,
+            onSelect = { index ->
+                if (!closed) choose(index)
+                modal.dismiss()
+            },
+        )
+        show(modal, onDismiss)
+    }
+
+    fun confirm(
+        title: String,
+        message: String,
+        positiveText: String,
+        negativeText: String = "取消",
+        neutralText: String? = null,
+        tone: TvConfirmModal.Tone = TvConfirmModal.Tone.NORMAL,
+        details: List<Pair<String, String>> = emptyList(),
+        secure: Boolean = false,
+        onPositive: () -> Unit,
+        onNeutral: (() -> Unit)? = null,
+        onDismiss: () -> Unit = {},
+    ) {
+        val modal = TvConfirmModal(
+            host = host,
+            title = title,
+            message = message,
+            positiveText = positiveText,
+            negativeText = negativeText,
+            neutralText = neutralText,
+            tone = tone,
+            details = details,
+            secure = secure,
+            onPositive = onPositive,
+            onNeutral = onNeutral,
+        )
+        show(modal, onDismiss)
+    }
+
+    fun busy(
+        title: String,
+        message: String = "",
+        cancellable: Boolean = true,
+        secure: Boolean = false,
+        onCancel: (() -> Unit)? = null,
+        onDismiss: () -> Unit = {},
+    ) {
+        val modal = TvBusyModal(host, title, message, cancellable, secure, onCancel)
+        show(modal, onDismiss)
+    }
+
+    fun form(
+        title: String,
+        fields: List<TvFormModal.FieldSpec>,
+        subtitle: String? = null,
+        helperNote: String? = null,
+        positiveText: String = "确认",
+        negativeText: String = "取消",
+        secure: Boolean = false,
+        onSubmit: (TvFormModal, List<String>) -> Boolean,
+        onDismiss: () -> Unit = {},
+    ) {
+        val modal = TvFormModal(
+            host = host,
+            title = title,
+            fields = fields,
+            subtitle = subtitle,
+            helperNote = helperNote,
+            positiveText = positiveText,
+            negativeText = negativeText,
+            secure = secure,
+            onSubmit = onSubmit,
+        )
+        show(modal, onDismiss)
     }
 
     fun dismiss() {

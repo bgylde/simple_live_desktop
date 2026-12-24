@@ -1,16 +1,18 @@
 package org.simplelive.tv
 
-import android.app.AlertDialog
 import android.content.Context
+import android.graphics.Color
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.text.InputType
 import android.view.Gravity
 import android.view.KeyEvent
-import android.view.WindowManager
-import android.widget.EditText
+import android.view.View
+import android.view.inputmethod.EditorInfo
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.TextView
 import org.simplelive.android.QrMatrixView
 import org.simplelive.android.notice
 import org.simplelive.android.publicMessage
@@ -86,9 +88,27 @@ internal class SyncPanel(
     private val davPrimaryButton = host.action("配置 WebDAV", compact = true) {
         if (WebDavStore.load(host).configured) host.dav.syncNow() else host.dav.configure()
     }
+    private val davAutoToggles = host.column().apply { visibility = GONE }
+    private val davStartPill = host.switchPill(false)
+    private val davChangePill = host.switchPill(false)
+    private val davStartRow: LinearLayout = inlineToggleRow("启动时自动同步", davStartPill) {
+        val cfg = WebDavStore.load(host)
+        if (!cfg.configured) return@inlineToggleRow
+        WebDavStore.setAutoOptions(host, !cfg.autoOnStart, cfg.autoOnChange)
+        refreshDavCard()
+        host.notice("已更新启动自动同步")
+    }
+    private val davChangeRow: LinearLayout = inlineToggleRow("变更后自动同步", davChangePill) {
+        val cfg = WebDavStore.load(host)
+        if (!cfg.configured) return@inlineToggleRow
+        WebDavStore.setAutoOptions(host, cfg.autoOnStart, !cfg.autoOnChange)
+        refreshDavCard()
+        host.notice("已更新变更自动同步")
+    }
     private val davMoreButton = host.action("WebDAV 与备份管理", compact = true) { host.dav.menu {} }
 
-    private val askButton = host.action("", compact = true) { toggleAskBeforeWrite() }
+    private val askPill = host.switchPill(askBeforeWrite)
+    private val askRow: LinearLayout = inlineToggleRow("写入前先询问", askPill) { toggleAskBeforeWrite() }
     private val restartButton = host.action("刷新 / 重启服务", compact = true) { restart() }
     private val devicesButton = host.action("已发现设备（0 台）", compact = true) { showDevices() }
     private val undoButton = host.action("撤销上次同步或导入", compact = true) { host.sync.confirmUndo() }
@@ -102,6 +122,24 @@ internal class SyncPanel(
             if (!started) return
             poll()
             handler.postDelayed(this, 450L)
+        }
+    }
+
+    private fun inlineToggleRow(labelText: String, pill: TextView, click: () -> Unit): LinearLayout {
+        val titleTv = host.label(labelText, 14, Color.WHITE, bold = true)
+        return host.row().apply {
+            isFocusable = true
+            minimumHeight = host.dp(40)
+            setPadding(host.dp(12), host.dp(6), host.dp(12), host.dp(6))
+            addView(titleTv, LayoutParams(0, WRAP, 1f))
+            addView(pill, WRAP, WRAP)
+            background = host.box(panelSurface, 9, panelBorder, 1)
+            setOnFocusChangeListener { _, active ->
+                background = host.box(if (active) Color.WHITE else panelSurface, 9, if (active) Color.WHITE else panelBorder, 1)
+                titleTv.setTextColor(if (active) ink else Color.WHITE)
+                pill.tag?.let { checked -> if (checked is Boolean) updateSwitchPill(pill, checked, active) }
+            }
+            setOnClickListener { click() }
         }
     }
 
@@ -145,6 +183,13 @@ internal class SyncPanel(
             addView(inboxActions, FILL, WRAP)
         }
 
+        davAutoToggles.apply {
+            addView(davStartRow, FILL, WRAP)
+            gap(8)
+            addView(davChangeRow, FILL, WRAP)
+            gap(8)
+        }
+
         val davCard = host.column().apply {
             background = host.box(0xff101f33.toInt(), 14)
             setPadding(host.dp(18), host.dp(14), host.dp(18), host.dp(14))
@@ -154,6 +199,7 @@ internal class SyncPanel(
             gap(10)
             addView(davPrimaryButton, FILL, WRAP)
             gap(8)
+            addView(davAutoToggles, FILL, WRAP)
             addView(davMoreButton, FILL, WRAP)
         }
 
@@ -162,7 +208,7 @@ internal class SyncPanel(
             setPadding(host.dp(18), host.dp(14), host.dp(18), host.dp(14))
             addView(host.label("设备与状态", 17, bold = true), FILL, WRAP)
             gap(8)
-            addView(askButton, FILL, WRAP)
+            addView(askRow, FILL, WRAP)
             gap(8)
             addView(devicesButton, FILL, WRAP)
             gap(8)
@@ -191,7 +237,7 @@ internal class SyncPanel(
 
         listOf(
             reviewButton, ignoreButton, davPrimaryButton, davMoreButton,
-            askButton, devicesButton, restartButton, undoButton,
+            devicesButton, restartButton, undoButton,
         ).forEach {
             it.gravity = Gravity.CENTER
             it.minHeight = host.dp(40)
@@ -205,15 +251,22 @@ internal class SyncPanel(
         if (!cfg.configured) {
             davStatus.text = "未配置（可由手机局域网推送，或点击下方配置）"
             davPrimaryButton.text = "配置 WebDAV"
+            davAutoToggles.visibility = GONE
         } else {
             val httpTag = if (cfg.isPlainHttp) " · 内网 HTTP" else ""
             davStatus.text = "${cfg.url}$httpTag\n上次同步：${cfg.formatLastSync()}"
             davPrimaryButton.text = "立即双向同步"
+            davAutoToggles.visibility = VISIBLE
+            davStartPill.tag = cfg.autoOnStart
+            davChangePill.tag = cfg.autoOnChange
+            updateSwitchPill(davStartPill, cfg.autoOnStart, davStartRow.isFocused)
+            updateSwitchPill(davChangePill, cfg.autoOnChange, davChangeRow.isFocused)
         }
     }
 
     private fun updateAskButton() {
-        askButton.text = if (askBeforeWrite) "写入前先询问：开" else "写入前先询问：关（推荐）"
+        askPill.tag = askBeforeWrite
+        updateSwitchPill(askPill, askBeforeWrite, askRow.isFocused)
     }
 
     private fun toggleAskBeforeWrite() {
@@ -471,11 +524,22 @@ internal class SyncPanel(
     private fun showDevices() {
         val session = receiver
         val peers = runCatching { session?.devices().orEmpty() }.getOrDefault(emptyList())
-        val items = peers.map { it.label() } + "手动输入 IP 地址…"
+        val items = buildList {
+            if (peers.isNotEmpty()) {
+                add(ChoiceItem("局域网发现的设备", isHeader = true))
+                peers.forEach { peer ->
+                    val info = peer.info()
+                    add(ChoiceItem(title = info.name, subtitle = info.address))
+                }
+            }
+            add(ChoiceItem("其他连接方式", isHeader = true))
+            add(ChoiceItem(title = "手动输入 IP 地址…", subtitle = "例如 192.168.1.10"))
+        }
         var chosen: LanPeer? = null
-        dialogs.pick(
+        dialogs.pickChoices(
             title = "选择局域网设备",
             items = items,
+            subtitle = if (peers.isEmpty()) "暂未自动发现其他设备，可手动输入 IP 连接" else "共发现 ${peers.size} 台设备",
             onDismiss = { peers.filterNot { it === chosen }.forEach { it.close() } },
         ) { index ->
             if (index < peers.size) {
@@ -488,17 +552,29 @@ internal class SyncPanel(
     }
 
     private fun promptManualAddress() {
-        val input = EditText(host).apply {
-            hint = "局域网 IPv4 地址，例如 192.168.1.10"
-            isSingleLine = true
-        }
-        dialogs.show(
-            AlertDialog.Builder(host).setTitle("连接接收设备").setView(input)
-                .setNegativeButton("取消", null)
-                .setPositiveButton("连接") { _, _ ->
-                    val address = input.text.toString().trim()
-                    if (address.isNotEmpty()) connectAndSend(address = address)
+        dialogs.form(
+            title = "连接接收设备",
+            subtitle = "请确认对方已停留在「同步」页面",
+            fields = listOf(
+                TvFormModal.FieldSpec(
+                    label = "局域网 IPv4 地址",
+                    hint = "例如 192.168.1.10",
+                    inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI,
+                    maxLength = 128,
+                    imeAction = EditorInfo.IME_ACTION_DONE,
+                )
+            ),
+            positiveText = "连接",
+            negativeText = "取消",
+            onSubmit = { form, values ->
+                val address = values[0].trim()
+                if (address.isEmpty()) {
+                    form.setFieldError(0, "请输入对方设备的局域网 IP 地址")
+                    return@form false
                 }
+                connectAndSend(address = address)
+                true
+            },
         )
     }
 
@@ -523,18 +599,38 @@ internal class SyncPanel(
 
     private fun showSendOptions(peer: LanPeer) {
         val info = peer.info()
+        val davConfigured = WebDavStore.load(host).configured
         val accounts = listOf(
             "bilibili" to "哔哩哔哩账号",
             "douyu" to "斗鱼账号",
             "huya" to "虎牙账号",
             "douyin" to "抖音账号",
         )
-        val items = mutableListOf("一键双向同步（全部列表）", "覆盖推送至对方")
-        if (WebDavStore.load(host).configured) items.add("推送本机 WebDAV 配置")
-        accounts.forEach { items.add("同步${it.second}") }
+        val items = buildList {
+            add(ChoiceItem("列表同步", isHeader = true))
+            add(ChoiceItem("一键双向同步（全部列表）", subtitle = "无损合并关注、历史与屏蔽词"))
+            add(ChoiceItem("覆盖推送至对方", subtitle = "以本机列表替换对方记录", danger = true))
+            if (davConfigured) {
+                add(ChoiceItem("配置推送", isHeader = true))
+                add(ChoiceItem("推送本机 WebDAV 配置", subtitle = "对方确认后自动加密保存"))
+            }
+            add(ChoiceItem("同步平台账号", isHeader = true))
+            accounts.forEach { (site, label) ->
+                val snap = AccountStore.snapshot(site)
+                val loggedIn = snap.state == AccountStateKind.AUTHENTICATED
+                add(
+                    ChoiceItem(
+                        title = "同步$label",
+                        subtitle = if (loggedIn) snap.displayName ?: "已登录" else "未登录",
+                        siteIcon = site,
+                    )
+                )
+            }
+        }
         var accepted = false
-        dialogs.pick(
-            title = "发送到 ${info.name}（${info.address}）",
+        dialogs.pickChoices(
+            title = "发送到 ${info.name}",
+            subtitle = info.address,
             items = items,
             onDismiss = { if (!accepted) peer.close() },
         ) { index ->
@@ -542,9 +638,9 @@ internal class SyncPanel(
             when {
                 index == 0 -> runV2(peer, LanSyncModeFfi.BIDIRECTIONAL)
                 index == 1 -> runV2(peer, LanSyncModeFfi.PUSH_OVERLAY)
-                WebDavStore.load(host).configured && index == 2 -> pushWebDav(peer)
+                davConfigured && index == 2 -> pushWebDav(peer)
                 else -> {
-                    val offset = if (WebDavStore.load(host).configured) 3 else 2
+                    val offset = if (davConfigured) 3 else 2
                     val (site, label) = accounts[index - offset]
                     sendSiteAccount(peer, site, label)
                 }
@@ -606,12 +702,21 @@ internal class SyncPanel(
             host.notice("未登录$label")
             return
         }
+        val info = peer.info()
         var chosen = false
-        val builder = AlertDialog.Builder(host)
-            .setTitle("同步$label")
-            .setMessage("将以明文 HTTP 把当前登录账号发送至 ${peer.info().address}。\n仅在可信局域网中使用，是否继续？")
-            .setNegativeButton("取消", null)
-            .setPositiveButton("确认发送") { _, _ ->
+        dialogs.confirm(
+            title = "同步$label",
+            message = "将以明文 HTTP 把当前登录账号发送至对方。\n仅在可信局域网中使用，是否继续？",
+            details = listOf(
+                "目标设备" to info.name,
+                "局域网地址" to info.address,
+                "账号平台" to label,
+            ),
+            positiveText = "确认发送",
+            negativeText = "取消",
+            tone = TvConfirmModal.Tone.WARNING,
+            secure = true,
+            onPositive = {
                 chosen = true
                 note("正在发送$label…")
                 sendSlot.run(
@@ -626,10 +731,9 @@ internal class SyncPanel(
                     note("已发送$label，请在对方设备确认切换")
                     host.notice("已发送$label")
                 }
-            }
-        dialogs.show(builder) { if (!chosen) peer.close() }
-        dialogs.visibleDialog?.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        dialogs.visibleDialog?.getButton(AlertDialog.BUTTON_NEGATIVE)?.requestFocus()
+            },
+            onDismiss = { if (!chosen) peer.close() },
+        )
     }
 
     fun focusPrimary() {

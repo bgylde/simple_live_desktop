@@ -91,8 +91,8 @@ class LibraryRefreshDeviceTest {
                     }
                     override fun status(rows: List<RoomInfo>, failed: (Throwable) -> Unit, changed: (List<RoomInfo>) -> Unit) = Unit
                 }
-                exchange = Exchange(activity, db, activity::libraryChanged)
-                dav = WebDav(activity, db, onChanged = activity::libraryChanged)
+                exchange = Exchange(activity, db, activity::libraryChanged, dialogHost = TvSyncDialogHost(activity))
+                dav = WebDav(activity, db, onChanged = activity::libraryChanged, dialogHost = TvSyncDialogHost(activity))
             }
             override fun onActivityStarted(activity: Activity) = Unit
             override fun onActivityResumed(activity: Activity) = Unit
@@ -139,15 +139,15 @@ class LibraryRefreshDeviceTest {
         }
     }
 
-    private fun preview(kind: Kind, range: IntRange): AlertDialog {
+    private fun preview(kind: Kind, range: IntRange): TvModal {
         val summary = storage { it.preview(kind, data(kind, range)) }
         ui { exchange.preview(summary) }
         await("未显示预览") { exchange.visibleDialog?.window?.decorView?.hasWindowFocus() == true }
-        return ui { checkNotNull(exchange.visibleDialog) }
+        return ui { checkNotNull(exchange.visibleDialog as? TvModal) }
     }
 
-    private fun accept(dialog: AlertDialog) {
-        ui { check(dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()) }
+    private fun accept(dialog: TvModal) {
+        ui { check(checkNotNull(dialog.positiveButton).performClick()) }
         await("确认后没有回到目录") { host.hasWindowFocus() && !dialog.isShowing }
     }
 
@@ -222,19 +222,19 @@ class LibraryRefreshDeviceTest {
         await("新增历史后没有更新目录") { grid.isShown && !grid.isLayoutRequested && button("下一页") == null && reads == 2 }
         inst.sendKeyDownUpSync(KeyEvent.KEYCODE_PAGE_DOWN)
         await("第二页没有聚焦唯一记录") { rows.size == 49 && focused?.key == rows.last().key && reads == 3 }
-        fun undo(): AlertDialog {
+        fun undo(): TvModal {
             ui { dav.menu() }
-            await("备份菜单未显示") { dav.visibleDialog?.listView?.childCount == 3 }
+            await("备份菜单未显示") { (dav.visibleDialog as? TvModal)?.choiceCount == 3 }
             ui {
-                val list = checkNotNull(dav.visibleDialog).listView
-                check(list.performItemClick(list.getChildAt(2), 2, list.getItemIdAtPosition(2)))
+                val modal = checkNotNull(dav.visibleDialog as? TvModal)
+                check(modal.clickChoice(2))
             }
             await("未出现撤销确认") {
-                val dialog = dav.visibleDialog
+                val dialog = dav.visibleDialog as? TvModal
                 dialog?.window?.decorView?.hasWindowFocus() == true &&
-                    dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.text?.toString() == "撤销"
+                    dialog.positiveButton?.text?.toString() == "撤销"
             }
-            return ui { checkNotNull(dav.visibleDialog) }
+            return ui { checkNotNull(dav.visibleDialog as? TvModal) }
         }
         undo()
         inst.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)

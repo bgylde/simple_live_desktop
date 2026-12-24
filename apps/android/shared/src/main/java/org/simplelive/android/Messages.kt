@@ -4,7 +4,16 @@ import android.app.Activity
 import android.widget.Toast
 import uniffi.simple_live_ffi.LiveException
 
-internal fun Activity.notice(message: String) = Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+/** 由宿主（例如 TV 主窗口）提供应用内提示条；未实现时回退到系统 Toast。 */
+internal interface NoticeHost {
+    fun showNotice(message: String, long: Boolean = false)
+}
+
+internal fun Activity.notice(message: String, long: Boolean = false) {
+    val host = this as? NoticeHost
+    if (host != null) host.showNotice(message, long)
+    else Toast.makeText(this, message, if (long) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
+}
 
 internal fun Throwable.publicMessage() = when (this) {
     is LiveException.NotFound -> "找不到该直播间"

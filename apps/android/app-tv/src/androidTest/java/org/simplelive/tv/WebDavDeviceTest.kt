@@ -1,7 +1,6 @@
 package org.simplelive.tv
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.app.Application
 import android.content.Intent
 import android.os.Build
@@ -134,11 +133,11 @@ class WebDavDeviceTest {
     private lateinit var file: File
     private lateinit var library: Library
     private lateinit var dav: WebDav
-    private val dialog get() = checkNotNull(dav.visibleDialog)
+    private val dialog get() = checkNotNull(dav.visibleDialog as? TvModal)
     private val window get() = checkNotNull(dialog.window)
-    private val fields get() = views(window.decorView).filterIsInstance<EditText>().toList()
-    private val positive get() = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-    private val negative get() = dialog.getButton(AlertDialog.BUTTON_NEGATIVE)
+    private val fields get() = (0 until dialog.fieldCount()).mapNotNull { dialog.fieldView(it) }
+    private val positive get() = checkNotNull(dialog.positiveButton)
+    private val negative get() = checkNotNull(dialog.negativeButton)
     private val imeVisible get() = ViewCompat.getRootWindowInsets(window.decorView)
         ?.isVisible(WindowInsetsCompat.Type.ime()) == true
 
@@ -187,6 +186,7 @@ class WebDavDeviceTest {
                         remote,
                         onUploaded = { uploaded.incrementAndGet() },
                         onChanged = { changes.add(it) },
+                        dialogHost = TvSyncDialogHost(activity),
                     )
                 }
             }
@@ -220,8 +220,7 @@ class WebDavDeviceTest {
     }
 
     private fun select(index: Int) = ui {
-        val list = dialog.listView
-        list.performItemClick(list.getChildAt(index - list.firstVisiblePosition), index, list.getItemIdAtPosition(index))
+        check(dialog.clickChoice(index)) { "未找到菜单项 $index" }
     }
 
     private fun form() {
@@ -297,17 +296,17 @@ class WebDavDeviceTest {
             fields.first().setText("  ")
             positive.performClick()
             assertTrue(dialog.isShowing)
-            assertNotNull(fields.first().error)
+            assertNotNull(dialog.fieldError(0))
 
             fields.first().setText("https://dav.invalid/")
             fields[1].setText("合成用户")
             positive.performClick()
-            assertNotNull(fields.last().error)
+            assertNotNull(dialog.fieldError(2))
 
             fields[1].setText("")
             fields.last().setText("合成口令")
             positive.performClick()
-            assertNotNull(fields[1].error)
+            assertNotNull(dialog.fieldError(1))
         }
         key(KeyEvent.KEYCODE_BACK)
         await("返回后未释放表单") { dav.visibleDialog == null && editors.all { it.text.isEmpty() } }

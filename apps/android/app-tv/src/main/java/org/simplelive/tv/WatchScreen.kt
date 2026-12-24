@@ -10,7 +10,6 @@ import org.simplelive.android.publicMessage
 import org.simplelive.bridge.RequestSlot
 import org.simplelive.bridge.Library
 
-import android.app.AlertDialog
 import android.graphics.Color
 import android.os.Build
 import android.os.SystemClock
@@ -23,11 +22,9 @@ import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.TextView
 import androidx.core.view.isVisible
-import java.lang.ref.WeakReference
 import org.simplelive.danmaku.DanmakuView
 import org.simplelive.danmaku.OverlayLoad
 import org.simplelive.danmaku.overlayEmoji
-import org.simplelive.player.Backend
 import org.simplelive.player.LivePlayer
 import org.simplelive.player.Phase
 import org.simplelive.player.PlaybackFailure
@@ -62,6 +59,7 @@ internal class WatchScreen(
     val closingOutput: Boolean get() = player.closingOutput
     private val requests = RoomRequests(request)
     internal val dialogs = TvDialogs(host)
+    internal val drawers = WatchDrawerHost(host) { if (!closed && !bar.isVisible) requestFocus() }
     private val ok = ConfirmPress()
     private var ticket: RoomEntry? = null
     private var phase = Phase.IDLE
@@ -78,7 +76,6 @@ internal class WatchScreen(
     private var channels = emptyList<RoomInfo>()
     private val scan = FavoriteChannels(channelSource) { channels = it }
     private var freshDirectory = true
-    private var channelPicker: WeakReference<AlertDialog>? = null
     private var channelSnapshot: ChannelSelection? = null
     private var queued: RoomInfo? = null
     private var channelKey: Int? = null
@@ -155,6 +152,7 @@ internal class WatchScreen(
             setBackgroundColor(0xee0a1423.toInt())
         }
         addView(bar, LayoutParams(FILL, WRAP, Gravity.BOTTOM))
+        addView(drawers, FILL, FILL)
         player.attach(surface)
     }
 
@@ -180,8 +178,7 @@ internal class WatchScreen(
 
     private fun suspendChannels() {
         scan.cancel()
-        channelPicker?.get()?.dismiss()
-        channelPicker = null
+        if (drawers.side == WatchDrawerHost.Side.LEFT) drawers.close(restore = false)
         if (demo != null) return
         freshDirectory = false
         channels = emptyList()
@@ -593,7 +590,6 @@ internal class WatchScreen(
         fun button(text: String, click: () -> Unit) = host.action(text, true) {
             hideControls()
             click()
-            dialogs.restoreOnCancel { controls(text) }
         }.also(::addButton)
         if (phase == Phase.FAILED) button("重试") { resolve(RoomLoad.Open()) }
         else if (demo != "danmaku") pauseButton = button(pauseLabel, ::pauseOrResume)
@@ -603,23 +599,38 @@ internal class WatchScreen(
         }
         if (target?.ticket != null) {
             val epoch = generation
-            fun choose(title: String, labels: List<String>, selected: Int, apply: (Int) -> Unit) {
-                dialogs.pick(title, labels, selected) { index ->
-                    if (closed || suspended || queued != null) return@pick
-                    if (target !== ticket || epoch != generation) {
-                        host.notice("播放状态已变化，请重新选择")
-                    } else {
-                        apply(index)
+            fun choose(title: String, labels: List<String>, selected: Int, buttonText: String, apply: (Int) -> Unit) {
+                if (labels.isEmpty()) return host.notice("暂时没有可选项")
+                drawers.openRightMenu(
+                    title = title,
+                    initialIndex = selected.coerceAtLeast(0),
+                    restore = { controls(buttonText) },
+                ) {
+                    labels.mapIndexed { index, label ->
+                        WatchDrawerHost.DrawerEntry(
+                            title = label,
+                            selected = index == selected,
+                        ) {
+                            drawers.close(restore = false)
+                            if (closed || suspended || queued != null) return@DrawerEntry
+                            if (target !== ticket || epoch != generation) {
+                                host.notice("播放状态已变化，请重新选择")
+                            } else {
+                                apply(index)
+                            }
+                        }
                     }
                 }
             }
             button("画质") {
-                choose("清晰度", target.qualities.map { it.label }, qualityIndex) {
+                choose("清晰度", target.qualities.map { it.label }, qualityIndex, "画质") {
                     resolve(RoomLoad.Select(target.qualities[it].id))
                 }
             }
             button("线路") {
-                choose("播放线路", target.sources.map { it.label }, sourceIndex) { switchSource(it, true, manual = true) }
+                choose("播放线路", target.sources.map { it.label }, sourceIndex, "线路") {
+                    switchSource(it, true, manual = true)
+                }
             }
         }
         button(if (prefs.enabled) "关闭弹幕" else "开启弹幕", ::toggleDanmaku)
@@ -627,14 +638,14 @@ internal class WatchScreen(
         if (BuildConfig.DEBUG && localVideo() && demoState != null) button("故障测试", ::faults)
         button(if (diagnostics) "收起诊断" else "诊断") { showReport(!diagnostics) }
         if (diagnostics) button("导出") { host.exportMetrics(lastReport) }
-        button("定时") { sleepTimer() }
+        button("定时") { sleepTimer { controls("定时") } }
         button("退出", exit)
         bar.addView(HorizontalScrollView(host).apply {
             isFocusable = false
             isHorizontalScrollBarEnabled = false
             addView(actions)
         }, FILL, WRAP)
-        (focus ?: actions.getChildAt(0)).requestFocus()
+        if (!drawers.isOpen) (focus ?: actions.getChildAt(0)).requestFocus()
         extendControls()
     }
 
@@ -670,15 +681,21 @@ internal class WatchScreen(
             addView(surface, 0, params)
             player.attach(surface)
         }
-        dialogs.pick("本地播放故障测试", options.map { it.first }) { index ->
-            if (closed || suspended || queued != null || busy || !localVideo()) return@pick
-            val latest = demoState
-            if (epoch != generation || latest?.session != captured.session ||
-                latest.attempt != captured.attempt || latest.demoInputHeld != captured.demoInputHeld) {
-                host.notice("播放状态已变化，请重新选择")
-                return@pick
+        drawers.openRightMenu("本地播放故障测试", restore = { controls("故障测试") }) {
+            options.map { (label, run) ->
+                WatchDrawerHost.DrawerEntry(title = label) {
+                    drawers.close(restore = false)
+                    if (closed || suspended || queued != null || busy || !localVideo()) return@DrawerEntry
+                    val latest = demoState
+                    if (epoch != generation || latest?.session != captured.session ||
+                        latest.attempt != captured.attempt || latest.demoInputHeld != captured.demoInputHeld
+                    ) {
+                        host.notice("播放状态已变化，请重新选择")
+                        return@DrawerEntry
+                    }
+                    run()
+                }
             }
-            options[index].second()
         }
     }
 
@@ -692,33 +709,96 @@ internal class WatchScreen(
         followButton = null
         pauseButton = null
         bar.visibility = GONE
-        requestFocus()
+        if (!drawers.isOpen) requestFocus()
     }
 
-    private fun sleepTimer() {
+    private fun sleepTimer(restore: (() -> Unit)? = null) {
         val options = listOf(0, 15, 30, 45, 60, 90, 120)
         val left = timerAt - SystemClock.elapsedRealtime()
-        dialogs.pick(if (left <= 0) "定时关闭" else "剩余 ${left / 60000 + 1} 分钟",
-            options.map { if (it == 0) "关闭定时" else "$it 分钟" }) {
-            removeCallbacks(timer)
-            val delay = options[it] * 60000L
-            timerAt = if (delay == 0L) 0L else SystemClock.elapsedRealtime() + delay
-            if (delay > 0) postDelayed(timer, delay)
-            host.notice(if (delay > 0) "${options[it]} 分钟后退出" else "已关闭定时")
+        val currentMinutes = if (left <= 0) 0 else -1
+        val title = if (left <= 0) "定时关闭" else "剩余 ${left / 60000 + 1} 分钟"
+        val subtitle = if (left <= 0) "到达设定时间后自动退出直播间" else "选择新的时间或关闭定时"
+        drawers.openRightMenu(title, subtitle, restore = restore) {
+            options.map { minutes ->
+                WatchDrawerHost.DrawerEntry(
+                    title = if (minutes == 0) "关闭定时" else "$minutes 分钟",
+                    selected = minutes == currentMinutes,
+                ) {
+                    drawers.close(restore = false)
+                    removeCallbacks(timer)
+                    val delay = minutes * 60000L
+                    timerAt = if (delay == 0L) 0L else SystemClock.elapsedRealtime() + delay
+                    if (delay > 0) postDelayed(timer, delay)
+                    host.notice(if (delay > 0) "$minutes 分钟后退出" else "已关闭定时")
+                }
+            }
         }
     }
 
     private fun settings(parent: (() -> Unit)? = null) {
-        val oldRate = prefs.rate
-        val oldBackend = prefs.backend
-        val oldBuffer = prefs.bufferProfile
-        val oldSoftware = prefs.allowHevcSoftware
-        prefs.menu(demo != null, dialogs, parent = parent) {
+        var oldRate = prefs.rate
+        var oldBackend = prefs.backend
+        var oldBuffer = prefs.bufferProfile
+        var oldSoftware = prefs.allowHevcSoftware
+        fun applyChanged() {
             if (!closed) {
-                configurePlayer(restart = demo == null && (oldBackend != prefs.backend ||
-                    oldBuffer != prefs.bufferProfile || oldSoftware != prefs.allowHevcSoftware))
+                val restart = demo == null && (oldBackend != prefs.backend ||
+                    oldBuffer != prefs.bufferProfile || oldSoftware != prefs.allowHevcSoftware)
+                oldRate = prefs.rate
+                oldBackend = prefs.backend
+                oldBuffer = prefs.bufferProfile
+                oldSoftware = prefs.allowHevcSoftware
+                configurePlayer(restart = restart)
                 style()
-                if (demo != null && oldRate != prefs.rate) overlay.showDemo(prefs.rate)
+                if (demo != null) overlay.showDemo(prefs.rate)
+                drawers.refreshCurrent()
+            }
+        }
+        fun buildOptions(): List<PlaybackOption> = prefs.playbackOptions(
+            dialogs = dialogs,
+            demo = demo != null,
+            includeMigration = false,
+            onCancel = {},
+            pending = dialogs::pending,
+            onModalDismiss = { drawers.refreshCurrent() },
+            changed = ::applyChanged,
+        )
+        drawers.openRightMenu(
+            title = "播放与弹幕",
+            subtitle = "左侧画面与弹幕实时预览，调整不自动关闭",
+            restore = parent,
+        ) {
+            buildOptions().map { opt ->
+                val spec = opt.choiceSpec
+                WatchDrawerHost.DrawerEntry(
+                    title = opt.title,
+                    value = opt.value,
+                    isSwitch = opt.isSwitch,
+                    checked = opt.checked,
+                    hasSubmenu = opt.hasSubmenu,
+                ) {
+                    if (spec != null) {
+                        val keyTitle = opt.title
+                        drawers.pushPage(
+                            title = spec.title,
+                            subtitle = spec.subtitle,
+                            initialIndex = spec.selected.coerceAtLeast(0),
+                        ) {
+                            val liveSpec = buildOptions().firstOrNull { it.title == keyTitle }?.choiceSpec ?: spec
+                            liveSpec.labels.mapIndexed { idx, label ->
+                                WatchDrawerHost.DrawerEntry(
+                                    title = label,
+                                    selected = idx == liveSpec.selected,
+                                ) {
+                                    liveSpec.onPick(idx)
+                                    drawers.refreshCurrent()
+                                }
+                            }
+                        }
+                    } else {
+                        opt.select()
+                    }
+                }
             }
         }
     }
@@ -783,15 +863,14 @@ internal class WatchScreen(
     private fun channels() {
         val list = available()
         if (list.isEmpty()) return noChannels()
-        dialogs.pick(if (channels.isEmpty()) "当前列表" else "正在直播的关注",
-            list.map {
-                val label = if (demo == "channels") it.title else "${sites[it.site]}　${it.name}"
-                overlayEmoji(label, controlSummary.paint::hasGlyph)
-            },
-            list.indexOfFirst { it.key == room?.key }) {
-            queue(list[it])
+        drawers.openChannels(
+            title = if (channels.isEmpty()) "当前列表" else "正在直播的关注",
+            rooms = list,
+            currentKey = room?.key,
+            demo = demo == "channels",
+        ) { next ->
+            queue(next)
         }
-        channelPicker = dialogs.visibleDialog?.let { WeakReference(it) }
     }
 
     private fun releaseChannel() {
@@ -864,12 +943,17 @@ internal class WatchScreen(
         }
         if (code == KeyEvent.KEYCODE_MENU) {
             if (first) {
-                if (bar.isVisible) hideControls() else settings()
+                when {
+                    drawers.isOpen -> drawers.close(restore = false)
+                    bar.isVisible -> hideControls()
+                    else -> settings()
+                }
             }
             return true
         }
-        if (bar.isVisible) extendControls()
         if (mediaKey(code, first)) return true
+        if (drawers.isOpen) return false
+        if (bar.isVisible) extendControls()
         if (bar.isVisible) return false
         when (code) {
             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> confirm(event)
@@ -887,6 +971,7 @@ internal class WatchScreen(
     fun back() {
         cancelConfirm()
         when {
+            drawers.back() -> Unit
             bar.isVisible -> hideControls()
             prefs.doubleBack && SystemClock.elapsedRealtime() - lastBack > 2000 -> {
                 lastBack = SystemClock.elapsedRealtime()
@@ -940,6 +1025,7 @@ internal class WatchScreen(
         closed = true
         cancelConfirm()
         overlay.onChatStatusChanged = null
+        drawers.close(restore = false)
         dialogs.close()
         generation++
         removeCallbacks(timer)

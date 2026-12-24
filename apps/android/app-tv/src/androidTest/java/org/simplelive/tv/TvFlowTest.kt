@@ -94,17 +94,18 @@ class TvFlowTest {
 
     private fun key(code: Int) = inst.sendKeyDownUpSync(code)
 
-    private fun TvDialogs.focused(label: String): Boolean = visibleDialog?.listView?.let {
-        it.hasWindowFocus() && it.hasFocus() && it.selectedItem?.toString()?.startsWith(label) == true
+    private fun TvDialogs.focused(label: String): Boolean = visibleDialog?.let {
+        it.window?.decorView?.hasWindowFocus() == true &&
+            it.focusedChoiceLabel()?.startsWith(label) == true
     } == true
 
     private fun TvDialogs.moveTo(label: String) {
         var steps = -1
         inst.runOnMainSync {
-            val list = checkNotNull(visibleDialog).listView
-            val index = (0 until list.count).indexOfFirst { list.getItemAtPosition(it).toString().startsWith(label) }
+            val modal = checkNotNull(visibleDialog)
+            val index = (0 until modal.choiceCount).indexOfFirst { modal.choiceLabel(it)?.startsWith(label) == true }
             check(index >= 0) { "未找到 $label" }
-            steps = index - list.selectedItemPosition
+            steps = index - modal.focusedChoiceIndex().coerceAtLeast(0)
         }
         repeat(kotlin.math.abs(steps)) { key(if (steps > 0) KeyEvent.KEYCODE_DPAD_DOWN else KeyEvent.KEYCODE_DPAD_UP) }
         await("焦点未移至 $label") { focused(label) }
@@ -163,8 +164,8 @@ class TvFlowTest {
                     (current.phase == Phase.PLAYING && current.frames.firstCallbackMs != null)
             }
             val current = checkNotNull(departure)
-            assertEquals(current.demoProgress(), session, current.session)
-            assertEquals(current.demoProgress(), Phase.PLAYING, current.phase)
+            assertEquals(current.progressSummary(), session, current.session)
+            assertEquals(current.progressSummary(), Phase.PLAYING, current.phase)
         }
 
         fun focusedId(): Int? {
@@ -194,7 +195,7 @@ class TvFlowTest {
         } finally {
             inst.runOnMainSync { host.finish() }
             directory.departure?.let {
-                inst.sendStatus(0, android.os.Bundle().apply { putString("stream", "\nSLTVEXIT ${it.demoProgress()}\n") })
+                inst.sendStatus(0, android.os.Bundle().apply { putString("stream", "\nSLTVEXIT ${it.progressSummary()}\n") })
             }
         }
     }
@@ -212,7 +213,7 @@ class TvFlowTest {
         await("右方向键未进入播放偏好") { focusedSetting("显示弹幕") }
         key(KeyEvent.KEYCODE_DPAD_LEFT)
         await("左方向键未回到原分组") { focusedSetting("播放与弹幕") }
-        key(KeyEvent.KEYCODE_DPAD_DOWN)
+        repeat(2) { key(KeyEvent.KEYCODE_DPAD_DOWN) }
         await("无法选择同步与备份") { focusedSetting("同步与备份") && visible("前往同步栏目") }
         repeat(3) { key(KeyEvent.KEYCODE_DPAD_DOWN) }
         await("无法选择旧版迁移") { focusedSetting("从旧版 TV 迁移") && visible("检查旧版数据") }
@@ -228,24 +229,22 @@ class TvFlowTest {
         inst.runOnMainSync { origin = focusedId() }
         key(KeyEvent.KEYCODE_MENU)
         await { focusedSetting("播放与弹幕") }
-        fun verify(row: String, dismiss: Int, current: () -> android.app.Dialog?) {
-            moveSetting(row)
-            key(KeyEvent.KEYCODE_DPAD_CENTER)
-            await("未打开 $row") {
-                dialogs.visibleDialog == null && current()?.window?.decorView?.hasWindowFocus() == true
-            }
-            if (dismiss == KeyEvent.KEYCODE_DPAD_CENTER) {
-                inst.runOnMainSync {
-                    val panel = checkNotNull(current()?.window?.decorView)
-                    val back = children(panel).filterIsInstance<TextView>().single { it.isShown && it.text == "返回" }
-                    assertTrue(back.requestFocus())
-                }
-            }
-            key(dismiss)
-            await("未回到 $row 所在行") { current() == null && focusedSetting(row) }
+        moveSetting("账号")
+        await("账号未直接内嵌展示 4 个平台") {
+            dialogs.visibleDialog == null && visible("哔哩哔哩") && visible("斗鱼") && visible("虎牙") && visible("抖音")
         }
-        verify("账号", KeyEvent.KEYCODE_BACK) { activity.account.visibleDialog }
-        verify("账号", KeyEvent.KEYCODE_MENU) { activity.account.visibleDialog }
+        key(KeyEvent.KEYCODE_DPAD_CENTER)
+        await("未进入账号平台列表") {
+            dialogs.visibleDialog == null && panel?.findFocus()?.tag == "site_bilibili"
+        }
+        key(KeyEvent.KEYCODE_DPAD_CENTER)
+        await("未进入哔哩哔哩账号详情") {
+            visible("哔哩哔哩账号") && visible("扫码登录")
+        }
+        key(KeyEvent.KEYCODE_BACK)
+        await("返回未回到平台列表") { panel?.findFocus()?.tag == "site_bilibili" }
+        key(KeyEvent.KEYCODE_BACK)
+        await("未回到账号分组") { focusedSetting("账号") }
         key(KeyEvent.KEYCODE_BACK)
         await("关闭设置未回到原频道") {
             dialogs.visibleDialog == null && activity.hasWindowFocus() && origin == focusedId()
@@ -297,15 +296,15 @@ class TvFlowTest {
         moveSetting("弹幕刷新率")
         key(KeyEvent.KEYCODE_DPAD_CENTER)
         await {
-            dialogs.visibleDialog?.listView?.let {
-                it.hasWindowFocus() && it.getItemAtPosition(0).toString().startsWith("自动")
+            dialogs.visibleDialog?.let {
+                it.window?.decorView?.hasWindowFocus() == true && it.choiceLabel(0)?.startsWith("自动") == true
             } == true
         }
         key(KeyEvent.KEYCODE_MENU)
         await("菜单键没回到原刷新率行") { focusedSetting("弹幕刷新率") }
         moveSetting("播放器")
         key(KeyEvent.KEYCODE_DPAD_CENTER)
-        await { dialogs.visibleDialog?.listView?.let { it.hasWindowFocus() && it.count == 3 } == true }
+        await { dialogs.visibleDialog?.let { it.window?.decorView?.hasWindowFocus() == true && it.choiceCount == 3 } == true }
         key(KeyEvent.KEYCODE_BACK)
         await("返回键没回到播放器行") { focusedSetting("播放器") }
         key(KeyEvent.KEYCODE_MENU)
@@ -341,8 +340,8 @@ class TvFlowTest {
             key(KeyEvent.KEYCODE_DPAD_CENTER)
             await { dialogs.focused("自动 · 跟随屏幕刷新率") }
             inst.runOnMainSync {
-                val list = checkNotNull(dialogs.visibleDialog).listView
-                val labels = (1 until list.count).map { list.getItemAtPosition(it).toString() }
+                val modal = checkNotNull(dialogs.visibleDialog)
+                val labels = (1 until modal.choiceCount).map { modal.choiceLabel(it).orEmpty() }
                 assertEquals(availableOverlayFps(activity.window.decorView.display).map { "$it FPS" }, labels)
                 assertTrue(labels.containsAll(listOf("20 FPS", "30 FPS", "60 FPS")))
             }
@@ -417,8 +416,8 @@ class TvFlowTest {
             }
             await { dialogs.focused("显示弹幕") }
             inst.runOnMainSync {
-                val list = checkNotNull(dialogs.visibleDialog).listView
-                assertFalse((0 until list.count).any { list.getItemAtPosition(it).toString().contains("自适应") })
+                val modal = checkNotNull(dialogs.visibleDialog)
+                assertFalse((0 until modal.choiceCount).any { modal.choiceLabel(it).orEmpty().contains("自适应") })
             }
             key(KeyEvent.KEYCODE_BACK)
             await { activity.hasWindowFocus() }
@@ -440,17 +439,17 @@ class TvFlowTest {
             if (undo) check(it.undo() == 1)
             it.keywords()
         }
-        fun clear(button: Int) {
+        fun clear(positive: Boolean) {
             dialogs.moveTo("编辑屏蔽词")
             key(KeyEvent.KEYCODE_DPAD_CENTER)
             await("未读取原词表") {
                 val view = dialogs.visibleDialog?.window?.decorView ?: return@await false
-                children(view).filterIsInstance<EditText>().singleOrNull()?.text?.toString() == original.single()
+                children(view).filterIsInstance<TextView>().any { it.isShown && it.text == original.single() }
             }
             inst.runOnMainSync {
-                val dialog = checkNotNull(dialogs.visibleDialog)
-                children(checkNotNull(dialog.window).decorView).filterIsInstance<EditText>().single().setText("")
-                check(dialog.getButton(button).performClick())
+                val modal = checkNotNull(dialogs.visibleDialog)
+                checkNotNull(modal.neutralButton).performClick()
+                checkNotNull(if (positive) modal.positiveButton else modal.negativeButton).performClick()
             }
         }
         try {
@@ -461,10 +460,10 @@ class TvFlowTest {
                 Preferences(activity, library, data).menu(dialogs = dialogs) { changes++ }
             }
             await { dialogs.focused("显示弹幕") }
-            clear(AlertDialog.BUTTON_NEGATIVE)
+            clear(positive = false)
             await("取消后未恢复原行") { dialogs.focused("编辑屏蔽词") && changes == 0 }
             assertEquals(original, stored())
-            clear(AlertDialog.BUTTON_POSITIVE)
+            clear(positive = true)
             await("清空普通词后未通知播放页") { dialogs.visibleDialog == null && changes == 1 }
             assertTrue(stored().isEmpty())
             assertEquals(original, stored(undo = true))
@@ -653,34 +652,34 @@ class TvFlowTest {
             key(KeyEvent.KEYCODE_DPAD_RIGHT)
             await("无法选择播放设置") { (activity.currentFocus as? TextView)?.text == "设置" }
             key(KeyEvent.KEYCODE_DPAD_CENTER)
-            lateinit var settings: TvDialogs
+            lateinit var drawers: WatchDrawerHost
             await {
-                settings = children(activity.window.decorView).filterIsInstance<WatchScreen>().single().dialogs
-                settings.focused("显示弹幕")
+                drawers = children(activity.window.decorView).filterIsInstance<WatchScreen>().single().drawers
+                drawers.isOpen && drawers.focusedItemLabel()?.startsWith("显示弹幕") == true
             }
-            settings.moveTo("弹幕速度")
+            inst.runOnMainSync { drawers.moveFocusTo("弹幕速度") }
+            await { drawers.focusedItemLabel()?.startsWith("弹幕速度") == true }
             key(KeyEvent.KEYCODE_DPAD_CENTER)
-            await { settings.visibleDialog?.listView?.let { it.hasWindowFocus() && it.count == 6 } == true }
+            await { drawers.isOpen && drawers.currentTitle == "弹幕速度" && drawers.itemCount == 6 }
             key(KeyEvent.KEYCODE_BACK)
-            await("取消速度设置后未回到原设置项") { settings.focused("弹幕速度") }
+            await("取消速度设置后未回到原设置项") { drawers.focusedItemLabel()?.startsWith("弹幕速度") == true }
             key(KeyEvent.KEYCODE_BACK)
             await("取消设置后应回到原按钮") {
-                activity.hasWindowFocus() && (activity.currentFocus as? TextView)?.text == "设置"
+                !drawers.isOpen && activity.hasWindowFocus() && (activity.currentFocus as? TextView)?.text == "设置"
             }
             key(KeyEvent.KEYCODE_BACK)
             await { !visible("定时") }
             assertFalse(activity.isFinishing)
             key(KeyEvent.KEYCODE_MENU)
-            await { !activity.hasWindowFocus() }
+            await("菜单键未打开右侧设置抽屉") { drawers.isOpen && drawers.side == WatchDrawerHost.Side.RIGHT }
             key(KeyEvent.KEYCODE_MENU)
-            await { activity.hasWindowFocus() }
+            await("菜单键未关闭右侧设置抽屉") { !drawers.isOpen && activity.hasWindowFocus() }
             key(KeyEvent.KEYCODE_DPAD_RIGHT)
-            await { !activity.hasWindowFocus() }
-            // 模拟定时关闭时设置窗口仍在前台。旧对话框不能遮挡目录。
+            await("右键未打开右侧设置抽屉") { drawers.isOpen && drawers.side == WatchDrawerHost.Side.RIGHT }
             inst.runOnMainSync {
                 children(activity.window.decorView).filterIsInstance<WatchScreen>().single().close()
             }
-            await { activity.hasWindowFocus() }
+            await { !drawers.isOpen && activity.hasWindowFocus() }
         } finally {
             inst.runOnMainSync { activity.finish() }
         }
