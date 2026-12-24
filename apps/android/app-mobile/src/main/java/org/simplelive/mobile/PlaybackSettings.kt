@@ -28,6 +28,24 @@ internal enum class VideoScale(val label: String) {
     FIT("适应"), STRETCH("拉伸"), FILL("铺满"), WIDE("16:9"), CLASSIC("4:3")
 }
 
+internal enum class FullscreenDirection(val label: String) {
+    AUTO("自动（跟随视频）"), LANDSCAPE("始终横屏"), PORTRAIT("始终竖屏");
+
+    // AUTO 也表示暂不请求旋转。布局占位用的 16:9 不能参与方向判断。
+    fun resolve(aspect: Float): FullscreenDirection = when {
+        this != AUTO -> this
+        !aspect.isFinite() || aspect <= 0f || aspect == 1f -> AUTO
+        aspect < 1f -> PORTRAIT
+        else -> LANDSCAPE
+    }
+}
+
+internal enum class PortraitMessages(val label: String) {
+    CHAT("聊天列表"), SCROLL("滚动弹幕"), OFF("关闭")
+}
+
+internal val portraitScales = listOf(VideoScale.FILL, VideoScale.FIT)
+
 internal enum class StartingQuality(val label: String) {
     LOW("最低"), MEDIUM("中等"), HIGH("最高");
 
@@ -74,6 +92,13 @@ internal class WatchOptions(context: Context) {
         private set
     var autoFullscreen by mutableStateOf(store.getBoolean("autoFullscreen", false))
         private set
+    var direction by mutableStateOf(store.readChoice("fullscreenDirection", FullscreenDirection.AUTO))
+        private set
+    var portraitMessages by mutableStateOf(store.readChoice("portraitMessages", PortraitMessages.CHAT))
+        private set
+    var portraitScale by mutableStateOf(store.readChoice("portraitScale", VideoScale.FILL)
+        .takeIf { it in portraitScales } ?: VideoScale.FILL)
+        private set
     var doubleTapPause by mutableStateOf(store.getBoolean("doubleTapPause", false))
         private set
     var hidePipDanmaku by mutableStateOf(store.getBoolean("hidePipDanmaku", true))
@@ -101,6 +126,16 @@ internal class WatchOptions(context: Context) {
             }.getOrNull() == true
             (if (data) cellular else standard).choose(entry)
         }
+    }
+
+    fun usePortraitScale(value: VideoScale) {
+        portraitScale = value
+        store.edit().putString("portraitScale", value.name).apply()
+    }
+
+    fun usePortraitMessages(value: PortraitMessages) {
+        portraitMessages = value
+        store.edit().putString("portraitMessages", value.name).apply()
     }
 
     fun useScale(value: VideoScale) {
@@ -156,6 +191,12 @@ internal class WatchOptions(context: Context) {
         }
         OptionGroup("直播间") {
             toggle("进入直播间自动全屏", autoFullscreen, "autoFullscreen") { autoFullscreen = it }
+            choice("全屏方向", direction, "fullscreenDirection",
+                FullscreenDirection.entries.associateWith { it.label }) { direction = it }
+            choice("竖屏全屏消息样式", portraitMessages, "portraitMessages",
+                PortraitMessages.entries.associateWith { it.label }) { portraitMessages = it }
+            choice("竖屏全屏画面比例", portraitScale, "portraitScale",
+                portraitScales.associateWith { it.label }) { portraitScale = it }
             toggle("双击暂停或继续", doubleTapPause, "doubleTapPause", "关闭时双击画面切换全屏。") { doubleTapPause = it }
             toggle("进入小窗隐藏弹幕", hidePipDanmaku, "hidePipDanmaku") { hidePipDanmaku = it }
         }

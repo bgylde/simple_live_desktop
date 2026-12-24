@@ -7,7 +7,7 @@ public final class OrientationController {
 
     public private(set) var supportedMask: UIInterfaceOrientationMask = .portrait
     private var inRoom = false
-    private var fullscreenForced = false
+    private var direction: FullscreenDirection = .auto
     private var settledInPortrait = true
     private var isWideOrDuo = false
     private var relaxTask: Task<Void, Never>?
@@ -21,7 +21,7 @@ public final class OrientationController {
         isPhone: Bool,
         isWideOrDuo: Bool,
         inRoom: Bool,
-        fullscreenForced: Bool,
+        direction: FullscreenDirection,
         settledInPortrait: Bool
     ) -> UIInterfaceOrientationMask {
         if !isPhone || isWideOrDuo {
@@ -30,9 +30,8 @@ public final class OrientationController {
         if !inRoom {
             return .portrait
         }
-        if fullscreenForced {
-            return .landscape
-        }
+        if direction == .portrait { return .portrait }
+        if direction == .landscape { return .landscape }
         if !settledInPortrait {
             return .portrait
         }
@@ -43,50 +42,27 @@ public final class OrientationController {
         UIDevice.current.userInterfaceIdiom == .phone
     }
 
-    public func enterRoom(isWideOrDuo: Bool, autoFullscreen: Bool) {
+    public func enterRoom(isWideOrDuo: Bool, direction: FullscreenDirection) {
         relaxTask?.cancel()
         relaxTask = nil
         self.isWideOrDuo = isWideOrDuo
         self.inRoom = true
-        self.fullscreenForced = autoFullscreen && isPhone && !isWideOrDuo
-        self.settledInPortrait = !self.fullscreenForced
+        self.direction = isPhone && !isWideOrDuo ? direction : .auto
+        self.settledInPortrait = true
         refreshMask()
         notifySupportedOrientationsChanged()
-        if fullscreenForced {
-            requestGeometry(.landscapeRight)
+        switch self.direction {
+        case .auto: break
+        case .portrait: requestGeometry(.portrait)
+        case .landscape: requestGeometry(.landscapeRight)
         }
-    }
-
-    public func updateWideState(isWideOrDuo: Bool) {
-        guard self.isWideOrDuo != isWideOrDuo else { return }
-        self.isWideOrDuo = isWideOrDuo
-        refreshMask()
-        notifySupportedOrientationsChanged()
-    }
-
-    public func enterFullscreen(isWideOrDuo: Bool) {
-        relaxTask?.cancel()
-        relaxTask = nil
-        self.isWideOrDuo = isWideOrDuo
-        self.inRoom = true
-        guard isPhone && !isWideOrDuo else {
-            self.fullscreenForced = false
-            self.settledInPortrait = true
-            refreshMask()
-            return
-        }
-        self.fullscreenForced = true
-        self.settledInPortrait = false
-        refreshMask()
-        notifySupportedOrientationsChanged()
-        requestGeometry(.landscapeRight)
     }
 
     public func exitFullscreen(isWideOrDuo: Bool) {
         relaxTask?.cancel()
         relaxTask = nil
         self.isWideOrDuo = isWideOrDuo
-        self.fullscreenForced = false
+        self.direction = .auto
         guard isPhone && !isWideOrDuo else {
             self.settledInPortrait = true
             refreshMask()
@@ -100,7 +76,7 @@ public final class OrientationController {
         // Allow physical rotation again once portrait transition settles.
         relaxTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 600_000_000)
-            guard let self, !Task.isCancelled, self.inRoom, !self.fullscreenForced else { return }
+            guard let self, !Task.isCancelled, self.inRoom, self.direction == .auto else { return }
             self.settledInPortrait = true
             self.refreshMask()
             self.notifySupportedOrientationsChanged()
@@ -112,7 +88,7 @@ public final class OrientationController {
         relaxTask = nil
         let shouldRotateBack = isPhone && !isWideOrDuo
         inRoom = false
-        fullscreenForced = false
+        direction = .auto
         settledInPortrait = true
         isWideOrDuo = false
         refreshMask()
@@ -129,7 +105,7 @@ public final class OrientationController {
             isPhone: isPhone,
             isWideOrDuo: isWideOrDuo,
             inRoom: inRoom,
-            fullscreenForced: fullscreenForced,
+            direction: direction,
             settledInPortrait: settledInPortrait
         )
     }

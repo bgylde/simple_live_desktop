@@ -20,7 +20,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeJoin
@@ -78,7 +82,10 @@ internal fun ChatPane(lines: List<ChatLine>, pinned: List<ChatLine>, appearance:
 }
 
 @Composable
-private fun BoxScope.ChatHistory(messages: List<ChatLine>, appearance: ChatAppearance) {
+internal fun BoxScope.ChatHistory(
+    messages: List<ChatLine>, appearance: ChatAppearance, openChat: (() -> Unit)? = null
+) {
+    val floating = openChat != null
     val list = rememberLazyListState()
     var following by remember { mutableStateOf(true) }
     // 仅在滚动开始或结束时改变跟随状态。插入和裁剪历史也会改变索引，不能视为用户操作。
@@ -93,24 +100,34 @@ private fun BoxScope.ChatHistory(messages: List<ChatLine>, appearance: ChatAppea
     LazyColumn(
         state = list,
         reverseLayout = true,
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        modifier = if (!floating) Modifier.fillMaxSize() else Modifier.fillMaxWidth()
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .drawWithContent {
+                drawContent()
+                if (list.canScrollForward) drawRect(Brush.verticalGradient(
+                    0f to Color.Transparent, .14f to Color.Black), blendMode = BlendMode.DstIn)
+            }.clickable(onClick = checkNotNull(openChat)),
+        contentPadding = if (floating) PaddingValues(0.dp) else PaddingValues(horizontal = 16.dp, vertical = 8.dp),
     ) {
         items(messages.asReversed(), key = { it.sequence }) { line ->
-            val bubble = if (appearance.bubbles) Modifier.background(
+            val bubble = if (floating) Modifier.background(Color.Black.copy(alpha = .43f), RoundedCornerShape(15.dp))
+                .padding(horizontal = 10.dp, vertical = 4.dp)
+            else if (appearance.bubbles) Modifier.background(
                 MaterialTheme.colorScheme.surfaceContainerHigh,
                 RoundedCornerShape(0.dp, 12.dp, 12.dp, 12.dp)
             ).padding(horizontal = 12.dp, vertical = 4.dp) else Modifier.fillMaxWidth()
             Text(
                 text = buildAnnotatedString {
-                    withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant)) {
+                    val nameColor = if (floating) Color(0xFFD6D6D6)
+                        else MaterialTheme.colorScheme.onSurfaceVariant
+                    withStyle(SpanStyle(color = nameColor)) {
                         append(line.user.ifBlank { "访客" })
                         append("：")
                     }
                     append(line.text)
                 },
                 modifier = Modifier.padding(vertical = appearance.gap.dp).then(bubble),
-                color = MaterialTheme.colorScheme.onSurface,
+                color = if (floating) Color.White else MaterialTheme.colorScheme.onSurface,
                 fontSize = appearance.size.sp,
                 lineHeight = (appearance.size * 1.4f).sp,
             )

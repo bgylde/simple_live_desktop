@@ -149,7 +149,7 @@ class MainActivity : ComponentActivity() {
 
     internal fun enterPip(session: RoomSession) {
         if (Build.VERSION.SDK_INT < 26 || !supportsPip() || !session.playing) return
-        val ratio = Rational((session.videoAspect.coerceIn(0.42f, 2.38f) * 1000).toInt(), 1000)
+        val ratio = Rational((session.displayAspect.coerceIn(0.42f, 2.38f) * 1000).toInt(), 1000)
         val params = PictureInPictureParams.Builder().setAspectRatio(ratio).apply {
             session.videoBounds()?.let { setSourceRectHint(it) }
             // 普通 Home 应挂起或进入听直播，只有用户点按画中画才切换。

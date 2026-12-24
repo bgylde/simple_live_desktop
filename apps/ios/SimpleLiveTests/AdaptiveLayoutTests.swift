@@ -114,31 +114,41 @@ final class AdaptiveLayoutTests: XCTestCase {
     func testOrientationPolicyPhoneVsPadAndDuo() {
         // Phone outside room -> portrait only
         XCTAssertEqual(
-            OrientationController.resolvedMask(isPhone: true, isWideOrDuo: false, inRoom: false, fullscreenForced: false, settledInPortrait: true),
+            OrientationController.resolvedMask(isPhone: true, isWideOrDuo: false, inRoom: false, direction: .auto, settledInPortrait: true),
             .portrait
         )
         // Phone inside room portrait (settled) -> allButUpsideDown so physical rotation works
         XCTAssertEqual(
-            OrientationController.resolvedMask(isPhone: true, isWideOrDuo: false, inRoom: true, fullscreenForced: false, settledInPortrait: true),
+            OrientationController.resolvedMask(isPhone: true, isWideOrDuo: false, inRoom: true, direction: .auto, settledInPortrait: true),
             .allButUpsideDown
+        )
+        XCTAssertEqual(FullscreenDirection.auto.resolved(aspect: nil), .auto)
+        XCTAssertEqual(FullscreenDirection.auto.resolved(aspect: 1), .auto)
+        XCTAssertEqual(FullscreenDirection.auto.resolved(aspect: 9.0 / 16), .portrait)
+        XCTAssertEqual(FullscreenDirection.auto.resolved(aspect: 4.0 / 3), .landscape)
+        XCTAssertEqual(FullscreenDirection.portrait.resolved(aspect: 2), .portrait)
+        XCTAssertEqual(FullscreenDirection.landscape.resolved(aspect: nil), .landscape)
+        XCTAssertEqual(
+            OrientationController.resolvedMask(isPhone: true, isWideOrDuo: false, inRoom: true, direction: .portrait, settledInPortrait: true),
+            .portrait
         )
         // Phone fullscreen forced -> landscape
         XCTAssertEqual(
-            OrientationController.resolvedMask(isPhone: true, isWideOrDuo: false, inRoom: true, fullscreenForced: true, settledInPortrait: false),
+            OrientationController.resolvedMask(isPhone: true, isWideOrDuo: false, inRoom: true, direction: .landscape, settledInPortrait: false),
             .landscape
         )
         // Phone exiting fullscreen (not yet settled) -> portrait
         XCTAssertEqual(
-            OrientationController.resolvedMask(isPhone: true, isWideOrDuo: false, inRoom: true, fullscreenForced: false, settledInPortrait: false),
+            OrientationController.resolvedMask(isPhone: true, isWideOrDuo: false, inRoom: true, direction: .auto, settledInPortrait: false),
             .portrait
         )
         // iPad and iPhone Duo wide -> always all orientations
         XCTAssertEqual(
-            OrientationController.resolvedMask(isPhone: false, isWideOrDuo: false, inRoom: false, fullscreenForced: false, settledInPortrait: true),
+            OrientationController.resolvedMask(isPhone: false, isWideOrDuo: false, inRoom: false, direction: .auto, settledInPortrait: true),
             .all
         )
         XCTAssertEqual(
-            OrientationController.resolvedMask(isPhone: true, isWideOrDuo: true, inRoom: true, fullscreenForced: true, settledInPortrait: false),
+            OrientationController.resolvedMask(isPhone: true, isWideOrDuo: true, inRoom: true, direction: .landscape, settledInPortrait: false),
             .all
         )
     }

@@ -2,6 +2,7 @@ import SwiftUI
 
 public enum RoomMenuType: String, Identifiable {
     case more
+    case chat
     case quality
     case source
     case scale
@@ -19,6 +20,7 @@ public enum RoomMenuType: String, Identifiable {
     public var title: String {
         switch self {
         case .more: return "更多"
+        case .chat: return "聊天消息"
         case .quality: return "切换清晰度"
         case .source: return "切换线路"
         case .scale: return "画面尺寸"
@@ -38,6 +40,8 @@ public struct RoomMenuSheet: View {
     let type: RoomMenuType
     @Bindable var session: RoomSession
     var isDrawer: Bool = false
+    var portrait: Bool = false
+    var onRotate: (() -> Void)? = nil
     var trailingSafeInset: CGFloat = 0
     var bottomSafeInset: CGFloat = 0
     var onBack: (() -> Void)? = nil
@@ -101,7 +105,9 @@ public struct RoomMenuSheet: View {
                 .gesture(
                     DragGesture(minimumDistance: 16)
                         .onEnded { value in
-                            if value.translation.width > 64 && abs(value.translation.width) > abs(value.translation.height) {
+                            let delta = value.translation
+                            if portrait ? (delta.height > 64 && delta.height > abs(delta.width))
+                                : (delta.width > 64 && delta.width > abs(delta.height)) {
                                 onClose()
                             }
                         }
@@ -112,6 +118,15 @@ public struct RoomMenuSheet: View {
                     .frame(height: 0.5)
 
                 switch type {
+                case .chat:
+                    ChatListPanel(
+                        messages: session.danmaku.normalMessages,
+                        pinned: session.danmaku.activeSuperChats,
+                        statusText: session.danmaku.chatStatus,
+                        appearance: session.app.settings.chatAppearance,
+                        enabled: session.app.settings.danmaku.messages || session.app.settings.danmaku.superChats
+                    )
+                    .padding(.bottom, bottomSafeInset)
                 case .danmaku:
                     DanmakuDrawerSettingsView(
                         settings: Binding(
@@ -179,9 +194,11 @@ public struct RoomMenuSheet: View {
             }
 
         case .scale:
-            ForEach(VideoScale.allCases) { scale in
-                drawerOptionRow(title: scale.label, selected: session.app.settings.videoScale == scale) {
-                    session.app.settings.videoScale = scale
+            let current = portrait ? session.app.settings.portraitScale : session.app.settings.videoScale
+            ForEach(portrait ? [VideoScale.fill, .fit] : VideoScale.allCases) { scale in
+                drawerOptionRow(title: scale.label, selected: current == scale) {
+                    if portrait { session.app.settings.portraitScale = scale }
+                    else { session.app.settings.videoScale = scale }
                     onClose()
                 }
             }
@@ -245,6 +262,9 @@ public struct RoomMenuSheet: View {
 
         case .more:
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
+                if let onRotate {
+                    drawerTile(portrait ? "切换到横屏" : "切换到竖屏", systemImage: "rotate.right") { onRotate() }
+                }
                 drawerTile("刷新", systemImage: "arrow.clockwise") {
                     onClose(); session.refresh()
                 }
@@ -285,7 +305,24 @@ public struct RoomMenuSheet: View {
                     drawerNavRow("切换线路", systemImage: "arrow.left.arrow.right") { onNavigate(.source) }
                     drawerLine
                 }
-                drawerNavRow("画面尺寸", systemImage: "aspectratio", detail: session.app.settings.videoScale.label) { onNavigate(.scale) }
+                if portrait {
+                    Picker("竖屏全屏消息样式", selection: Binding(
+                        get: { session.app.settings.portraitMessages },
+                        set: { next in
+                            session.app.settings.portraitMessages = next
+                            if next == .scroll && !session.app.settings.danmakuEnabled { session.toggleDanmaku() }
+                        }
+                    )) {
+                        ForEach(PortraitMessages.allCases, id: \.self) { Text($0.label).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(10)
+                    drawerLine
+                }
+                drawerNavRow("画面尺寸", systemImage: "aspectratio",
+                             detail: (portrait ? session.app.settings.portraitScale : session.app.settings.videoScale).label) {
+                    onNavigate(.scale)
+                }
                 drawerLine
                 drawerNavRow("弹幕设置", systemImage: "captions.bubble") { onNavigate(.danmaku) }
                 drawerLine

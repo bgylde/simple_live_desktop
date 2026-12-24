@@ -25,6 +25,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
@@ -49,20 +50,38 @@ internal fun PlayerScreen(
     var controls by remember { mutableStateOf(true) }
     var locked by remember { mutableStateOf(false) }
     var fullscreen by session.fullscreen
+    var directionOverride by remember(session) { mutableStateOf<FullscreenDirection?>(null) }
+    val configuration = LocalConfiguration.current
+    val phone = configuration.smallestScreenWidthDp < 600 && LocalFold.current == null &&
+        !host.isInMultiWindowMode
+    val direction = if (fullscreen && phone && !pip)
+        directionOverride ?: session.options.direction.resolve(session.videoAspect) else FullscreenDirection.AUTO
+    LaunchedEffect(fullscreen) { if (!fullscreen) directionOverride = null }
+    val portrait = direction == FullscreenDirection.PORTRAIT
+    val canRotate = phone && (fullscreen || configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE)
+    fun rotateFullscreen() {
+        directionOverride = if (portrait) FullscreenDirection.LANDSCAPE else FullscreenDirection.PORTRAIT
+        fullscreen = true
+    }
+    val messages = session.options.portraitMessages
     var menu by remember { mutableStateOf<RoomMenu?>(null) }
     var gesture by remember { mutableStateOf("") }
     var lastAction by remember { mutableLongStateOf(0L) }
     val touch = { lastAction = SystemClock.elapsedRealtime() }
     val back = {
         when {
+            menu != null -> menu = null
             locked -> { locked = false; controls = true; touch() }
             fullscreen -> { fullscreen = false; controls = true; touch() }
             else -> close()
         }
     }
     BackHandler(!pip) { back() }
-    LaunchedEffect(controls, lastAction, menu, session.playing) {
-        if (controls && menu == null && session.playing) {
+    LaunchedEffect(portrait, pip) {
+        if (portrait && !locked) controls = true
+    }
+    LaunchedEffect(controls, lastAction, menu, session.playing, portrait) {
+        if (!portrait && controls && menu == null && session.playing) {
             delay(5000)
             controls = false
         }
@@ -80,10 +99,10 @@ internal fun PlayerScreen(
 
     BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
         val padding = WindowInsets.safeDrawing.asPaddingValues()
-        val direction = LocalLayoutDirection.current
-        val left = padding.calculateLeftPadding(direction)
+        val layoutDirection = LocalLayoutDirection.current
+        val left = padding.calculateLeftPadding(layoutDirection)
         val top = padding.calculateTopPadding()
-        val width = maxWidth - left - padding.calculateRightPadding(direction)
+        val width = maxWidth - left - padding.calculateRightPadding(layoutDirection)
         val height = maxHeight - top - padding.calculateBottomPadding()
         val hinge = LocalFold.current?.takeUnless { pip }?.takeIf {
             val before = it.start - if (it.vertical) left else top
@@ -105,7 +124,7 @@ internal fun PlayerScreen(
         val gap = if (hinge == null) 0.dp else hinge.end - hinge.start
         val pageWidth = when {
             !beside -> width
-            hinge != null -> if (direction == LayoutDirection.Ltr) hinge.start - left else width - (hinge.end - left)
+            hinge != null -> if (layoutDirection == LayoutDirection.Ltr) hinge.start - left else width - (hinge.end - left)
             else -> width - minOf(width * .5f, (width * .34f).coerceIn(300.dp, 420.dp))
         }
         val portraitHeight = if (hinge != null && !hinge.vertical) {
@@ -113,10 +132,13 @@ internal fun PlayerScreen(
         } else minOf(width * 9 / 16, height * .46f)
         val sc = immersive && session.options.showPlayerSc && session.messageSettings.superChats &&
             (session.room == null || session.room?.site == "bilibili")
-        LaunchedEffect(pip, panel, sc) { session.interactive(panel, pip, sc) }
-        val rotate = fullscreen && !pip && hinge == null && !host.isInMultiWindowMode &&
-            minOf(maxWidth, maxHeight) < 600.dp && session.videoAspect > 1f
-        PlayerWindow(host, immersive, rotate)
+        val chat = panel || (portrait && (messages == PortraitMessages.CHAT || menu == RoomMenu.CHAT))
+        val showSc = sc && (!portrait || messages != PortraitMessages.OFF)
+        val hideScrolling = portrait && (messages != PortraitMessages.SCROLL || !controls || menu == RoomMenu.CHAT)
+        LaunchedEffect(session, pip, chat, showSc, hideScrolling) {
+            session.interactive(chat, pip, showSc, hideScrolling)
+        }
+        PlayerWindow(host, immersive, direction)
 
         // 铰链坐标以窗口左上角为原点。只改变约束，避免旋转、避让和画中画重建视频 Surface。
         val surface = if (panel) Modifier.background(MaterialTheme.colorScheme.surface).padding(padding) else Modifier
@@ -127,7 +149,12 @@ internal fun PlayerScreen(
                     else Modifier.fillMaxWidth().height(portraitHeight.coerceAtLeast(1.dp))
                 Box(video.clipToBounds().background(Color.Black)) {
                     AndroidView(factory = { VideoPlane(it).also(session::attach) }, modifier = Modifier.fillMaxSize(),
-                        onReset = null, onRelease = session::detach, update = {})
+                        onReset = null, onRelease = session::detach, update = {
+                            it.scale = if (portrait) session.options.portraitScale else session.options.scale
+                            it.overlayMargins(session.messageSettings, pip,
+                                if (portrait) top.value + 64 else 0f,
+                                if (portrait) padding.calculateBottomPadding().value + 64 else 0f)
+                        })
                     if (!pip) {
                         Box(Modifier.fillMaxSize()
                             .pointerInput(locked, immersive, landscape) {
@@ -143,12 +170,16 @@ internal fun PlayerScreen(
                                     })
                             }
                             .playerDrag(host, !locked) { gesture = it; touch() })
-                        val safe = if (panel) Modifier else Modifier.windowInsetsPadding(WindowInsets.displayCutout)
+                        val safe = when {
+                            panel -> Modifier
+                            portrait -> Modifier.windowInsetsPadding(WindowInsets.safeDrawing)
+                            else -> Modifier.windowInsetsPadding(WindowInsets.displayCutout)
+                        }
                         Box(Modifier.matchParentSize().then(safe)) {
-                            if (sc && !controls && !locked) {
+                            if (!portrait && sc && !controls && !locked) {
                                 ActivePlayerMessage(session, Modifier.align(Alignment.BottomStart).padding(20.dp))
                             }
-                            VideoStatus(session, controls, gesture) { menu = RoomMenu.INFO }
+                            VideoStatus(session, controls, portrait, gesture) { menu = RoomMenu.INFO }
                             androidx.compose.animation.AnimatedVisibility(
                                 controls || session.phase == Phase.FAILED, Modifier.matchParentSize()
                             ) {
@@ -157,6 +188,8 @@ internal fun PlayerScreen(
                                         FilledTonalButton(onClick = { locked = false; touch() },
                                             modifier = Modifier.align(Alignment.CenterStart).padding(16.dp)) { Text("解锁") }
                                     }
+                                } else if (portrait) {
+                                    PortraitControls(session, showSc, back, menu = { menu = it })
                                 } else {
                                     VideoControls(session, immersive, pageWidth >= 480.dp, supportsPip, enterPip, capture,
                                         toggleFull = ::toggleFull,
@@ -184,30 +217,38 @@ internal fun PlayerScreen(
 
     if (!pip) menu?.let { choice ->
         PlaybackMenu(choice, session, actions, if (supportsPip) enterPip else null, capture,
+            portrait = portrait,
+            rotate = if (canRotate) ::rotateFullscreen else null,
             go = { menu = it }, close = { menu = null; touch() })
     }
     if (!pip && session.timerAt > 0) TimerPrompt(session)
 }
 
 @Composable
-private fun PlayerWindow(host: Activity, immersive: Boolean, rotate: Boolean) {
-    DisposableEffect(immersive, host) {
+private fun PlayerWindow(host: Activity, immersive: Boolean, direction: FullscreenDirection) {
+    DisposableEffect(immersive, direction, host) {
         val bars = WindowCompat.getInsetsController(host.window, host.window.decorView)
+        val hidden = if (direction == FullscreenDirection.PORTRAIT) WindowInsetsCompat.Type.navigationBars()
+            else WindowInsetsCompat.Type.systemBars()
         if (immersive) {
             bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            bars.hide(WindowInsetsCompat.Type.systemBars())
+            bars.hide(hidden)
         }
-        onDispose { if (immersive) bars.show(WindowInsetsCompat.Type.systemBars()) }
+        onDispose { if (immersive) bars.show(hidden) }
     }
-    DisposableEffect(rotate, host) {
+    DisposableEffect(direction, host) {
         val original = host.requestedOrientation
-        if (rotate) host.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        onDispose { if (rotate) host.requestedOrientation = original }
+        when (direction) {
+            FullscreenDirection.LANDSCAPE -> host.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            FullscreenDirection.PORTRAIT -> host.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            FullscreenDirection.AUTO -> Unit
+        }
+        onDispose { if (direction != FullscreenDirection.AUTO) host.requestedOrientation = original }
     }
 }
 
 @Composable
-private fun ActivePlayerMessage(session: RoomSession, modifier: Modifier) {
+internal fun ActivePlayerMessage(session: RoomSession, modifier: Modifier) {
     // SC 在视频上最多停留 15 秒，聊天页仍按平台给出的真实截止时间保留。
     var expiredThrough by remember { mutableLongStateOf(0L) }
     val now = maxOf(expiredThrough, SystemClock.uptimeMillis())
@@ -223,10 +264,12 @@ private fun ActivePlayerMessage(session: RoomSession, modifier: Modifier) {
 }
 
 @Composable
-private fun BoxScope.VideoStatus(session: RoomSession, controls: Boolean, gesture: String, info: () -> Unit) {
-    if (session.diagnostics && session.metrics.isNotEmpty()) {
+private fun BoxScope.VideoStatus(
+    session: RoomSession, controls: Boolean, portrait: Boolean, gesture: String, info: () -> Unit
+) {
+    if ((!portrait || controls) && session.diagnostics && session.metrics.isNotEmpty()) {
         Text(session.metrics, Modifier.align(Alignment.TopStart)
-            .padding(start = 10.dp, top = if (controls) 48.dp else 10.dp)
+            .padding(start = 10.dp, top = if (portrait) 68.dp else if (controls) 48.dp else 10.dp)
             .background(Color.Black.copy(alpha = .68f), RoundedCornerShape(6.dp))
             .padding(horizontal = 8.dp, vertical = 4.dp),
             fontSize = 10.sp, lineHeight = 13.sp, color = Color.White)

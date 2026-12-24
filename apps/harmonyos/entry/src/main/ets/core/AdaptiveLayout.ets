@@ -156,16 +156,32 @@ export class AdaptiveLayout {
     }
   }
 
-  public async setFullscreenOrientation(fullscreen: boolean): Promise<void> {
+  public windowBrightness(): number {
+    try {
+      return this.win?.getWindowProperties().brightness ?? -1;
+    } catch {
+      return -1;
+    }
+  }
+
+  public async setWindowBrightness(value: number): Promise<void> {
+    try {
+      await this.win?.setWindowBrightness(value);
+    } catch {
+      // 页面退出时窗口可能已销毁。
+    }
+  }
+
+  public async setFullscreenOrientation(direction: string): Promise<void> {
     if (this.win === null || this.snapshot.is2in1) {
       return;
     }
     if (canIUse('SystemCapability.WindowManager.WindowManager.Core')) {
       try {
         // 退出全屏后恢复窗口的默认旋转策略，避免给横向平板和展开的折叠屏锁定竖屏。
-        const target = fullscreen
-          ? window.Orientation.USER_ROTATION_LANDSCAPE
-          : window.Orientation.AUTO_ROTATION_UNSPECIFIED;
+        const target = direction === 'portrait' ? window.Orientation.PORTRAIT :
+          direction === 'landscape' ? window.Orientation.USER_ROTATION_LANDSCAPE :
+            window.Orientation.AUTO_ROTATION_UNSPECIFIED;
         await this.win.setPreferredOrientation(target);
       } catch {
         // 窗口可能已销毁。
@@ -173,13 +189,13 @@ export class AdaptiveLayout {
     }
   }
 
-  public async setSystemBarVisible(visible: boolean): Promise<void> {
+  public async setSystemBarVisible(visible: boolean, keepStatus: boolean = false): Promise<void> {
     if (this.win === null || this.snapshot.is2in1) {
       return;
     }
     if (canIUse('SystemCapability.WindowManager.WindowManager.Core')) {
       try {
-        await this.win.setWindowSystemBarEnable(visible ? ['status', 'navigation'] : []);
+        await this.win.setWindowSystemBarEnable(visible ? ['status', 'navigation'] : (keepStatus ? ['status'] : []));
       } catch {
         // 窗口可能已销毁。
       }
@@ -309,6 +325,8 @@ export class AdaptiveLayout {
     AppStorage.setOrCreate('sl_is_sidebar', snap.isSidebar);
     AppStorage.setOrCreate('sl_is_dual_pane', snap.isDualPane);
     AppStorage.setOrCreate('sl_is_landscape', snap.isLandscape);
+    AppStorage.setOrCreate('sl_phone_player', deviceInfo.deviceType === 'phone' && !snap.isHalfFolded &&
+      Math.min(snap.widthVp, snap.heightVp) < 600);
     AppStorage.setOrCreate('sl_is_2in1', snap.is2in1);
     AppStorage.setOrCreate('sl_grid_cols', snap.gridColumns);
     AppStorage.setOrCreate('sl_cat_cols', snap.categoryColumns);

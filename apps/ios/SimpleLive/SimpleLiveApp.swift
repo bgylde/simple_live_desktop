@@ -213,6 +213,7 @@ private struct AdaptiveRootWrapper: View {
                         roomSwipeOffset = max(0, offset)
                     }
                 )
+                .id(ObjectIdentifier(session))
                 .offset(x: roomSwipeOffset)
                 .shadow(color: roomSwipeOffset > 0 ? .black.opacity(0.28) : .clear, radius: 14, x: -4, y: 0)
                 .transition(.opacity)

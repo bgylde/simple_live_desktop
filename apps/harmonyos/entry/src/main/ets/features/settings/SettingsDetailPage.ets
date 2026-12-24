@@ -1,3 +1,4 @@
+import { PlaybackChoice } from '../common/PlaybackChoice';
 import { showToast } from '../common/Feedback';
 import { picker, fileIo } from '@kit.CoreFileKit';
 import { common } from '@kit.AbilityKit';
@@ -42,6 +43,9 @@ export struct SettingsDetailPage {
   @State private defaultQuality: string = AppSettings.shared().defaultQuality;
   @State private cellularQuality: string = AppSettings.shared().cellularQuality;
   @State private autoFullscreen: boolean = AppSettings.shared().autoFullscreen;
+  @State private fullscreenDirection: string = AppSettings.shared().fullscreenDirection;
+  @State private portraitMessages: string = AppSettings.shared().portraitMessages;
+  @State private portraitScale: string = AppSettings.shared().portraitScale;
   @State private doubleTapPause: boolean = AppSettings.shared().doubleTapPause;
   @State private showSc: boolean = AppSettings.shared().showPlayerSc;
   @State private preferSw: boolean = AppSettings.shared().preferSoftwareDecode;
@@ -581,6 +585,38 @@ export struct SettingsDetailPage {
                     AppSettings.shared().saveAll();
                   })
               }.width('100%').padding({ left: 16, right: 14, top: 10, bottom: 10 })
+
+              Divider().strokeWidth(0.5).color($r('app.color.sl_divider')).margin({ left: 16 })
+
+              Column({ space: 14 }) {
+                PlaybackChoice({
+                  title: '全屏方向', values: ['auto', 'portrait', 'landscape'],
+                  labels: ['自动（跟随视频）', '始终竖屏', '始终横屏'], selected: this.fullscreenDirection,
+                  onSelect: (value: string) => {
+                    this.fullscreenDirection = value;
+                    AppSettings.shared().fullscreenDirection = value;
+                    AppSettings.shared().saveAll();
+                  },
+                })
+                PlaybackChoice({
+                  title: '竖屏全屏消息样式', values: ['chat', 'scroll', 'off'],
+                  labels: ['聊天列表', '滚动弹幕', '关闭'], selected: this.portraitMessages,
+                  onSelect: (value: string) => {
+                    this.portraitMessages = value;
+                    AppSettings.shared().portraitMessages = value;
+                    AppSettings.shared().saveAll();
+                  },
+                })
+                PlaybackChoice({
+                  title: '竖屏全屏画面比例', values: ['fill', 'fit'],
+                  labels: ['铺满', '适应'], selected: this.portraitScale,
+                  onSelect: (value: string) => {
+                    this.portraitScale = value;
+                    AppSettings.shared().portraitScale = value;
+                    AppSettings.shared().saveAll();
+                  },
+                })
+              }.width('100%').padding(16)
 
               Divider().strokeWidth(0.5).color($r('app.color.sl_divider')).margin({ left: 16 })
 

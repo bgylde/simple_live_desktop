@@ -28,6 +28,15 @@ public struct PlaybackSettingsView: View {
 
             Section("直播间") {
                 Toggle("进入直播间自动全屏", isOn: $settings.autoFullscreen)
+                Picker("全屏方向", selection: $settings.fullscreenDirection) {
+                    ForEach(FullscreenDirection.allCases, id: \.self) { Text($0.label).tag($0) }
+                }
+                Picker("竖屏全屏消息样式", selection: $settings.portraitMessages) {
+                    ForEach(PortraitMessages.allCases, id: \.self) { Text($0.label).tag($0) }
+                }
+                Picker("竖屏全屏画面比例", selection: $settings.portraitScale) {
+                    ForEach([VideoScale.fill, .fit]) { Text($0.label).tag($0) }
+                }
                 Toggle("双击暂停或继续", isOn: $settings.doubleTapPause)
                 Toggle("进入小窗隐藏弹幕", isOn: $settings.hidePipDanmaku)
             }

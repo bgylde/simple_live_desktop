@@ -155,8 +155,9 @@ internal class RoomSession(
         }
     var diagnostics by mutableStateOf(sample != null)
         private set
-    var videoAspect by mutableStateOf(16f / 9)
+    var videoAspect by mutableStateOf(0f)
         private set
+    val displayAspect get() = videoAspect.takeIf { it > 0f } ?: (16f / 9)
     var serviceChanged: (() -> Unit)? = null
     val title get() = room?.let { it.title.ifBlank { it.name } } ?: "本地测试 · ${sample?.uppercase()}"
     val playing get() = phase == Phase.PLAYING
@@ -209,7 +210,8 @@ internal class RoomSession(
         }
     }
 
-    private fun style() = messageSettings.style(enabled, blocked)
+    private var suppressScrolling = false
+    private fun style() = messageSettings.style(enabled && !suppressScrolling, blocked)
     private fun chatOptions() = messageSettings.chat(blocked).let {
         if (scOnly) it.copy(messages = false) else it
     }
@@ -227,7 +229,6 @@ internal class RoomSession(
         }
         val newStyle = style()
         if (oldStyle != newStyle) plane?.overlay?.configure(newStyle)
-        plane?.overlayMargins(value, pip)
         updatePower()
     }
 
@@ -361,11 +362,10 @@ internal class RoomSession(
         if (closed || plane === view) return
         plane?.let { detach(it) }
         plane = view
-        view.aspect = videoAspect
+        view.aspect = displayAspect
         view.scale = options.scale
         player.attach(view.video)
         view.overlay.configure(style())
-        view.overlayMargins(messageSettings, pip)
         view.overlay.onChatStatusChanged = { chatStatus = it }
         view.addOnAttachStateChangeListener(window)
         updateChat()
@@ -380,8 +380,11 @@ internal class RoomSession(
         plane = null
     }
 
-    fun interactive(chat: Boolean, inPip: Boolean, playerSc: Boolean = false) {
-        if (pip != inPip) plane?.overlayMargins(messageSettings, inPip)
+    fun interactive(chat: Boolean, inPip: Boolean, playerSc: Boolean = false, hideScrolling: Boolean = false) {
+        if (suppressScrolling != hideScrolling) {
+            suppressScrolling = hideScrolling
+            plane?.overlay?.configure(style())
+        }
         pip = inPip
         showChat = chat || playerSc
         val onlyPaid = playerSc && !chat
@@ -408,7 +411,7 @@ internal class RoomSession(
             background = background || closed,
             pip = pip,
             listening = listening || playback.audioOnly,
-            enabled = enabled,
+            enabled = enabled && !suppressScrolling,
             adaptive = messageSettings.adaptive,
         )
     }
@@ -614,11 +617,15 @@ internal class VideoPlane(context: Context) : FrameLayout(context) {
         addView(overlay, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.TOP))
     }
 
-    fun overlayMargins(settings: MessageSettings, pip: Boolean) {
+    fun overlayMargins(settings: MessageSettings, pip: Boolean, safeTop: Float, safeBottom: Float) {
         val density = if (pip) 0f else resources.displayMetrics.density
+        val top = (maxOf(settings.topMargin.toFloat(), safeTop) * density).toInt()
+        val bottom = (maxOf(settings.bottomMargin.toFloat(), safeBottom) * density).toInt()
+        val margins = overlay.layoutParams as LayoutParams
+        if (margins.topMargin == top && margins.bottomMargin == bottom) return
         overlay.updateLayoutParams<LayoutParams> {
-            topMargin = (settings.topMargin * density).toInt()
-            bottomMargin = (settings.bottomMargin * density).toInt()
+            topMargin = top
+            bottomMargin = bottom
         }
     }
 

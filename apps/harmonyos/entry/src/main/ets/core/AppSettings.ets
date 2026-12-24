@@ -55,6 +55,9 @@ export class AppSettings {
   public cellularQuality: string = 'medium';
   public autoListen: boolean = false;
   public autoFullscreen: boolean = false;
+  public fullscreenDirection: string = 'auto';
+  public portraitMessages: string = 'chat';
+  public portraitScale: string = 'fill';
   public doubleTapPause: boolean = false;
   public hidePipDanmaku: boolean = true;
   public showPlayerSc: boolean = true;
@@ -166,6 +169,11 @@ export class AppSettings {
 
       this.autoListen = p.getSync('autoListen', false) as boolean;
       this.autoFullscreen = p.getSync('autoFullscreen', false) as boolean;
+      const direction = p.getSync('fullscreenDirection', 'auto') as string;
+      this.fullscreenDirection = direction === 'portrait' || direction === 'landscape' ? direction : 'auto';
+      const messages = p.getSync('portraitMessages', 'chat') as string;
+      this.portraitMessages = messages === 'off' || messages === 'scroll' ? messages : 'chat';
+      this.portraitScale = p.getSync('portraitScale', 'fill') === 'fit' ? 'fit' : 'fill';
       this.doubleTapPause = p.getSync('doubleTapPause', false) as boolean;
       this.hidePipDanmaku = p.getSync('hidePipDanmaku', true) as boolean;
       this.showPlayerSc = p.getSync('showPlayerSc', true) as boolean;
@@ -240,6 +248,9 @@ export class AppSettings {
       p.putSync('mobileQuality', this.cellularQuality);
       p.putSync('autoListen', this.autoListen);
       p.putSync('autoFullscreen', this.autoFullscreen);
+      p.putSync('fullscreenDirection', this.fullscreenDirection);
+      p.putSync('portraitMessages', this.portraitMessages);
+      p.putSync('portraitScale', this.portraitScale);
       p.putSync('doubleTapPause', this.doubleTapPause);
       p.putSync('hidePipDanmaku', this.hidePipDanmaku);
       p.putSync('showPlayerSc', this.showPlayerSc);
@@ -299,6 +310,9 @@ export class AppSettings {
     this.cellularQuality = 'medium';
     this.autoListen = false;
     this.autoFullscreen = false;
+    this.fullscreenDirection = 'auto';
+    this.portraitMessages = 'chat';
+    this.portraitScale = 'fill';
     this.doubleTapPause = false;
     this.hidePipDanmaku = true;
     this.showPlayerSc = true;

@@ -5,6 +5,8 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.LruCache
+import uniffi.simple_live_ffi.ChatBatch
+import uniffi.simple_live_ffi.ChatDetail
 import uniffi.simple_live_ffi.ChatItem
 import uniffi.simple_live_ffi.ChatListConfig
 import uniffi.simple_live_ffi.ChatReader
@@ -222,9 +224,39 @@ internal class OverlaySession(
             val count = schedule.due(next, elapsed)
             val items = overlaySamples(source.seed, next, count)
             val epoch = spec
+            list?.takeIf { it.messages || it.superChats }?.let { config ->
+                val update = replayRows(items, next, config)
+                if (update.rows.isNotEmpty()) deliverRows(update)
+            }
             submit(items, epoch)
             next += count
         }
+    }
+
+    /** 离线回放也需要独立的聊天列表。在无弹幕画布时仍能验证聊天和 SC。 */
+    private fun replayRows(items: List<ChatItem>, first: Long, config: ChatListConfig): ChatUpdate {
+        val now = System.currentTimeMillis() / 1000
+        val rows = mutableListOf<ChatDetail>()
+        val pin = "置顶留言"
+        val filtered = config.blocked.isNotEmpty() || config.patterns.isNotEmpty()
+        val allowed = if (!filtered) null else {
+            // 合成样本沿用 Rust 的关键词和正则语义，不在 UI 线程匹配。
+            val candidates = items + ChatItem(pin, -1, "top")
+            createOverlayLayout(OverlayConfig(320f, 180f, 16, 100, config.blocked, config.patterns))
+                ?.use { it.prepare(1, 0, candidates) }.orEmpty().toSet()
+        }
+        for (index in items.indices) {
+            val id = first + index
+            val user = "访客${id % 99 + 1}"
+            if (config.messages && (allowed == null || index in allowed)) {
+                rows.add(ChatDetail.Message(index, user))
+            }
+            if (config.superChats && id % 100 == 0L && (allowed == null || items.size in allowed)) {
+                rows.add(ChatDetail.SuperChat("demo-$id", user, pin, 30, now, now + 10,
+                    0xff2563eb.toInt(), 0xff1d4ed8.toInt()))
+            }
+        }
+        return ChatUpdate(ChatBatch(items, 0), false, config.revision, rows)
     }
 
     private fun submit(items: List<ChatItem>, epoch: LayoutSpec?) {

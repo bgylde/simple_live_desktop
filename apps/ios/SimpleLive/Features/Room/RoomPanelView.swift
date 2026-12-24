@@ -140,6 +140,7 @@ public struct ChatListPanel: View {
     let statusText: String?
     let appearance: ChatAppearance
     let enabled: Bool
+    var floating = false
 
     @State private var following = true
 
@@ -180,9 +181,10 @@ public struct ChatListPanel: View {
                                         .id(line.sequence)
                                 }
                             }
-                            .padding(.horizontal, 12)
+                            .padding(.horizontal, floating ? 0 : 12)
                             .padding(.vertical, 8)
                         }
+                        .defaultScrollAnchor(floating ? .bottom : nil)
                         .accessibilityIdentifier("room.chatScrollView")
                         .modifier(ChatFollowTrackingModifier(following: $following))
                         .onChange(of: messages.last?.sequence) { _, latest in
@@ -212,17 +214,25 @@ public struct ChatListPanel: View {
         }
     }
 
+    @ViewBuilder
     private func chatRow(_ line: ChatLine) -> some View {
         let user = line.user.isEmpty ? "访客" : line.user
-        let text = Text("\(user)：").foregroundStyle(.secondary) + Text(line.text).foregroundStyle(.primary)
-        return text
-            .font(.system(size: CGFloat(appearance.size)))
-            .padding(.horizontal, appearance.bubbles ? 10 : 0)
-            .padding(.vertical, appearance.bubbles ? 5 : 2)
-            .background(
-                appearance.bubbles ? Color(.secondarySystemBackground) : Color.clear,
-                in: RoundedRectangle(cornerRadius: 10)
-            )
+        if floating {
+            (Text("\(user)：").foregroundStyle(Color(white: 0.84)) + Text(line.text).foregroundStyle(.white))
+                .font(.system(size: CGFloat(appearance.size)))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(.black.opacity(0.44), in: RoundedRectangle(cornerRadius: 14))
+        } else {
+            (Text("\(user)：").foregroundStyle(Color(.secondaryLabel)) + Text(line.text).foregroundStyle(Color(.label)))
+                .font(.system(size: CGFloat(appearance.size)))
+                .padding(.horizontal, appearance.bubbles ? 10 : 0)
+                .padding(.vertical, appearance.bubbles ? 5 : 2)
+                .background(
+                    appearance.bubbles ? Color(.secondarySystemBackground) : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 10)
+                )
+        }
     }
 }
 
@@ -334,6 +344,7 @@ public struct FavoriteQuickSwitchPanel: View {
 private struct ChatFollowTrackingModifier: ViewModifier {
     @Binding var following: Bool
     @State private var isNearBottom = true
+    @State private var interacting = false
 
     func body(content: Content) -> some View {
         if #available(iOS 18.0, *) {
@@ -343,11 +354,13 @@ private struct ChatFollowTrackingModifier: ViewModifier {
                         geo.contentOffset.y + geo.containerSize.height >= geo.contentSize.height - 32
                 } action: { _, nearBottom in
                     isNearBottom = nearBottom
+                    if interacting && !nearBottom && following { following = false }
                     if nearBottom && !following {
                         following = true
                     }
                 }
                 .onScrollPhaseChange { _, newPhase in
+                    interacting = newPhase == .interacting || newPhase == .decelerating
                     if newPhase == .interacting && !isNearBottom && following {
                         following = false
                     } else if (newPhase == .idle || newPhase == .decelerating) && isNearBottom && !following {

@@ -4,6 +4,21 @@ import XCTest
 
 final class DanmakuAndRenderingTests: XCTestCase {
     @MainActor
+    func testPortraitChatSuppressesScrollingWithoutReplayingHiddenItems() {
+        let controller = DanmakuOverlayController()
+        controller.updateViewport(CGSize(width: 390, height: 720))
+        controller.configure(enabled: true, settings: DanmakuSettings(), blockedWords: [])
+        controller.setScrollingSuppressed(true)
+        controller.ingestOverlayItems([ChatItem(text: "清屏期间", color: -1, placement: "scroll")])
+        XCTAssertTrue(controller.sprites.isEmpty)
+        controller.setScrollingSuppressed(false)
+        controller.ingestOverlayItems([ChatItem(text: "恢复后", color: -1, placement: "scroll")])
+        XCTAssertEqual(controller.sprites.map(\.text), ["恢复后"])
+        controller.setScrollingSuppressed(true)
+        XCTAssertTrue(controller.sprites.isEmpty)
+    }
+
+    @MainActor
     func testDanmakuOverlayIngestFiltersBlockedWordsAndPatterns() {
         let controller = DanmakuOverlayController()
         controller.updateViewport(CGSize(width: 800, height: 450))

@@ -1,4 +1,5 @@
 import { image } from '@kit.ImageKit';
+import { PlaybackChoice } from '../common/PlaybackChoice';
 import { showToast } from '../common/Feedback';
 import {
   BufferProfileConfig,
@@ -7,6 +8,7 @@ import {
   RoomInfo,
   SourceInfo,
   argbToCssHex,
+  audienceLabel,
   chooseStartingQuality,
   elapsedClock,
   errorLabel,
@@ -56,6 +58,7 @@ interface ScPinItem {
   color: string;
   bottomColor: string;
   endTime: number;
+  overlayUntil: number;
 }
 
 interface PlayerEventMsg {
@@ -83,6 +86,7 @@ export struct LiveRoomPage {
   };
   public onBack: () => void = () => {};
 
+  @StorageProp('sl_phone_player') @Watch('updateFullscreen') phonePlayer: boolean = false;
   @StorageProp('sl_is_landscape') isLandscape: boolean = false;
   @StorageProp('sl_is_dual_pane') isDualPane: boolean = false;
   @StorageProp('sl_half_folded') isHalfFolded: boolean = false;
@@ -104,6 +108,19 @@ export struct LiveRoomPage {
   @State private locked: boolean = false;
   @State private showControls: boolean = true;
   @State private fullscreen: boolean = false;
+  @State private portrait: boolean = false;
+  @State private portraitScale: string = AppSettings.shared().portraitScale;
+  @State private portraitMessages: string = AppSettings.shared().portraitMessages;
+  @State private gestureHint: string = '';
+  @State private closeAt: number = 0;
+  private previousMessages: string = 'chat';
+  private directionOverride: string = '';
+  private appliedDirection: string = '';
+  private sizeKnown: boolean = false;
+  private originalBrightness: number = -1;
+  private roomBrightness: number = -1;
+  private dragStart: number = 0;
+  private adjustingBrightness: boolean = false;
   @State private followed: boolean = false;
   @State private intro: string = '';
   @State private startedAt: number | null = null;
@@ -141,6 +158,8 @@ export struct LiveRoomPage {
   private xComponentController: XComponentController = new XComponentController();
   private readonly pipSupported: boolean = BackgroundMediaManager.supportsPiP();
   private chatScroller: Scroller = new Scroller();
+  private floatingScroller: Scroller = new Scroller();
+  private followFloating: boolean = true;
   private surfaceId: string = '';
   private openReq: number = 0;
   private streamVersion: number = 0;
@@ -161,7 +180,12 @@ export struct LiveRoomPage {
 
   aboutToAppear(): void {
     this.closed = false;
+    this.originalBrightness = AdaptiveLayout.shared().windowBrightness();
     registerRoomBackHandler(() => {
+      if (this.sheetOpen) {
+        this.sheetOpen = false;
+        return true;
+      }
       if (this.fullscreen) {
         this.toggleFullscreen(false);
         return true;
@@ -184,6 +208,10 @@ export struct LiveRoomPage {
     this.elapsedTimer = setInterval(() => {
       this.elapsedSec++;
       this.pruneExpiredSc();
+      if (this.closeAt > 0 && Date.now() >= this.closeAt) {
+        this.closeAt = 0;
+        this.onBack();
+      }
     }, 1000);
     this.loadMetaAndOpen();
   }
@@ -223,7 +251,10 @@ export struct LiveRoomPage {
     BackgroundMediaManager.shared().deactivate();
     AdaptiveLayout.shared().setKeepScreenOn(false);
     AdaptiveLayout.shared().setSystemBarVisible(true);
-    AdaptiveLayout.shared().setFullscreenOrientation(false);
+    AdaptiveLayout.shared().setFullscreenOrientation('auto');
+    if (this.roomBrightness >= 0) {
+      AdaptiveLayout.shared().setWindowBrightness(this.originalBrightness);
+    }
   }
 
   private async loadMetaAndOpen(): Promise<void> {
@@ -430,8 +461,14 @@ export struct LiveRoomPage {
           this.recovery.markStable();
         }
       } else if (ev.type === 'videoSize' && ev.width !== undefined && ev.height !== undefined) {
-        this.videoWidth = ev.width;
-        this.videoHeight = ev.height;
+        if (ev.width > 0 && ev.height > 0) {
+          this.sizeKnown = true;
+          this.videoWidth = ev.width;
+          this.videoHeight = ev.height;
+          if (this.fullscreen) {
+            this.updateFullscreen();
+          }
+        }
       } else if (ev.type === 'stats' && this.diagnosticsOn && ev.stats !== undefined) {
         const s = ev.stats;
         const container = (s['container'] as string) ?? '';
@@ -550,7 +587,7 @@ export struct LiveRoomPage {
         if (!this.chatRunning || this.chatHandle !== handle) {
           break;
         }
-        if (update.items.length > 0 && this.danmakuEnabled && !this.paused) {
+        if (update.items.length > 0 && this.scrollingEnabled() && !this.paused) {
           this.danmakuFeed.push(update.items);
           this.danmakuBatchVersion++;
         }
@@ -591,6 +628,7 @@ export struct LiveRoomPage {
               price: row.price ?? 0,
               color: color,
               bottomColor: bottom,
+              overlayUntil: this.elapsedSec + 15,
               endTime: row.endTime ?? (Math.floor(Date.now() / 1000) + 60),
             };
             this.pinnedSc = this.pinnedSc.concat([scItem]);
@@ -602,7 +640,7 @@ export struct LiveRoomPage {
             next.splice(0, next.length - 200);
           }
           this.chatRows = next;
-          if (this.chatAutoFollow) {
+          if (this.chatAutoFollow || (this.portrait && this.followFloating)) {
             this.scrollChatToBottom(32);
           }
         }
@@ -642,7 +680,16 @@ export struct LiveRoomPage {
       this.chatScrollTimer = -1;
     }
     const run = (): void => {
-      if (this.closed || this.activePanelTab !== 0 || this.fullscreen || this.chatRows.length === 0) {
+      if (!this.closed && this.portrait && this.followFloating && this.showControls &&
+        this.portraitMessages === 'chat' && this.chatRows.length > 0) {
+        try {
+          this.floatingScroller.scrollEdge(Edge.Bottom);
+        } catch {
+          // 切换消息样式或清屏时列表可能已卸载。
+        }
+      }
+      if (this.closed || !this.chatAutoFollow || this.activePanelTab !== 0 ||
+        (this.fullscreen && this.activeSheet !== 'chat') || this.chatRows.length === 0) {
         return;
       }
       try {
@@ -682,15 +729,64 @@ export struct LiveRoomPage {
   }
 
   private toggleFullscreen(force?: boolean): void {
-    const next = force !== undefined ? force : !this.fullscreen;
-    this.fullscreen = next;
-    if (!this.is2in1) {
-      AdaptiveLayout.shared().setSystemBarVisible(!next);
-      AdaptiveLayout.shared().setFullscreenOrientation(next);
-    }
-    if (!next && this.chatAutoFollow) {
+    this.fullscreen = force ?? !this.fullscreen;
+    this.directionOverride = '';
+    this.updateFullscreen();
+    if (!this.fullscreen && this.chatAutoFollow) {
       this.scrollChatToBottom(80);
     }
+  }
+
+  private updateFullscreen(): void {
+    if (this.closed || this.is2in1) {
+      return;
+    }
+    let direction = this.directionOverride || AppSettings.shared().fullscreenDirection;
+    if (!this.fullscreen) {
+      direction = 'auto';
+    } else if (!this.phonePlayer) {
+      direction = 'landscape';
+    } else if (direction === 'auto' && this.sizeKnown && this.videoHeight !== this.videoWidth) {
+      direction = this.videoHeight > this.videoWidth ? 'portrait' : 'landscape';
+    }
+    const key = this.fullscreen ? direction : 'normal';
+    if (this.appliedDirection === key) {
+      return;
+    }
+    this.appliedDirection = key;
+    this.portrait = direction === 'portrait';
+    this.gestureHint = '';
+    this.showControls = true;
+    this.followFloating = true;
+    this.scheduleHideControls();
+    AdaptiveLayout.shared().setSystemBarVisible(!this.fullscreen, this.portrait);
+    AdaptiveLayout.shared().setFullscreenOrientation(direction);
+  }
+
+  private scrollingEnabled(): boolean {
+    return this.danmakuEnabled && (!this.portrait || (this.showControls && this.portraitMessages === 'scroll'));
+  }
+
+  private currentScale(): string {
+    return this.portrait ? this.portraitScale : this.videoScale;
+  }
+
+  private setPortraitMessages(value: string): void {
+    this.portraitMessages = value;
+    if (value === 'scroll' && !this.danmakuEnabled) {
+      this.danmakuEnabled = true;
+      AppSettings.shared().danmakuEnabled = true;
+    }
+    AppSettings.shared().portraitMessages = value;
+    AppSettings.shared().saveAll();
+  }
+
+  private openPanel(tab: number): void {
+    this.activePanelTab = tab;
+    this.activeSheet = 'chat';
+    this.sheetOpen = true;
+    this.chatAutoFollow = true;
+    this.scrollChatToBottom(80);
   }
 
   private async toggleFollow(): Promise<void> {
@@ -769,16 +865,19 @@ export struct LiveRoomPage {
     if (this.hideControlsTimer >= 0) {
       clearTimeout(this.hideControlsTimer);
     }
+    if (this.portrait) {
+      return;
+    }
     this.hideControlsTimer = setTimeout(() => {
       this.showControls = false;
     }, 4500);
   }
 
   private targetAspect(): number {
-    if (this.videoScale === 'wide') {
+    if (this.currentScale() === 'wide') {
       return 16 / 9;
     }
-    if (this.videoScale === 'classic') {
+    if (this.currentScale() === 'classic') {
       return 4 / 3;
     }
     return Math.max(0.2, Math.min(5.0, this.videoWidth / Math.max(1, this.videoHeight)));
@@ -789,31 +888,31 @@ export struct LiveRoomPage {
   }
 
   private xComponentWidth(): Length | undefined {
-    if (this.videoScale === 'stretch') {
+    if (this.currentScale() === 'stretch') {
       return '100%';
     }
     const target = this.targetAspect();
     const stage = this.stageAspect();
-    if (this.videoScale === 'fill') {
+    if (this.currentScale() === 'fill') {
       return target >= stage ? undefined : '100%';
     }
     return target >= stage ? '100%' : undefined;
   }
 
   private xComponentHeight(): Length | undefined {
-    if (this.videoScale === 'stretch') {
+    if (this.currentScale() === 'stretch') {
       return '100%';
     }
     const target = this.targetAspect();
     const stage = this.stageAspect();
-    if (this.videoScale === 'fill') {
+    if (this.currentScale() === 'fill') {
       return target >= stage ? '100%' : undefined;
     }
     return target >= stage ? undefined : '100%';
   }
 
   private xComponentAspect(): number | undefined {
-    if (this.videoScale === 'stretch') {
+    if (this.currentScale() === 'stretch') {
       return undefined;
     }
     return this.targetAspect();
@@ -908,6 +1007,145 @@ export struct LiveRoomPage {
     .width('100%')
   }
 
+  private floatingRows(): ChatRowItem[] {
+    return this.chatRows.filter((row: ChatRowItem) => !row.isSc);
+  }
+
+  private floatingSc(): ScPinItem[] {
+    return this.pinnedSc.filter((sc: ScPinItem) => sc.overlayUntil > this.elapsedSec).slice(-2);
+  }
+
+  private showPortraitMessages(): boolean {
+    return this.portraitMessages === 'chat' || (this.portraitMessages === 'scroll' && this.danmakuEnabled);
+  }
+
+  @Styles
+  portraitIconButton() {
+    .width(38).height(38).padding(0).backgroundColor('#70000000')
+    .responseRegion({ x: -3, y: -3, width: 44, height: 44 })
+  }
+
+  @Builder
+  PortraitControls() {
+    Column({ space: 8 }) {
+      Row({ space: 6 }) {
+        Row({ space: 6 }) {
+          Image(this.room.avatar.length > 0 ? this.room.avatar : platformMediaRes(this.room.site))
+            .width(30).height(30).borderRadius(15).objectFit(ImageFit.Cover)
+          Text(this.room.anchor || this.room.title)
+            .fontSize(13).fontWeight(FontWeight.Medium).fontColor('#FFFFFF')
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+          Button(this.followed ? '已关注' : '＋关注')
+            .height(28).fontSize(12).padding({ left: 8, right: 8 }).fontColor('#FFFFFF')
+            .responseRegion({ x: 0, y: -2, width: '100%', height: 32 })
+            .backgroundColor(this.followed ? '#30FFFFFF' : AppSettings.shared().accentColor)
+            .onClick(() => this.toggleFollow())
+        }
+        .layoutWeight(1).padding(4).borderRadius(19).backgroundColor('#70000000')
+        .responseRegion({ x: 0, y: -2, width: '100%', height: 42 })
+        .onClick(() => this.openPanel(1))
+        if (this.room.online > 0) {
+          Text(audienceLabel(this.room.online)).fontColor('#FFFFFF').fontSize(12)
+            .padding({ left: 8, right: 8, top: 7, bottom: 7 }).backgroundColor('#70000000').borderRadius(16)
+        }
+        Button() {
+          SymbolGlyph($r('sys.symbol.xmark')).fontSize(16).fontColor(['#FFFFFF'])
+        }.portraitIconButton()
+        .accessibilityText('退出全屏').onClick(() => this.toggleFullscreen(false))
+      }
+      .width('100%')
+      Blank().layoutWeight(1).hitTestBehavior(HitTestMode.None)
+      if (this.showPortraitMessages() && AppSettings.shared().showPlayerSc) {
+        ForEach(this.floatingSc(), (item: ScPinItem) => {
+          Text(`¥${item.price}  ${item.user}：${item.text}`)
+            .fontSize(14).fontColor('#FFFFFF').maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+            .padding(10).borderRadius(12).backgroundColor(item.color).constraintSize({ maxWidth: '75%' })
+            .onClick(() => this.openPanel(0))
+        }, (item: ScPinItem) => item.id)
+      }
+      if (this.portraitMessages === 'chat' && this.chatRows.length > 0) {
+        Stack({ alignContent: Alignment.TopStart }) {
+          List({ space: 4, scroller: this.floatingScroller }) {
+            ForEach(this.floatingRows(), (row: ChatRowItem) => {
+              ListItem() {
+                Text() {
+                  Span((row.user || '访客') + '：').fontColor('#D6D6D6')
+                  Span(row.text).fontColor('#FFFFFF')
+                }
+                .fontSize(AppSettings.shared().chatAppearance.size)
+                .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                .borderRadius(14).backgroundColor('#70000000')
+              }
+            }, (row: ChatRowItem) => row.id.toString())
+          }
+          .width('100%')
+          .constraintSize({ maxHeight: Math.min(this.stageHeight * 0.25, (AppSettings.shared().chatAppearance.size + 17) * 6) })
+          .scrollBar(BarState.Off)
+          .onAppear(() => {
+            this.followFloating = true;
+            this.scrollChatToBottom();
+          })
+          .onTouch((ev: TouchEvent) => {
+            if (ev.type === TouchType.Down) {
+              this.followFloating = false;
+            }
+          })
+          .onScrollStop(() => { this.followFloating = this.floatingScroller.isAtEnd(); })
+          .onReachEnd(() => { this.followFloating = true; })
+          .onClick(() => this.openPanel(0))
+          Row().width('100%').height(24)
+            .linearGradient({ direction: GradientDirection.Bottom, colors: [['#00000000', 0], ['#FF000000', 1]] })
+            .blendMode(BlendMode.DST_IN)
+            .hitTestBehavior(HitTestMode.None)
+        }.width('75%').blendMode(BlendMode.SRC_OVER, BlendApplyType.OFFSCREEN)
+      }
+      Row({ space: 6 }) {
+        Text('聊天消息  ⌃').fontColor('#FFFFFF').fontSize(13).maxLines(1).layoutWeight(1)
+          .padding({ left: 10, right: 8 }).height(38).backgroundColor('#70000000').borderRadius(19)
+          .responseRegion({ x: 0, y: -3, width: '100%', height: 44 })
+          .onClick(() => this.openPanel(0))
+        Button() {
+          SymbolGlyph(this.paused ? $r('sys.symbol.play_fill') : $r('sys.symbol.pause_fill'))
+            .fontSize(16).fontColor(['#FFFFFF'])
+        }.portraitIconButton()
+        .accessibilityText(this.paused ? '继续' : '暂停').onClick(() => this.setPaused(!this.paused))
+        Button() {
+          SymbolGlyph(this.showPortraitMessages() ? $r('sys.symbol.ellipsis_message_fill') : $r('sys.symbol.ellipsis_message'))
+            .fontSize(18).fontColor(['#FFFFFF'])
+        }.portraitIconButton()
+        .accessibilityText(this.showPortraitMessages() ? '关闭消息' : '开启消息')
+        .onClick(() => {
+          if (this.showPortraitMessages()) {
+            this.previousMessages = this.portraitMessages;
+            this.setPortraitMessages('off');
+          } else {
+            this.setPortraitMessages(this.portraitMessages === 'off' ? this.previousMessages : this.portraitMessages);
+          }
+        })
+        if (this.qualities.length > 0) {
+          Text(this.currentQualityLabel()).fontColor('#FFFFFF').fontSize(12).maxLines(1)
+            .padding({ left: 8, right: 8 }).height(38).constraintSize({ maxWidth: 70 })
+            .backgroundColor('#70000000').borderRadius(19)
+            .responseRegion({ x: 0, y: -3, width: '100%', height: 44 })
+            .onClick(() => {
+              this.activeSheet = 'quality';
+              this.sheetOpen = true;
+            })
+        }
+        Button() {
+          SymbolGlyph($r('sys.symbol.ellipsis_circle')).fontSize(18).fontColor(['#FFFFFF'])
+        }.portraitIconButton()
+        .accessibilityText('更多').onClick(() => {
+          this.activeSheet = 'quick';
+          this.sheetOpen = true;
+        })
+      }.width('100%')
+    }
+    .width('100%').height('100%').alignItems(HorizontalAlign.Start)
+    .padding({ left: this.safeLeft + 12, right: this.safeRight + 12, top: this.safeTop + 8, bottom: this.fsPadBottom() })
+    .hitTestBehavior(HitTestMode.Transparent)
+  }
+
   @Builder
   PlayerArea() {
     Stack({ alignContent: Alignment.Center }) {
@@ -929,7 +1167,7 @@ export struct LiveRoomPage {
         })
 
       DanmakuOverlayView({
-        enabledFlag: this.danmakuEnabled,
+        enabledFlag: this.scrollingEnabled(),
         settingsVersion: this.danmakuSettingsVersion,
         batchVersion: this.danmakuBatchVersion,
         paused: this.paused,
@@ -939,9 +1177,46 @@ export struct LiveRoomPage {
         config: AppSettings.shared().danmaku,
       })
         .width('100%')
-        .height('100%')
+        .height(this.portrait ? Math.max(1, this.stageHeight - this.safeTop - this.fsPadBottom() - 108) : '100%')
+        .offset({ y: this.portrait ? (this.safeTop - this.fsPadBottom()) / 2 : 0 })
 
-      if (this.diagnosticsOn && this.statsText.length > 0) {
+      if (this.portrait) {
+        Row().width('100%').height('100%').backgroundColor(Color.Transparent)
+          .gesture(GestureGroup(GestureMode.Exclusive,
+            TapGesture({ count: 2 }).onAction(() => {
+              if (AppSettings.shared().doubleTapPause) {
+                this.setPaused(!this.paused);
+              } else {
+                this.toggleFullscreen(false);
+              }
+            }),
+            TapGesture().onAction(() => { this.showControls = !this.showControls; }),
+            PanGesture({ direction: PanDirection.Vertical, distance: 12 })
+              .onActionStart((ev: GestureEvent) => {
+                this.adjustingBrightness = ev.fingerList[0].localX < this.stageWidth / 2;
+                this.dragStart = this.adjustingBrightness ?
+                  (this.roomBrightness < 0 ? (this.originalBrightness < 0 ? 0.5 : this.originalBrightness) : this.roomBrightness) :
+                  this.volume;
+              })
+              .onActionUpdate((ev: GestureEvent) => {
+                const ratio = Math.min(1, Math.max(0, this.dragStart - ev.offsetY / Math.max(1, this.stageHeight)));
+                if (this.adjustingBrightness) {
+                  this.roomBrightness = Math.max(0.02, ratio);
+                  AdaptiveLayout.shared().setWindowBrightness(this.roomBrightness);
+                } else {
+                  this.volume = ratio;
+                  NativeBridge.playerSetVolume(ratio);
+                }
+                this.gestureHint = (this.adjustingBrightness ? '亮度 ' : '音量 ') + Math.round(ratio * 100) + '%';
+              })
+              .onActionEnd(() => { this.gestureHint = ''; })
+              .onActionCancel(() => { this.gestureHint = ''; })
+          ))
+      }
+      if (this.gestureHint.length > 0) {
+        Text(this.gestureHint).fontColor('#FFFFFF').padding(12).borderRadius(12).backgroundColor('#B0000000')
+      }
+      if ((!this.portrait || this.showControls) && this.diagnosticsOn && this.statsText.length > 0) {
         Text(this.statsText + (this.danmakuEnabled && !this.paused && this.danmakuFeed.frameInfo.length > 0
           ? '\n' + this.danmakuFeed.frameInfo : ''))
           .fontSize(10)
@@ -952,7 +1227,7 @@ export struct LiveRoomPage {
           .border({ width: 0.5, color: '#33FFFFFF' })
           .position({
             x: this.fullscreen ? this.fsPadLeft() : 10,
-            y: this.fullscreen ? this.fsPadTop() + 44 : 50,
+            y: this.portrait ? this.safeTop + 62 : (this.fullscreen ? this.fsPadTop() + 44 : 50),
           })
       }
 
@@ -988,7 +1263,9 @@ export struct LiveRoomPage {
         .border({ width: 0.5, color: '#26FFFFFF' })
       }
 
-      if (this.showControls) {
+      if (this.showControls && this.portrait) {
+        this.PortraitControls()
+      } else if (this.showControls) {
         Column() {
           // 顶部控制栏（非全屏时标题栏已移至视频上方，避免遮挡画面）
           if (this.fullscreen) {
@@ -1271,6 +1548,7 @@ export struct LiveRoomPage {
       }
     })
     .onClick(() => {
+      if (this.portrait) { return; }
       this.showControls = !this.showControls;
       if (this.showControls) {
         this.scheduleHideControls();
@@ -1278,8 +1556,12 @@ export struct LiveRoomPage {
     })
     .gesture(
       TapGesture({ count: 2 }).onAction(() => {
-        if (!this.locked && AppSettings.shared().doubleTapPause) {
-          this.setPaused(!this.paused);
+        if (!this.portrait && !this.locked) {
+          if (AppSettings.shared().doubleTapPause) {
+            this.setPaused(!this.paused);
+          } else {
+            this.toggleFullscreen();
+          }
         }
       })
     )
@@ -1754,6 +2036,37 @@ export struct LiveRoomPage {
         }
         .width('100%')
 
+        if (this.fullscreen && this.phonePlayer) {
+          Row({ space: 8 }) {
+            Button(this.portrait ? '切换到横屏' : '切换到竖屏')
+              .layoutWeight(1).fontSize(14).backgroundColor(AppSettings.shared().accentColor)
+              .onClick(() => {
+                this.sheetOpen = false;
+                this.directionOverride = this.portrait ? 'landscape' : 'portrait';
+                this.updateFullscreen();
+              })
+            if (this.sources.length > 0) {
+              Button('切换线路').layoutWeight(1).fontSize(14).backgroundColor(AppSettings.shared().accentColor)
+                .onClick(() => { this.activeSheet = 'source'; })
+            }
+          }.width('100%')
+          if (this.portrait) {
+            PlaybackChoice({
+              title: '竖屏全屏消息样式', values: ['chat', 'scroll', 'off'],
+              labels: ['聊天列表', '滚动弹幕', '关闭'], selected: this.portraitMessages,
+              onSelect: (value: string) => this.setPortraitMessages(value),
+            })
+            PlaybackChoice({
+              title: '定时关闭', values: ['0', '15', '30', '60'],
+              labels: ['取消', '15 分', '30 分', '60 分'], selected: this.closeAt === 0 ? '0' : '',
+              onSelect: (value: string) => {
+                this.closeAt = value === '0' ? 0 : Date.now() + Number(value) * 60000;
+                showToast(this.getUIContext(), value === '0' ? '已取消定时关闭' : value + ' 分钟后关闭直播间');
+              },
+            })
+          }
+        }
+
         // 画面比例（标题在上，分段胶囊在下，永不换行）
         Column({ space: 8 }) {
           Text('画面比例')
@@ -1762,22 +2075,27 @@ export struct LiveRoomPage {
             .fontColor($r('app.color.sl_text_secondary'))
             .width('100%')
           Row({ space: 4 }) {
-            ForEach(VIDEO_SCALES, (sc: string) => {
+            ForEach(this.portrait ? ['fill', 'fit'] : VIDEO_SCALES, (sc: string) => {
               Text(videoScaleLabel(sc))
                 .layoutWeight(1)
                 .textAlign(TextAlign.Center)
                 .height(34)
                 .fontSize(12)
-                .fontWeight(this.videoScale === sc ? FontWeight.Bold : FontWeight.Normal)
+                .fontWeight(this.currentScale() === sc ? FontWeight.Bold : FontWeight.Normal)
                 .borderRadius(10)
-                .backgroundColor(this.videoScale === sc ? AppSettings.shared().accentColor : Color.Transparent)
-                .fontColor(this.videoScale === sc ? '#FFFFFF' : $r('app.color.sl_text_primary'))
+                .backgroundColor(this.currentScale() === sc ? AppSettings.shared().accentColor : Color.Transparent)
+                .fontColor(this.currentScale() === sc ? '#FFFFFF' : $r('app.color.sl_text_primary'))
                 .onClick(() => {
-                  this.videoScale = sc;
-                  AppSettings.shared().videoScale = sc;
+                  if (this.portrait) {
+                    this.portraitScale = sc;
+                    AppSettings.shared().portraitScale = sc;
+                  } else {
+                    this.videoScale = sc;
+                    AppSettings.shared().videoScale = sc;
+                  }
                   AppSettings.shared().saveAll();
                 })
-            }, (sc: string) => `${sc}_${this.videoScale === sc ? 1 : 0}`)
+            }, (sc: string) => `${sc}_${this.currentScale() === sc ? 1 : 0}`)
           }
           .padding(3)
           .borderRadius(12)
@@ -1908,7 +2226,11 @@ export struct LiveRoomPage {
 
   @Builder
   ActiveSheetBuilder() {
-    if (this.activeSheet === 'quality') {
+    if (this.activeSheet === 'chat') {
+      Column() {
+        this.ChatPanel()
+      }.width('100%').height('100%')
+    } else if (this.activeSheet === 'quality') {
       this.QualitySheetBuilder()
     } else if (this.activeSheet === 'source') {
       this.SourceSheetBuilder()
@@ -1919,80 +2241,51 @@ export struct LiveRoomPage {
     }
   }
 
+  private beside(): boolean {
+    return !this.fullscreen && (this.isHalfFolded ? this.foldVertical : this.isDualPane || this.isLandscape);
+  }
+
   build() {
+    // 固定 XComponent 所在节点。全屏与折叠只改变容器约束和相邻面板，不重新绑定视频表面。
     Column() {
-      if (this.fullscreen) {
-        this.PlayerArea()
-      } else if (this.isHalfFolded && !this.foldVertical) {
+      if (!this.fullscreen && this.safeTop > 0) {
+        Row().width('100%').height(this.safeTop).backgroundColor($r('app.color.sl_card_bg'))
+      }
+      Row() {
         Column() {
-          if (this.safeTop > 0) {
-            Row().width('100%').height(this.safeTop).backgroundColor($r('app.color.sl_card_bg'))
+          if (!this.fullscreen) {
+            this.RoomTopBar()
           }
           Column() {
-            this.RoomTopBar()
-            Column() {
-              this.PlayerArea()
-            }
-            .layoutWeight(1)
-            .width('100%')
+            this.PlayerArea()
           }
-          .height(Math.max(1, this.foldStart - this.safeTop))
           .width('100%')
-          Row().height(this.foldGap).width('100%')
+          .layoutWeight(this.fullscreen || this.beside() || this.isHalfFolded ? 1 : 0)
+          if (!this.fullscreen && !this.beside() && !this.isHalfFolded) {
+            this.ChatPanel()
+          }
+        }
+        .width(this.beside() ? (this.isHalfFolded ? Math.max(1, this.foldStart - this.safeLeft) : '70%') : '100%')
+        .height('100%')
+        if (this.beside()) {
+          if (this.isHalfFolded) {
+            Column().width(this.foldGap).height('100%')
+          }
           Column() {
             this.ChatPanel()
           }
-          .layoutWeight(1)
-          .width('100%')
+          .layoutWeight(1).height('100%')
         }
-        .width('100%')
-        .height('100%')
-        .padding({ left: this.safeLeft, right: this.safeRight })
-      } else if (this.isHalfFolded || this.isDualPane || this.isLandscape) {
-        Column() {
-          if (this.safeTop > 0) {
-            Row().width('100%').height(this.safeTop).backgroundColor($r('app.color.sl_card_bg'))
-          }
-          Row() {
-            Column() {
-              this.RoomTopBar()
-              Column() {
-                this.PlayerArea()
-              }
-              .layoutWeight(1)
-              .width('100%')
-            }
-            .width(this.isHalfFolded ? Math.max(1, this.foldStart - this.safeLeft) : '70%')
-            .height('100%')
-            if (this.isHalfFolded) {
-              Column().width(this.foldGap).height('100%')
-            }
-            Column() {
-              this.ChatPanel()
-            }
-            .layoutWeight(1)
-            .height('100%')
-            .backgroundColor($r('app.color.sl_page_bg'))
-          }
-          .layoutWeight(1)
-          .width('100%')
-          .padding({ left: this.safeLeft, right: this.safeRight })
-        }
-        .width('100%')
-        .height('100%')
-      } else {
-        Column() {
-          if (this.safeTop > 0) {
-            Row().width('100%').height(this.safeTop).backgroundColor($r('app.color.sl_card_bg'))
-          }
-          this.RoomTopBar()
-          this.PlayerArea()
-          this.ChatPanel()
-        }
-        .width('100%')
-        .height('100%')
+      }
+      .width('100%')
+      .height(!this.fullscreen && this.isHalfFolded && !this.foldVertical ? Math.max(1, this.foldStart - this.safeTop) : undefined)
+      .layoutWeight(!this.fullscreen && this.isHalfFolded && !this.foldVertical ? 0 : 1)
+      if (!this.fullscreen && this.isHalfFolded && !this.foldVertical) {
+        Row().height(this.foldGap).width('100%')
+        this.ChatPanel()
       }
     }
+    .padding({ left: this.fullscreen ? 0 : this.safeLeft, right: this.fullscreen ? 0 : this.safeRight })
     .width('100%')
     .height('100%')
     .backgroundColor($r('app.color.sl_page_bg'))
@@ -2002,6 +2295,10 @@ export struct LiveRoomPage {
       backgroundColor: $r('app.color.sl_card_bg'),
       onDisappear: () => {
         this.activeSheet = '';
+        this.followFloating = true;
+        if (this.portrait) {
+          this.scrollChatToBottom();
+        }
       },
     })
   }

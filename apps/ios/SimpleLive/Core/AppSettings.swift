@@ -115,6 +115,15 @@ public final class AppSettings {
     public var autoListen: Bool {
         didSet { defaults.set(autoListen, forKey: Keys.autoListen) }
     }
+    public var fullscreenDirection: FullscreenDirection {
+        didSet { defaults.set(fullscreenDirection.rawValue, forKey: Keys.fullscreenDirection) }
+    }
+    public var portraitMessages: PortraitMessages {
+        didSet { defaults.set(portraitMessages.rawValue, forKey: Keys.portraitMessages) }
+    }
+    public var portraitScale: VideoScale {
+        didSet { defaults.set(portraitScale.rawValue, forKey: Keys.portraitScale) }
+    }
     public var autoFullscreen: Bool {
         didSet { defaults.set(autoFullscreen, forKey: Keys.autoFullscreen) }
     }
@@ -244,6 +253,9 @@ public final class AppSettings {
         self.defaultQuality = StartingQuality(rawValue: defaults.string(forKey: Keys.defaultQuality) ?? "") ?? .medium
         self.cellularQuality = StartingQuality(rawValue: defaults.string(forKey: Keys.cellularQuality) ?? "") ?? .medium
         self.autoListen = defaults.bool(forKey: Keys.autoListen)
+        self.fullscreenDirection = FullscreenDirection(rawValue: defaults.string(forKey: Keys.fullscreenDirection) ?? "") ?? .auto
+        self.portraitMessages = PortraitMessages(rawValue: defaults.string(forKey: Keys.portraitMessages) ?? "") ?? .chat
+        self.portraitScale = defaults.string(forKey: Keys.portraitScale) == VideoScale.fit.rawValue ? .fit : .fill
         self.autoFullscreen = defaults.bool(forKey: Keys.autoFullscreen)
         self.doubleTapPause = defaults.bool(forKey: Keys.doubleTapPause)
         self.hidePipDanmaku = defaults.object(forKey: Keys.hidePipDanmaku) as? Bool ?? true
@@ -307,6 +319,9 @@ public final class AppSettings {
         defaultQuality = .medium
         cellularQuality = .medium
         autoListen = false
+        fullscreenDirection = .auto
+        portraitMessages = .chat
+        portraitScale = .fill
         autoFullscreen = false
         doubleTapPause = false
         hidePipDanmaku = true
@@ -424,6 +439,9 @@ public final class AppSettings {
         static let defaultQuality = "quality"
         static let cellularQuality = "mobileQuality"
         static let autoListen = "autoListen"
+        static let fullscreenDirection = "fullscreenDirection"
+        static let portraitMessages = "portraitMessages"
+        static let portraitScale = "portraitScale"
         static let autoFullscreen = "autoFullscreen"
         static let doubleTapPause = "doubleTapPause"
         static let hidePipDanmaku = "hidePipDanmaku"
