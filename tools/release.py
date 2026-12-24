@@ -692,11 +692,15 @@ class ReleaseToolTests(unittest.TestCase):
             self.assertEqual(merged["platforms"]["ios"]["versionCode"], 10100)
             self.assertEqual(merged["platforms"]["windows"]["version"], "1.0.4")
             text = render_release_notes(
-                merged, ["ios"], "1.1.0", "xiaoyaocz/simple_live_desktop", "新增 iOS 未签名包。"
+                merged, ["ios"], "1.1.0", "xiaoyaocz/simple_live_app", "新增 iOS 未签名包。"
             )
             self.assertIn("### Simple Live 1.1.0 · iOS (iPhone / iPad) 更新", text)
             self.assertIn("IPA（未签名）", text)
-            self.assertIn("releases/download/1.1.0/simple_live-1.1.0-ios-nosign.ipa", text)
+            self.assertIn(
+                "https://github.com/xiaoyaocz/simple_live_app/releases/download/1.1.0/"
+                "simple_live-1.1.0-ios-nosign.ipa",
+                text,
+            )
 
             # 同标签幂等重试通过；新标签不递增 versionCode 被拒绝。
             self.assertEqual(
@@ -757,10 +761,11 @@ class ReleaseToolTests(unittest.TestCase):
         stable, _ = initial_manifests()
         merged = merge_manifest_data(stable, "1.1.4", "1.1.4", ["macos"], "修复启动闪退")
         text = render_release_notes(
-            merged, ["macos"], "1.1.4", "xiaoyaocz/simple_live_desktop", "本次修复 macOS 启动闪退。"
+            merged, ["macos"], "1.1.4", "xiaoyaocz/simple_live_app", "本次修复 macOS 启动闪退。"
         )
         self.assertIn("### Simple Live 1.1.4 · macOS Apple Silicon 更新", text)
         self.assertIn("**1.1.4（本次更新）**", text)
+        self.assertIn("https://github.com/xiaoyaocz/simple_live_app#下载与安装", text)
         self.assertIn("releases/download/1.0.4/simple_live_desktop-1.0.4-windows-x64-setup.exe", text)
         self.assertIn("releases/download/1.1.4/simple_live_desktop-1.1.4-macos-arm64.dmg", text)
         self.assertIn("releases/download/1.0.4/simple_live_desktop-1.0.4-linux-x64.deb", text)

@@ -4,6 +4,8 @@ Simple Live 桌面版、Android 版和鸿蒙版沿用 [dart_simple_live 的图�
 
 本项目沿用了 [AllLive](https://github.com/xiaoyaocz/AllLive) 的部分界面素材和协议实现。原项目的 MIT 许可全文附在下方。站点名称、标志和截图中的直播封面归相应权利人所有，使用这些标志仅用于识别支持的平台。项目许可不授予第三方商标或直播内容的使用权。
 
+README 中的系统图标取自 [Simple Icons 11.15.0](https://github.com/simple-icons/simple-icons/tree/11.15.0/icons)（[CC0 1.0](https://github.com/simple-icons/simple-icons/blob/11.15.0/LICENSE.md)）。本项目调整了配色和尺寸，并为 Android TV 和 iOS 图标添加了外框或底色。各平台商标归相应权利人所有。
+
 ## 桌面版组件
 
 - 界面使用 [GPUI](https://github.com/zed-industries/gpui)。Windows 版对 D3D11 合成层做了小幅修改，见 [修改说明](vendor/gpui_renderer_d3d11/NOTICE.txt) 和 [Apache-2.0 许可](vendor/gpui_renderer_d3d11/LICENSE-APACHE)。

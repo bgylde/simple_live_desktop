@@ -93,7 +93,7 @@ Section: video
 Priority: optional
 Architecture: amd64
 Maintainer: xiaoyaocz <xiaoyaocz@users.noreply.github.com>
-Homepage: https://github.com/xiaoyaocz/simple_live_desktop
+Homepage: https://github.com/xiaoyaocz/simple_live_app
 Installed-Size: $(du -sk "$root/usr" | cut -f1)
 Depends: libc6 (>= $glibc), libgcc-s1, libssl3t64 | libssl3, ca-certificates,
  libxcb1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-cursor0,

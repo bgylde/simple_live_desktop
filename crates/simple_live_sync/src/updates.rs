@@ -4,6 +4,7 @@ use semver::Version;
 use serde_json::Value;
 use std::time::Duration;
 
+// 旧仓库名仅作为兼容输入，所有请求都直接使用新仓库名。
 pub const ORIGINAL: &str = "xiaoyaocz/simple_live_desktop";
 pub const RENAMED: &str = "xiaoyaocz/simple_live_app";
 // 记录于改名前。名称可复用，不能单凭路径或 Location 判定仓库身份。
@@ -269,56 +270,36 @@ fn client(user_agent: String) -> Option<Client> {
         .ok()
 }
 
-#[derive(Debug)]
-enum Failure {
-    Moved,
-    Unavailable,
-}
-
-async fn fetch_json(client: &Client, url: &str) -> Result<Value, Failure> {
+async fn fetch_json(client: &Client, url: &str) -> Option<Value> {
     let mut response = client
         .get(url)
         .header("Accept", "application/json")
         .send()
         .await
-        .map_err(|_| Failure::Unavailable)?;
-    match response.status() {
-        StatusCode::OK => {}
-        StatusCode::MOVED_PERMANENTLY | StatusCode::PERMANENT_REDIRECT | StatusCode::NOT_FOUND => {
-            return Err(Failure::Moved);
-        }
-        _ => return Err(Failure::Unavailable),
-    }
-    if response
-        .content_length()
-        .is_some_and(|n| n > MAX_BYTES as u64)
+        .ok()?;
+    if response.status() != StatusCode::OK
+        || response
+            .content_length()
+            .is_some_and(|n| n > MAX_BYTES as u64)
     {
-        return Err(Failure::Unavailable);
+        return None;
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| Failure::Unavailable)? {
+    while let Some(chunk) = response.chunk().await.ok()? {
         if chunk.len() > MAX_BYTES - bytes.len() {
-            return Err(Failure::Unavailable);
+            return None;
         }
         bytes.extend_from_slice(&chunk);
     }
-    serde_json::from_slice(&bytes).map_err(|_| Failure::Unavailable)
+    serde_json::from_slice(&bytes).ok()
 }
 
 async fn verified_repo(client: &Client, api: &str, repository: &str) -> Option<&'static str> {
     let repo = match repository.strip_prefix("https://github.com/")? {
-        ORIGINAL => ORIGINAL,
-        RENAMED => RENAMED,
+        RENAMED | ORIGINAL => RENAMED,
         _ => return None,
     };
-    let (repo, metadata) = match fetch_json(client, &format!("{api}/{repo}")).await {
-        Ok(metadata) => (repo, metadata),
-        Err(Failure::Moved) if repo == ORIGINAL => (
-            RENAMED,
-            fetch_json(client, &format!("{api}/{RENAMED}")).await.ok()?,
-        ),
-        Err(_) => return None,
-    };
+    let metadata = fetch_json(client, &format!("{api}/{repo}")).await?;
     (metadata["id"] == REPOSITORY_ID
         && metadata["owner"]["id"] == OWNER_ID
         && metadata["full_name"] == repo)
@@ -327,11 +308,11 @@ async fn verified_repo(client: &Client, api: &str, repository: &str) -> Option<&
 
 async fn fetch_manifest(client: &Client, raw: &str, jsdelivr: &str, repo: &str) -> Option<Value> {
     let primary = format!("{raw}/{repo}/{MANIFEST_BRANCH}/{MANIFEST_FILE}");
-    if let Ok(data) = fetch_json(client, &primary).await {
+    if let Some(data) = fetch_json(client, &primary).await {
         return Some(data);
     }
     let backup = format!("{jsdelivr}/{repo}@{MANIFEST_BRANCH}/{MANIFEST_FILE}");
-    fetch_json(client, &backup).await.ok()
+    fetch_json(client, &backup).await
 }
 
 pub async fn check_with_endpoints(
@@ -358,7 +339,7 @@ pub async fn check_with_endpoints(
         Some(true) => {}
     }
     let tag_url = format!("{api}/{repo}/releases/tags/{}", candidate.tag);
-    let Ok(release) = fetch_json(client, &tag_url).await else {
+    let Some(release) = fetch_json(client, &tag_url).await else {
         return Some(manual());
     };
     Some(match verify_release(&release, &candidate, repo) {

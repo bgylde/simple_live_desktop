@@ -71,7 +71,7 @@ public struct AboutView: View {
                     }
                 }
 
-                if let url = URL(string: "https://github.com/xiaoyaocz/simple_live_desktop") {
+                if let url = URL(string: "https://github.com/xiaoyaocz/simple_live_app") {
                     Link(destination: url) {
                         Label("开源主页", systemImage: "chevron.left.forwardslash.chevron.right")
                     }

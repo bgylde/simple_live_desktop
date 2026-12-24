@@ -233,15 +233,15 @@ fn rejects_unsupported_schema_bad_tags_and_tampered_assets() {
 #[tokio::test]
 async fn partial_releases_isolate_each_desktop_platform_without_hitting_tag_api() {
     let manifest = sample_manifest().to_string();
-    let raw_path = format!("raw/{ORIGINAL}/{MANIFEST_BRANCH}/{MANIFEST_FILE}");
-    let api_path = format!("api/{ORIGINAL}");
-    let tag_path = format!("api/{ORIGINAL}/releases/tags/1.1.1");
+    let raw_path = format!("raw/{RENAMED}/{MANIFEST_BRANCH}/{MANIFEST_FILE}");
+    let api_path = format!("api/{RENAMED}");
+    let tag_path = format!("api/{RENAMED}/releases/tags/1.1.1");
 
     // Windows 1.1.0 -> 1.1.1
     let found = simulate(
-        ORIGINAL,
+        RENAMED,
         vec![
-            (&api_path, 200, identity(ORIGINAL)),
+            (&api_path, 200, identity(RENAMED)),
             (&raw_path, 200, manifest.clone()),
             (
                 &tag_path,
@@ -269,26 +269,23 @@ async fn partial_releases_isolate_each_desktop_platform_without_hitting_tag_api(
     assert_eq!(info.notes, "修复部分设备硬解异常");
     assert_eq!(
         info.page,
-        format!("https://github.com/{ORIGINAL}/releases/tag/1.1.1")
+        format!("https://github.com/{RENAMED}/releases/tag/1.1.1")
     );
 
-    // Windows 1.1.1 and Linux 1.1.0 stay UpToDate without calling /releases/tags/
-    for (os, current) in [
-        ("windows", "1.1.1"),
-        ("windows", "1.2.0"),
-        ("linux", "1.1.0"),
+    // 桌面各端已是最新版本时，无需再查询 Release 附件。
+    for (os, arch, current) in [
+        ("windows", "x86_64", "1.1.1"),
+        ("windows", "x86_64", "1.2.0"),
+        ("macos", "aarch64", "1.1.4"),
+        ("linux", "x86_64", "1.1.0"),
     ] {
         let result = simulate(
-            ORIGINAL,
+            RENAMED,
             vec![
-                (&api_path, 200, identity(ORIGINAL)),
+                (&api_path, 200, identity(RENAMED)),
                 (&raw_path, 200, manifest.clone()),
             ],
-            Target::Desktop {
-                os,
-                arch: "x86_64",
-                current,
-            },
+            Target::Desktop { os, arch, current },
         )
         .await;
         assert_eq!(result, Some(UpdateCheck::UpToDate), "{os} {current}");
@@ -298,19 +295,19 @@ async fn partial_releases_isolate_each_desktop_platform_without_hitting_tag_api(
 #[tokio::test]
 async fn android_uses_version_code_prefers_abi_and_falls_back_to_universal() {
     let manifest = sample_manifest().to_string();
-    let api_path = format!("api/{ORIGINAL}");
-    let raw_path = format!("raw/{ORIGINAL}/{MANIFEST_BRANCH}/{MANIFEST_FILE}");
-    let cdn_path = format!("cdn/{ORIGINAL}@{MANIFEST_BRANCH}/{MANIFEST_FILE}");
+    let api_path = format!("api/{RENAMED}");
+    let raw_path = format!("raw/{RENAMED}/{MANIFEST_BRANCH}/{MANIFEST_FILE}");
+    let cdn_path = format!("cdn/{RENAMED}@{MANIFEST_BRANCH}/{MANIFEST_FILE}");
 
     // Mobile ABI match via jsDelivr backup when Raw fails
     let mobile = simulate(
-        ORIGINAL,
+        RENAMED,
         vec![
-            (&api_path, 200, identity(ORIGINAL)),
+            (&api_path, 200, identity(RENAMED)),
             (&raw_path, 503, "{}".into()),
             (&cdn_path, 200, manifest.clone()),
             (
-                &format!("api/{ORIGINAL}/releases/tags/1.1.3"),
+                &format!("api/{RENAMED}/releases/tags/1.1.3"),
                 200,
                 release_json("1.1.3", &["simple_live-1.1.3-android-arm64-v8a.apk"]),
             ),
@@ -329,9 +326,9 @@ async fn android_uses_version_code_prefers_abi_and_falls_back_to_universal() {
 
     // TV falls back to universal and compares against its own versionCode (10102)
     let tv_same = simulate(
-        ORIGINAL,
+        RENAMED,
         vec![
-            (&api_path, 200, identity(ORIGINAL)),
+            (&api_path, 200, identity(RENAMED)),
             (&raw_path, 200, manifest.clone()),
         ],
         Target::Android {
@@ -344,12 +341,12 @@ async fn android_uses_version_code_prefers_abi_and_falls_back_to_universal() {
     assert_eq!(tv_same, Some(UpdateCheck::UpToDate));
 
     let tv_update = simulate(
-        ORIGINAL,
+        RENAMED,
         vec![
-            (&api_path, 200, identity(ORIGINAL)),
+            (&api_path, 200, identity(RENAMED)),
             (&raw_path, 200, manifest),
             (
-                &format!("api/{ORIGINAL}/releases/tags/1.1.2"),
+                &format!("api/{RENAMED}/releases/tags/1.1.2"),
                 200,
                 release_json("1.1.2", &["simple_live-1.1.2-android-tv-universal.apk"]),
             ),
@@ -370,11 +367,11 @@ async fn android_uses_version_code_prefers_abi_and_falls_back_to_universal() {
 #[tokio::test]
 async fn mirror_corruption_or_unverified_release_only_returns_manual() {
     let manifest = sample_manifest().to_string();
-    let api_path = format!("api/{ORIGINAL}");
-    let raw_path = format!("raw/{ORIGINAL}/{MANIFEST_BRANCH}/{MANIFEST_FILE}");
-    let cdn_path = format!("cdn/{ORIGINAL}@{MANIFEST_BRANCH}/{MANIFEST_FILE}");
-    let tag_path = format!("api/{ORIGINAL}/releases/tags/1.1.1");
-    let page = format!("https://github.com/{ORIGINAL}/releases");
+    let api_path = format!("api/{RENAMED}");
+    let raw_path = format!("raw/{RENAMED}/{MANIFEST_BRANCH}/{MANIFEST_FILE}");
+    let cdn_path = format!("cdn/{RENAMED}@{MANIFEST_BRANCH}/{MANIFEST_FILE}");
+    let tag_path = format!("api/{RENAMED}/releases/tags/1.1.1");
+    let page = format!("https://github.com/{RENAMED}/releases");
     let target = Target::Desktop {
         os: "windows",
         arch: "x86_64",
@@ -388,9 +385,9 @@ async fn mirror_corruption_or_unverified_release_only_returns_manual() {
         json!({"schema": 1, "platforms": {}}).to_string(),
     ] {
         let result = simulate(
-            ORIGINAL,
+            RENAMED,
             vec![
-                (&api_path, 200, identity(ORIGINAL)),
+                (&api_path, 200, identity(RENAMED)),
                 (&raw_path, 200, bad_manifest),
             ],
             target,
@@ -401,9 +398,9 @@ async fn mirror_corruption_or_unverified_release_only_returns_manual() {
 
     // Both Raw and jsDelivr fail -> Manual
     let both_fail = simulate(
-        ORIGINAL,
+        RENAMED,
         vec![
-            (&api_path, 200, identity(ORIGINAL)),
+            (&api_path, 200, identity(RENAMED)),
             (&raw_path, 404, "{}".into()),
             (&cdn_path, 500, "{}".into()),
         ],
@@ -448,9 +445,9 @@ async fn mirror_corruption_or_unverified_release_only_returns_manual() {
     ];
     for body in bad_releases {
         let result = simulate(
-            ORIGINAL,
+            RENAMED,
             vec![
-                (&api_path, 200, identity(ORIGINAL)),
+                (&api_path, 200, identity(RENAMED)),
                 (&raw_path, 200, manifest.clone()),
                 (&tag_path, 200, body),
             ],
@@ -462,25 +459,26 @@ async fn mirror_corruption_or_unverified_release_only_returns_manual() {
 }
 
 #[tokio::test]
-async fn pinned_repository_identity_allows_verified_rename_only() {
+async fn current_and_legacy_urls_only_contact_the_pinned_current_repository() {
+    assert_eq!(
+        env!("CARGO_PKG_REPOSITORY"),
+        format!("https://github.com/{RENAMED}")
+    );
     let manifest = sample_manifest().to_string();
+    let api_path = format!("api/{RENAMED}");
+    let raw_path = format!("raw/{RENAMED}/{MANIFEST_BRANCH}/{MANIFEST_FILE}");
     let target = Target::Desktop {
         os: "linux",
         arch: "x86_64",
         current: "1.1.0",
     };
 
-    for code in [301, 308, 404] {
+    for repo in [RENAMED, ORIGINAL] {
         let result = simulate(
-            ORIGINAL,
+            repo,
             vec![
-                (&format!("api/{ORIGINAL}"), code, "{}".into()),
-                (&format!("api/{RENAMED}"), 200, identity(RENAMED)),
-                (
-                    &format!("raw/{RENAMED}/{MANIFEST_BRANCH}/{MANIFEST_FILE}"),
-                    200,
-                    manifest.clone(),
-                ),
+                (&api_path, 200, identity(RENAMED)),
+                (&raw_path, 200, manifest.clone()),
             ],
             target,
         )
@@ -491,27 +489,15 @@ async fn pinned_repository_identity_allows_verified_rename_only() {
     for wrong in [
         json!({"id": 1, "full_name": RENAMED, "owner": {"id": OWNER_ID}}),
         json!({"id": REPOSITORY_ID, "full_name": RENAMED, "owner": {"id": 1}}),
+        json!({"id": REPOSITORY_ID, "full_name": ORIGINAL, "owner": {"id": OWNER_ID}}),
         json!({"id": REPOSITORY_ID, "full_name": "other/repo", "owner": {"id": OWNER_ID}}),
     ] {
-        let result = simulate(
-            ORIGINAL,
-            vec![
-                (&format!("api/{ORIGINAL}"), 301, "{}".into()),
-                (&format!("api/{RENAMED}"), 200, wrong.to_string()),
-            ],
-            target,
-        )
-        .await;
+        let result = simulate(RENAMED, vec![(&api_path, 200, wrong.to_string())], target).await;
         assert!(result.is_none());
     }
 
-    for code in [302, 403, 429, 503] {
-        let result = simulate(
-            ORIGINAL,
-            vec![(&format!("api/{ORIGINAL}"), code, "{}".into())],
-            target,
-        )
-        .await;
+    for code in [301, 302, 308, 403, 404, 429, 503] {
+        let result = simulate(RENAMED, vec![(&api_path, code, "{}".into())], target).await;
         assert!(result.is_none());
     }
 
@@ -542,13 +528,13 @@ async fn ios_uses_version_code_and_validates_ipa_asset() {
     nosign_manifest["platforms"]["ios"]["assets"]["arm64"] =
         json!(["simple_live-1.1.5-ios-nosign.ipa"]);
     let valid = nosign_manifest.to_string();
-    let api_path = format!("api/{ORIGINAL}");
-    let raw_path = format!("raw/{ORIGINAL}/{MANIFEST_BRANCH}/{MANIFEST_FILE}");
+    let api_path = format!("api/{RENAMED}");
+    let raw_path = format!("raw/{RENAMED}/{MANIFEST_BRANCH}/{MANIFEST_FILE}");
 
     let up_to_date = simulate(
-        ORIGINAL,
+        RENAMED,
         vec![
-            (&api_path, 200, identity(ORIGINAL)),
+            (&api_path, 200, identity(RENAMED)),
             (&raw_path, 200, valid.clone()),
         ],
         Target::Ios { version_code: 5 },
@@ -557,12 +543,12 @@ async fn ios_uses_version_code_and_validates_ipa_asset() {
     assert_eq!(up_to_date, Some(UpdateCheck::UpToDate));
 
     let available = simulate(
-        ORIGINAL,
+        RENAMED,
         vec![
-            (&api_path, 200, identity(ORIGINAL)),
+            (&api_path, 200, identity(RENAMED)),
             (&raw_path, 200, valid),
             (
-                &format!("api/{ORIGINAL}/releases/tags/1.1.5"),
+                &format!("api/{RENAMED}/releases/tags/1.1.5"),
                 200,
                 release_json("1.1.5", &["simple_live-1.1.5-ios-nosign.ipa"]),
             ),
@@ -652,12 +638,12 @@ async fn harmonyos_uses_version_code_and_validates_hap_or_app_assets() {
             "universal": ["simple_live-1.1.6-harmonyos-universal.hap"]
         }
     });
-    let api_path = format!("api/{ORIGINAL}");
-    let raw_path = format!("raw/{ORIGINAL}/{MANIFEST_BRANCH}/{MANIFEST_FILE}");
+    let api_path = format!("api/{RENAMED}");
+    let raw_path = format!("raw/{RENAMED}/{MANIFEST_BRANCH}/{MANIFEST_FILE}");
     let up_to_date = simulate(
-        ORIGINAL,
+        RENAMED,
         vec![
-            (&api_path, 200, identity(ORIGINAL)),
+            (&api_path, 200, identity(RENAMED)),
             (&raw_path, 200, clean.to_string()),
         ],
         Target::HarmonyOs {
@@ -669,12 +655,12 @@ async fn harmonyos_uses_version_code_and_validates_hap_or_app_assets() {
     assert_eq!(up_to_date, Some(UpdateCheck::UpToDate));
 
     let available = simulate(
-        ORIGINAL,
+        RENAMED,
         vec![
-            (&api_path, 200, identity(ORIGINAL)),
+            (&api_path, 200, identity(RENAMED)),
             (&raw_path, 200, clean.to_string()),
             (
-                &format!("api/{ORIGINAL}/releases/tags/1.1.6"),
+                &format!("api/{RENAMED}/releases/tags/1.1.6"),
                 200,
                 release_json("1.1.6", &["simple_live-1.1.6-harmonyos-universal.hap"]),
             ),

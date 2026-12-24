@@ -1,6 +1,8 @@
 //! 移动应用更新检查，复用 `simple_live_sync::updates` 的仓库身份与清单核验。
 use simple_live_sync::updates::{self, UpdateCheck};
 
+const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum AppUpdateStatus {
     UpToDate,
@@ -33,30 +35,18 @@ pub(crate) fn from_check(result: Option<UpdateCheck>) -> AppUpdateStatus {
 #[uniffi::export]
 pub fn check_app_update(tv: bool, version_code: u64, abis: Vec<String>) -> AppUpdateStatus {
     let refs: Vec<&str> = abis.iter().map(String::as_str).collect();
-    from_check(updates::check_android(
-        env!("CARGO_PKG_REPOSITORY"),
-        tv,
-        version_code,
-        &refs,
-    ))
+    from_check(updates::check_android(REPOSITORY, tv, version_code, &refs))
 }
 
 #[uniffi::export]
 pub fn check_ios_update(version_code: u64) -> AppUpdateStatus {
-    from_check(updates::check_ios(
-        env!("CARGO_PKG_REPOSITORY"),
-        version_code,
-    ))
+    from_check(updates::check_ios(REPOSITORY, version_code))
 }
 
 #[uniffi::export]
 pub fn check_harmonyos_update(version_code: u64, abis: Vec<String>) -> AppUpdateStatus {
     let refs: Vec<&str> = abis.iter().map(String::as_str).collect();
-    from_check(updates::check_harmonyos(
-        env!("CARGO_PKG_REPOSITORY"),
-        version_code,
-        &refs,
-    ))
+    from_check(updates::check_harmonyos(REPOSITORY, version_code, &refs))
 }
 
 #[cfg(test)]
@@ -74,10 +64,10 @@ mod tests {
         );
         assert_eq!(
             from_check(Some(UpdateCheck::Manual {
-                page: "https://github.com/xiaoyaocz/simple_live_desktop/releases".into(),
+                page: format!("{REPOSITORY}/releases"),
             })),
             AppUpdateStatus::Manual {
-                page: "https://github.com/xiaoyaocz/simple_live_desktop/releases".into(),
+                page: "https://github.com/xiaoyaocz/simple_live_app/releases".into(),
             }
         );
         let info = ReleaseInfo {
@@ -85,7 +75,7 @@ mod tests {
             version_code: Some(10203),
             tag: "1.2.3".into(),
             notes: "修复播放".into(),
-            page: "https://github.com/xiaoyaocz/simple_live_desktop/releases/tag/1.2.3".into(),
+            page: format!("{REPOSITORY}/releases/tag/1.2.3"),
         };
         assert_eq!(
             from_check(Some(UpdateCheck::Available(info))),
@@ -93,7 +83,7 @@ mod tests {
                 version: "1.2.3".into(),
                 version_code: 10203,
                 notes: "修复播放".into(),
-                page: "https://github.com/xiaoyaocz/simple_live_desktop/releases/tag/1.2.3".into(),
+                page: "https://github.com/xiaoyaocz/simple_live_app/releases/tag/1.2.3".into(),
             }
         );
     }

@@ -54,7 +54,7 @@ internal fun MineScreen(
         }
     }
     fun project() {
-        runCatching { links.openUri("https://github.com/xiaoyaocz/simple_live_desktop") }
+        runCatching { links.openUri("https://github.com/xiaoyaocz/simple_live_app") }
             .onFailure { app.notice("没有可打开项目主页的浏览器") }
     }
     BackHandler(panel != null) { back() }

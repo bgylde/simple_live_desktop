@@ -31,7 +31,7 @@ gpui_renderer_d3d11 = { path = "vendor/gpui_renderer_d3d11" }
 version = "1.1.0"
 edition = "2024"
 license = "GPL-3.0-only"
-repository = "https://github.com/xiaoyaocz/simple_live_desktop"
+repository = "https://github.com/xiaoyaocz/simple_live_app"
 publish = false
 
 [workspace.dependencies]

@@ -62,7 +62,7 @@ fn offline_checks_never_schedule_requests_even_when_manual() {
 
 #[test]
 fn up_to_date_and_manual_results_never_prompt() {
-    let page = "https://github.com/xiaoyaocz/simple_live_desktop/releases";
+    let page = concat!(env!("CARGO_PKG_REPOSITORY"), "/releases");
     let mut state = Updates::default();
     assert!(state.begin(true, false, false));
     state.finish(Some(Check::UpToDate), "1.0.0");
