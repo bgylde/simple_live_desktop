@@ -1,4 +1,4 @@
-use simple_live_sites::{Category, LiveSite, Room};
+use simple_live_sites::{AccountHub, Category, LiveSite, Room, SiteId};
 use simple_live_store::{LibraryPage, Store};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{
@@ -26,6 +26,16 @@ pub fn adapter(index: usize) -> Option<Arc<dyn LiveSite>> {
         _ => None,
     }
 }
+
+/// 抖音分区和关注状态与进房共用当前会话。其他站点维持原有匿名查询。
+pub fn browsing_adapter(index: usize, hub: &AccountHub) -> Option<Arc<dyn LiveSite>> {
+    if SITES.get(index)?.0 == SiteId::Douyin.as_str() {
+        Some(hub.live_site(SiteId::Douyin))
+    } else {
+        adapter(index)
+    }
+}
+
 pub fn valid_room(id: &str) -> bool {
     (1..=64).contains(&id.len())
         && id
@@ -315,6 +325,7 @@ impl Entries {
 
 pub fn list(
     db: Database,
+    hub: &AccountHub,
     index: usize,
     page: Page,
     n: u32,
@@ -356,7 +367,7 @@ pub fn list(
     if page.local() {
         return Ok(Entries::default());
     }
-    let service = adapter(index).ok_or("此平台暂未接入，可在浏览器打开")?;
+    let service = browsing_adapter(index, hub).ok_or("此平台暂未接入，可在浏览器打开")?;
     let result = match page {
         Page::Home => service.recommend(n, stop),
         Page::Search(s) => match service.search(&s, n, stop) {

@@ -4,6 +4,7 @@ import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager.LayoutParams.FLAG_SECURE
+import android.view.accessibility.AccessibilityNodeInfo
 import android.webkit.WebView
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
@@ -105,12 +106,67 @@ class AccountFlowTest {
             ui.tap("取消")
             ui.waitFor("自定义访客 ttwid")
             ui.tap("退出登录")
+            ui.waitFor("退出抖音账号？")
             ui.tap("退出登录")
-            ui.waitFor("未登录")
+            ui.waitGone("退出抖音账号？")
+            ui.waitUntil("抖音访客未退出") {
+                AccountStore.snapshot("douyin").state == AccountStateKind.LOGGED_OUT
+            }
+            ui.waitGone("自定义访客 ttwid")
             assertFalse(file.exists())
-            assertEquals(AccountStateKind.LOGGED_OUT, AccountStore.snapshot("douyin").state)
         } finally {
             if (file.exists()) AccountStore.clearForTest(app, "douyin")
+        }
+    }
+
+    private fun findWebView(view: View): WebView? {
+        if (view is WebView) return view
+        if (view is ViewGroup) for (i in 0 until view.childCount) {
+            findWebView(view.getChildAt(i))?.let { return it }
+        }
+        return null
+    }
+
+    // WebView 的虚拟节点可能标记为可见，实际却被裁成零宽度。只匹配登录选项，不读取表单。
+    private fun hasLoginOption(node: AccessibilityNodeInfo, label: String, inPage: Boolean = false): Boolean {
+        val web = inPage || node.className == "android.webkit.WebView"
+        if (web && node.isVisibleToUser && !node.isEditable &&
+            (node.text?.contains(label) == true || node.contentDescription?.contains(label) == true)
+        ) {
+            val bounds = android.graphics.Rect()
+            node.getBoundsInScreen(bounds)
+            if (!bounds.isEmpty) return true
+        }
+        repeat(node.childCount) { i ->
+            val child = node.getChild(i) ?: return@repeat
+            if (hasLoginOption(child, label, web)) return true
+        }
+        return false
+    }
+
+    @Test fun douyinWebAndQrShowLoginAndCanBeCancelled() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("guestNetwork") == "true")
+        open()
+        for ((mode, label) in listOf("网页登录" to "验证码", "扫码登录" to "扫码登录")) {
+            ui.scrollTo("抖音")
+            ui.tap("抖音")
+            ui.tap(mode)
+            val end = SystemClock.elapsedRealtime() + 45_000
+            var visible = false
+            while (!visible && SystemClock.elapsedRealtime() < end) {
+                val root = inst.uiAutomation.rootInActiveWindow
+                visible = root != null && root.packageName == inst.targetContext.packageName &&
+                    hasLoginOption(root, label)
+                if (!visible) SystemClock.sleep(400)
+            }
+            inst.runOnMainSync {
+                val view = checkNotNull(findWebView(host.window.decorView))
+                assertTrue(view.isShown && view.url?.startsWith("https://creator.douyin.com/") == true)
+                assertTrue("抖音$mode 未显示登录选项", visible)
+            }
+            ui.tap("返回")
+            ui.waitFor("登录")
+            assertEquals(AccountStateKind.LOGGED_OUT, AccountStore.snapshot("douyin").state)
         }
     }
 
@@ -119,13 +175,6 @@ class AccountFlowTest {
         open()
         ui.tap("登录")
         ui.tap("网页登录")
-        fun findWebView(view: View): WebView? {
-            if (view is WebView) return view
-            if (view is ViewGroup) for (i in 0 until view.childCount) {
-                findWebView(view.getChildAt(i))?.let { return it }
-            }
-            return null
-        }
         val end = SystemClock.elapsedRealtime() + 45_000
         var ready = false
         while (!ready && SystemClock.elapsedRealtime() < end) {

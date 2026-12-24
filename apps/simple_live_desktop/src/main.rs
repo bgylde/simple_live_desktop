@@ -651,6 +651,7 @@ impl Home {
         let matches = self.favorites.matches(number, batches);
         self.catalog.fetching = Some(load);
         let db = self.db.clone();
+        let hub = self.account.hub.clone();
         let stop = self.loading.begin();
         let token = stop.clone();
         cx.spawn(async move |this, cx| {
@@ -668,7 +669,7 @@ impl Home {
                     } else if fixture {
                         catalog::Catalog::fixture_entries(site, page, number, &stop)
                     } else {
-                        list(db, site, page, number, batches, &stop)
+                        list(db, &hub, site, page, number, batches, &stop)
                     }
                 })
                 .await;

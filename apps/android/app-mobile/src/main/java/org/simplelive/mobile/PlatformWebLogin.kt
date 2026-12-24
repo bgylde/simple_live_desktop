@@ -12,10 +12,12 @@ import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -45,6 +47,48 @@ private fun isAllowedHost(uri: Uri, allowedHosts: Set<String>): Boolean {
     }
 }
 
+// 创作者中心的官方页面直接提供扫码和验证码登录，不依赖直播首页的弹窗。
+private const val DOUYIN_LOGIN_URL = "https://creator.douyin.com/"
+
+private fun WebSettings.useDouyinDesktopPage() {
+    userAgentString = userAgentString
+        .replace(Regex("""\([^)]*Android[^)]*\)"""), "(X11; Linux x86_64)")
+        .replace("Version/4.0 ", "")
+        .replace(" Mobile ", " ")
+    useWideViewPort = true
+    loadWithOverviewMode = true
+    builtInZoomControls = true
+    displayZoomControls = false
+}
+
+// 抖音页面指定了 width=device-width，窄屏下登录按钮会被网页自身裁掉。
+// 让 WebView 按桌面宽度排版，再把整个视图（含触摸坐标）缩放到当前窗口。
+@SuppressLint("ViewConstructor") // 仅由 Compose 传入现有 WebView，不从 XML 创建。
+private class DouyinLoginFrame(private val view: WebView) : FrameLayout(view.context) {
+    init {
+        addView(view)
+        view.pivotX = 0f
+        view.pivotY = 0f
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val width = MeasureSpec.getSize(widthMeasureSpec)
+        val height = MeasureSpec.getSize(heightMeasureSpec)
+        val desktop = maxOf(width, (1280 * resources.displayMetrics.density).toInt())
+        val scale = width.coerceAtLeast(1).toFloat() / desktop
+        // 限制长屏设备的渲染高度，避免为页面下方的非登录内容分配超大画布。
+        val pageHeight = (height / scale).toInt().coerceAtMost(desktop)
+        view.translationY = (height - pageHeight * scale) / 2
+        view.scaleX = scale
+        view.scaleY = scale
+        view.measure(
+            MeasureSpec.makeMeasureSpec(desktop, MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec(pageHeight, MeasureSpec.EXACTLY),
+        )
+        setMeasuredDimension(width, height)
+    }
+}
+
 /**
  * 统一四平台登录 WebView。无 JS 桥、无表单读取或脚本注入。
  * 严格限定官方 HTTPS 域名白名单，扫描 config.cookieUrls 采集必备 Cookie，
@@ -68,7 +112,17 @@ internal fun PlatformWebLogin(
     val currentVerify by rememberUpdatedState(verify)
     val canSubmit by rememberUpdatedState(!busy && !limited)
     val allowedHosts = remember(config.allowedHosts) { config.allowedHosts.map { it.lowercase() }.toSet() }
-    val startUrl = if (qrMode) config.qrLoginUrl else config.loginUrl
+    val douyin = config.site == "douyin"
+    val startUrl = when {
+        douyin -> DOUYIN_LOGIN_URL
+        qrMode -> config.qrLoginUrl
+        else -> config.loginUrl
+    }
+    val hint = when {
+        !douyin -> "登录后将自动核验并加密保存，也可手动完成。"
+        qrMode -> "请用抖音扫描创作者中心的登录二维码。登录后自动核验并加密保存。"
+        else -> "在抖音创作者中心选择「验证码登录」。登录后自动核验并加密保存。"
+    }
     var version by remember { mutableIntStateOf(0) }
     var error by remember(version) { mutableStateOf<String?>(null) }
     var loading by remember(version) { mutableStateOf(true) }
@@ -180,6 +234,7 @@ internal fun PlatformWebLogin(
                             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
                         }
                         settings.apply {
+                            if (douyin) useDouyinDesktopPage()
                             javaScriptEnabled = true
                             domStorageEnabled = true
                             allowFileAccess = false
@@ -220,13 +275,18 @@ internal fun PlatformWebLogin(
                                 if (isAllowedHost(uri, allowedHosts)) submit(false)
                             }
 
-                            override fun onReceivedError(view: WebView, request: WebResourceRequest, reason: WebResourceError) {
-                                if (request.isForMainFrame) {
-                                    loading = false
-                                    error = if (config.nativeQr) "无法载入登录页，请刷新或改用扫码登录"
-                                    else "无法载入登录页，请刷新或改用 Cookie 登录"
-                                }
+                            private fun loadFailed(request: WebResourceRequest) {
+                                if (!attached || !request.isForMainFrame) return
+                                loading = false
+                                error = if (config.nativeQr) "无法载入登录页，请刷新或改用扫码登录"
+                                else "无法载入登录页，请刷新或改用 Cookie 登录"
                             }
+
+                            override fun onReceivedError(view: WebView, request: WebResourceRequest, reason: WebResourceError) =
+                                loadFailed(request)
+
+                            override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) =
+                                loadFailed(request)
 
                             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                                 crashed = true
@@ -239,18 +299,20 @@ internal fun PlatformWebLogin(
                             if (attached && !crashed) loadUrl(startUrl)
                         }
                     }
+                    if (douyin) DouyinLoginFrame(view) else view
                 },
                 onReset = null,
-                onRelease = { old ->
+                onRelease = { container ->
                     attached = false
+                    if (container is DouyinLoginFrame) container.removeView(view)
                     if (!crashed) {
-                        old.stopLoading()
-                        old.clearHistory()
-                        old.clearCache(true)
-                        old.webChromeClient = null
-                        old.webViewClient = WebViewClient()
+                        view.stopLoading()
+                        view.clearHistory()
+                        view.clearCache(true)
+                        view.webChromeClient = null
+                        view.webViewClient = WebViewClient()
                     }
-                    old.destroy()
+                    view.destroy()
                     WebStorage.getInstance().deleteAllData()
                     CookieManager.getInstance().removeAllCookies(null)
                 },
@@ -261,7 +323,7 @@ internal fun PlatformWebLogin(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                error ?: status.ifEmpty { "登录后将自动核验并加密保存，也可手动完成。" },
+                error ?: status.ifEmpty { hint },
                 Modifier.weight(1f),
                 style = MaterialTheme.typography.bodySmall,
                 maxLines = 3,

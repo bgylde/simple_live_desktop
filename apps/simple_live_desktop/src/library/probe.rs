@@ -1,6 +1,6 @@
 //! 整个窗口共用少量阻塞线程。翻页替换待办队列，旧代正在执行的 HTTP 也收到取消信号。
-use super::super::{LIBRARY_PAGE_SIZE, SITES, adapter};
-use simple_live_sites::{SiteError, SiteResult};
+use super::super::{LIBRARY_PAGE_SIZE, SITES, browsing_adapter};
+use simple_live_sites::{AccountHub, SiteError, SiteResult};
 use std::{
     collections::VecDeque,
     sync::{
@@ -139,12 +139,12 @@ type Lookup = dyn Fn(&Key, &AtomicBool) -> SiteResult<bool> + Send + Sync;
 pub(super) struct Pool(Arc<Shared>);
 
 impl Pool {
-    pub fn new() -> Option<Self> {
+    pub fn new(hub: Arc<AccountHub>) -> Option<Self> {
         Self::start(
             INTERVAL,
-            Arc::new(|key, stop| {
-                // 只使用匿名开播状态，不为身份、头像再发起请求。
-                let site = adapter(key.site).ok_or(SiteError::Unsupported)?;
+            Arc::new(move |key, stop| {
+                // 线程池跨页面复用，执行时才读取当前账号。
+                let site = browsing_adapter(key.site, &hub).ok_or(SiteError::Unsupported)?;
                 site.live_status(&key.id, stop)
             }),
         )
