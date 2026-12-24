@@ -39,7 +39,7 @@ pub(super) fn network(error: reqwest::Error) -> SiteError {
 pub(super) fn status(code: u16) -> SiteResult<()> {
     Err(match code {
         200 => return Ok(()),
-        301..=399 | 401 | 403 | 412 => SiteError::Forbidden,
+        301..=399 | 401 | 403 | 412 | 444 => SiteError::Forbidden,
         404 => SiteError::NotFound,
         408 | 504 => SiteError::Timeout,
         410 => SiteError::Expired,
@@ -243,6 +243,7 @@ mod tests {
     fn reject_redirects_denials_and_large_bodies() {
         assert_eq!(status(302), Err(SiteError::Forbidden));
         assert_eq!(status(412), Err(SiteError::Forbidden));
+        assert_eq!(status(444), Err(SiteError::Forbidden));
         assert_eq!(status(429), Err(SiteError::RateLimited));
         let cancel = AtomicBool::new(false);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

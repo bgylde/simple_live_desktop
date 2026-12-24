@@ -13,6 +13,7 @@ members = [
     "crates/simple_live_ffi",
     "crates/simple_live_fluent",
     "crates/simple_live_flv",
+    "crates/simple_live_ohos",
     "crates/simple_live_sites",
     "crates/simple_live_store",
     "crates/simple_live_sync",
@@ -43,6 +44,7 @@ player-ui = { path = "crates/player-ui" }
 simple_live_chat = { path = "crates/simple_live_chat" }
 simple_live_danmaku = { path = "crates/simple_live_danmaku" }
 simple_live_exchange = { path = "crates/simple_live_exchange" }
+simple_live_ffi = { path = "crates/simple_live_ffi" }
 simple_live_flv = { path = "crates/simple_live_flv" }
 simple_live_fluent = { path = "crates/simple_live_fluent" }
 simple_live_sites = { path = "crates/simple_live_sites" }

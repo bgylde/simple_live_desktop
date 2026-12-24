@@ -1,0 +1,60 @@
+{
+  "color": [
+    {
+      "name": "start_window_background",
+      "value": "#F2F4F7"
+    },
+    {
+      "name": "sl_page_bg",
+      "value": "#F2F4F7"
+    },
+    {
+      "name": "sl_card_bg",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "sl_card_elevated",
+      "value": "#F6F8FA"
+    },
+    {
+      "name": "sl_card_border",
+      "value": "#12000000"
+    },
+    {
+      "name": "sl_divider",
+      "value": "#14000000"
+    },
+    {
+      "name": "sl_text_primary",
+      "value": "#111827"
+    },
+    {
+      "name": "sl_text_secondary",
+      "value": "#64748B"
+    },
+    {
+      "name": "sl_text_tertiary",
+      "value": "#94A3B8"
+    },
+    {
+      "name": "sl_icon_btn_bg",
+      "value": "#0F000000"
+    },
+    {
+      "name": "sl_tab_bar_bg",
+      "value": "#F5FFFFFF"
+    },
+    {
+      "name": "sl_pill_bg",
+      "value": "#0D000000"
+    },
+    {
+      "name": "sl_danger_bg",
+      "value": "#18EF4444"
+    },
+    {
+      "name": "sl_success_bg",
+      "value": "#1A16A34A"
+    }
+  ]
+}

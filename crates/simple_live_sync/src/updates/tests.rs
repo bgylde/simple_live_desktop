@@ -576,3 +576,118 @@ async fn ios_uses_version_code_and_validates_ipa_asset() {
             if info.version.to_string() == "1.1.5" && info.version_code == Some(5)
     ));
 }
+
+#[tokio::test]
+async fn harmonyos_uses_version_code_and_validates_hap_or_app_assets() {
+    let mut manifest = sample_manifest();
+    manifest["platforms"]["harmonyos"] = json!({
+        "version": "1.1.6",
+        "versionCode": 10106,
+        "tag": "1.1.6",
+        "notes": "鸿蒙全形态适配",
+        "assets": {
+            "arm64-v8a": ["simple_live-1.1.6-harmonyos-arm64-v8a.hap"],
+            "universal": ["simple_live-1.1.6-harmonyos-universal.hap"]
+        }
+    });
+    let arm64 = parse_manifest(
+        &manifest,
+        Target::HarmonyOs {
+            version_code: 10100,
+            abis: &["arm64-v8a", "x86_64"],
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        arm64.assets,
+        vec!["simple_live-1.1.6-harmonyos-arm64-v8a.hap"]
+    );
+
+    let universal = parse_manifest(
+        &manifest,
+        Target::HarmonyOs {
+            version_code: 10100,
+            abis: &["x86_64"],
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        universal.assets,
+        vec!["simple_live-1.1.6-harmonyos-universal.hap"]
+    );
+
+    manifest["platforms"]["harmonyos"]["assets"]["arm64-v8a"] =
+        json!(["simple_live-1.1.6-harmonyos-nosign.hap"]);
+    assert!(
+        parse_manifest(
+            &manifest,
+            Target::HarmonyOs {
+                version_code: 10100,
+                abis: &["arm64-v8a"],
+            },
+        )
+        .is_some()
+    );
+
+    manifest["platforms"]["harmonyos"]["assets"]["arm64-v8a"] =
+        json!(["simple_live-1.1.6-android-universal.apk"]);
+    assert!(
+        parse_manifest(
+            &manifest,
+            Target::HarmonyOs {
+                version_code: 10100,
+                abis: &["arm64-v8a"],
+            },
+        )
+        .is_none()
+    );
+
+    let mut clean = sample_manifest();
+    clean["platforms"]["harmonyos"] = json!({
+        "version": "1.1.6",
+        "versionCode": 10106,
+        "tag": "1.1.6",
+        "notes": "鸿蒙全形态适配",
+        "assets": {
+            "universal": ["simple_live-1.1.6-harmonyos-universal.hap"]
+        }
+    });
+    let api_path = format!("api/{ORIGINAL}");
+    let raw_path = format!("raw/{ORIGINAL}/{MANIFEST_BRANCH}/{MANIFEST_FILE}");
+    let up_to_date = simulate(
+        ORIGINAL,
+        vec![
+            (&api_path, 200, identity(ORIGINAL)),
+            (&raw_path, 200, clean.to_string()),
+        ],
+        Target::HarmonyOs {
+            version_code: 10106,
+            abis: &["arm64-v8a"],
+        },
+    )
+    .await;
+    assert_eq!(up_to_date, Some(UpdateCheck::UpToDate));
+
+    let available = simulate(
+        ORIGINAL,
+        vec![
+            (&api_path, 200, identity(ORIGINAL)),
+            (&raw_path, 200, clean.to_string()),
+            (
+                &format!("api/{ORIGINAL}/releases/tags/1.1.6"),
+                200,
+                release_json("1.1.6", &["simple_live-1.1.6-harmonyos-universal.hap"]),
+            ),
+        ],
+        Target::HarmonyOs {
+            version_code: 10100,
+            abis: &["arm64-v8a", "x86_64"],
+        },
+    )
+    .await;
+    assert!(matches!(
+        available,
+        Some(UpdateCheck::Available(ref info))
+            if info.version.to_string() == "1.1.6" && info.version_code == Some(10106)
+    ));
+}

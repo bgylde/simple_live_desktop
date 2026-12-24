@@ -307,6 +307,34 @@ struct ReaderState {
 }
 
 impl StreamReader {
+    /// Rust 原生播放器复用接收缓冲区。与 UniFFI read 共用取消、错误及分批读取逻辑。
+    pub fn read_into(&self, buffer: &mut [u8]) -> Result<usize, LiveError> {
+        check(&self.cancel)?;
+        if buffer.is_empty() {
+            return Err(LiveError::InvalidInput);
+        }
+        let len = buffer.len().min(64 * 1024);
+        let mut state = self.state.try_lock().map_err(|_| LiveError::InvalidInput)?;
+        let ReaderState { stream, failure } = &mut *state;
+        let stream = stream.as_mut().ok_or(LiveError::InvalidInput)?;
+        *failure = None;
+        let result = if cfg!(any(
+            target_os = "android",
+            target_os = "ios",
+            target_env = "ohos"
+        )) {
+            stream.read_batched(&mut buffer[..len])
+        } else {
+            stream.read(&mut buffer[..len])
+        };
+        let n = result.map_err(|error| {
+            *failure = Some(error);
+            self.observe_error(error.into())
+        })?;
+        check(&self.cancel)?;
+        Ok(n)
+    }
+
     // CDN 可能提前收回地址。仅阻止后续切档沿用同批线路，不重放请求或影响其他房间。
     fn observe_error(&self, error: LiveError) -> LiveError {
         if matches!(
@@ -370,21 +398,8 @@ impl StreamReader {
         if max_bytes <= 0 {
             return Err(LiveError::InvalidInput);
         }
-        let mut state = self.state.try_lock().map_err(|_| LiveError::InvalidInput)?;
-        let ReaderState { stream, failure } = &mut *state;
-        let stream = stream.as_mut().ok_or(LiveError::InvalidInput)?;
         let mut bytes = vec![0; max_bytes.min(64 * 1024) as usize];
-        *failure = None;
-        let result = if cfg!(any(target_os = "android", target_os = "ios")) {
-            stream.read_batched(&mut bytes)
-        } else {
-            stream.read(&mut bytes)
-        };
-        let n = result.map_err(|error| {
-            *failure = Some(error);
-            self.observe_error(error.into())
-        })?;
-        check(&self.cancel)?;
+        let n = self.read_into(&mut bytes)?;
         bytes.truncate(n);
         Ok(bytes)
     }

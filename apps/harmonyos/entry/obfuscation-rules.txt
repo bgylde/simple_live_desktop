@@ -1,0 +1,1 @@
+# Simple Live HarmonyOS obfuscation rules (currently disabled in build-profile.json5)

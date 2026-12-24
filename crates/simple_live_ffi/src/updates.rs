@@ -49,6 +49,16 @@ pub fn check_ios_update(version_code: u64) -> AppUpdateStatus {
     ))
 }
 
+#[uniffi::export]
+pub fn check_harmonyos_update(version_code: u64, abis: Vec<String>) -> AppUpdateStatus {
+    let refs: Vec<&str> = abis.iter().map(String::as_str).collect();
+    from_check(updates::check_harmonyos(
+        env!("CARGO_PKG_REPOSITORY"),
+        version_code,
+        &refs,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

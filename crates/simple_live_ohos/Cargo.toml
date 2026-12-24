@@ -1,0 +1,22 @@
+[package]
+name = "simple_live_ohos"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+simple_live_ffi.workspace = true
+simple_live_flv.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+player-net.workspace = true
+simple_live_sites.workspace = true
+tempfile.workspace = true

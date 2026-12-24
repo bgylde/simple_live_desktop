@@ -3,17 +3,17 @@
 
 uniffi::setup_scaffolding!();
 
-mod android_douyu;
-mod chat;
+pub mod android_douyu;
+pub mod chat;
 mod flv;
-mod library;
-mod login;
-mod overlay;
-mod playback;
+pub mod library;
+pub mod login;
+pub mod overlay;
+pub mod playback;
 #[cfg(test)]
 mod tests;
-mod updates;
-mod webdav;
+pub mod updates;
+pub mod webdav;
 
 pub use chat::{ChatBatch, ChatItem, ChatReader};
 pub use playback::{

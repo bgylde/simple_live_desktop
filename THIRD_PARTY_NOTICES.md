@@ -1,6 +1,6 @@
 # 第三方许可与素材来源
 
-Simple Live 桌面版和 Android 版沿用 [dart_simple_live 的图标设计](https://github.com/xiaoyaocz/dart_simple_live/blob/613574f161cc248c97f25c529400c21a8da500fc/simple_live_app/assets/logo_400.png)，为蓝色图形加入渐变和波浪折面，macOS、Android 手机和 Android TV 的启动图标另加白色圆角底。原项目采用 [GPL-3.0 许可](https://github.com/xiaoyaocz/dart_simple_live/blob/613574f161cc248c97f25c529400c21a8da500fc/LICENSE)。
+Simple Live 桌面版、Android 版和鸿蒙版沿用 [dart_simple_live 的图标设计](https://github.com/xiaoyaocz/dart_simple_live/blob/613574f161cc248c97f25c529400c21a8da500fc/simple_live_app/assets/logo_400.png)，为蓝色图形加入渐变和波浪折面，macOS、Android 手机和 Android TV 的启动图标另加白色圆角底。原项目采用 [GPL-3.0 许可](https://github.com/xiaoyaocz/dart_simple_live/blob/613574f161cc248c97f25c529400c21a8da500fc/LICENSE)。
 
 本项目沿用了 [AllLive](https://github.com/xiaoyaocz/AllLive) 的部分界面素材和协议实现。原项目的 MIT 许可全文附在下方。站点名称、标志和截图中的直播封面归相应权利人所有，使用这些标志仅用于识别支持的平台。项目许可不授予第三方商标或直播内容的使用权。
 
@@ -25,6 +25,10 @@ Simple Live 桌面版和 Android 版沿用 [dart_simple_live 的图标设计](ht
 - 手机端同步二维码使用 [ZXing Core 3.5.3](https://github.com/zxing/zxing/tree/zxing-3.5.3/core) 和 [ZXing Android Embedded 4.3.0](https://github.com/journeyapps/zxing-android-embedded/tree/v4.3.0)，附 Apache-2.0 许可。
 - MediaCodec 和 AudioTrack 由 Android 系统提供。当前 APK 未包含 FFmpeg。调试与测试中的 FLV、HLS 由构建机 FFmpeg 从内置图案和正弦波合成，不含直播录制内容。
 - APK 的 `assets/licenses/` 下有项目许可、本声明、`rust/index.json`、`gradle/index.json` 及各索引指向的许可文件。完整版本、来源和核对范围见[收集说明](docs/android-notices.md)。对外分发前还需核对 `review.json` 的事项和实际打包内容。
+
+## 鸿蒙版组件
+
+鸿蒙版使用系统提供的 AVCodec、OHAudio 和 HUKS。HAP 的 `resources/rawfile/licenses/` 目录包含项目许可、本声明、Rust 依赖索引及许可文件，分发前需核对其中的 `review.json` 和实际打包内容。
 
 ## AllLive 的 MIT 许可
 

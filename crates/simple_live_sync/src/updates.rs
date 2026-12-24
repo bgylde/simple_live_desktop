@@ -57,6 +57,10 @@ pub enum Target<'a> {
     Ios {
         version_code: u64,
     },
+    HarmonyOs {
+        version_code: u64,
+        abis: &'a [&'a str],
+    },
 }
 
 struct Candidate {
@@ -118,6 +122,18 @@ fn platform_spec<'a>(target: Target<'a>) -> Option<(&'static str, Vec<&'a str>)>
             Some((platform, candidates))
         }
         Target::Ios { .. } => Some(("ios", vec!["arm64"])),
+        Target::HarmonyOs { abis, .. } => {
+            let mut candidates = Vec::new();
+            for abi in abis {
+                if matches!(*abi, "arm64-v8a" | "x86_64") && !candidates.contains(abi) {
+                    candidates.push(*abi);
+                }
+            }
+            if !candidates.contains(&"universal") {
+                candidates.push("universal");
+            }
+            Some(("harmonyos", candidates))
+        }
     }
 }
 
@@ -144,6 +160,16 @@ fn valid_asset_name(platform: &str, arch: &str, version: &Version, name: &str) -
             name == format!("simple_live-{version}-ios-nosign.ipa")
                 || name == format!("simple_live-{version}-ios.ipa")
         }
+        ("harmonyos", "universal") => {
+            name == format!("simple_live-{version}-harmonyos-universal.hap")
+                || name == format!("simple_live-{version}-harmonyos-nosign.hap")
+                || name == format!("simple_live-{version}-harmonyos.app")
+        }
+        ("harmonyos", abi @ ("arm64-v8a" | "x86_64")) => {
+            name == format!("simple_live-{version}-harmonyos-{abi}.hap")
+                || name == format!("simple_live-{version}-harmonyos-nosign.hap")
+                || name == format!("simple_live-{version}-harmonyos.app")
+        }
         _ => false,
     }
 }
@@ -161,7 +187,7 @@ fn parse_manifest(data: &Value, target: Target<'_>) -> Option<Candidate> {
     }
     let version_code = match target {
         Target::Desktop { .. } => None,
-        Target::Android { .. } | Target::Ios { .. } => {
+        Target::Android { .. } | Target::Ios { .. } | Target::HarmonyOs { .. } => {
             let code = record["versionCode"].as_u64()?;
             if code < 1 {
                 return None;
@@ -226,9 +252,9 @@ fn is_newer(candidate: &Candidate, target: Target<'_>) -> Option<bool> {
             let current = Version::parse(current).ok()?;
             Some(candidate.version.cmp_precedence(&current).is_gt())
         }
-        Target::Android { version_code, .. } | Target::Ios { version_code } => {
-            Some(candidate.version_code? > version_code)
-        }
+        Target::Android { version_code, .. }
+        | Target::Ios { version_code }
+        | Target::HarmonyOs { version_code, .. } => Some(candidate.version_code? > version_code),
     }
 }
 
@@ -384,6 +410,10 @@ pub fn check_android(
 
 pub fn check_ios(repository: &str, version_code: u64) -> Option<UpdateCheck> {
     run_check(repository, Target::Ios { version_code })
+}
+
+pub fn check_harmonyos(repository: &str, version_code: u64, abis: &[&str]) -> Option<UpdateCheck> {
+    run_check(repository, Target::HarmonyOs { version_code, abis })
 }
 
 #[cfg(test)]

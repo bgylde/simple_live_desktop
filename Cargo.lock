@@ -6612,6 +6612,20 @@ name = "simple_live_flv"
 version = "1.1.0"
 
 [[package]]
+name = "simple_live_ohos"
+version = "1.1.0"
+dependencies = [
+ "player-net",
+ "serde",
+ "serde_json",
+ "simple_live_ffi",
+ "simple_live_flv",
+ "simple_live_sites",
+ "tempfile",
+ "zeroize",
+]
+
+[[package]]
 name = "simple_live_sites"
 version = "1.1.0"
 dependencies = [
