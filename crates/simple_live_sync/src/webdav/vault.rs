@@ -293,6 +293,7 @@ impl MasterKeyStore for SystemMasterKey {
                 &[("service", MASTER_SERVICE), ("username", MASTER_ACCOUNT)],
                 key.as_slice(),
                 true,
+                None,
             )
             .await
             .map_err(|_| "写入主密钥失败")?;
@@ -310,7 +311,7 @@ impl MasterKeyStore for SystemMasterKey {
                 .await
                 .ok()?;
             for item in items {
-                let _ = item.delete().await;
+                let _ = item.delete(None).await;
             }
             Some(())
         });
