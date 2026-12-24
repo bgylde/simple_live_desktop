@@ -1,4 +1,5 @@
 import { preferences } from '@kit.ArkData';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { common } from '@kit.AbilityKit';
 import {
   DEFAULT_HOME_ORDER,
@@ -142,139 +143,144 @@ export class AppSettings {
     if (this.prefs !== null) {
       return;
     }
-    this.prefs = await preferences.getPreferences(context, AppSettings.STORE_NAME);
-    this.load();
-  }
+    try {
+      const p = await preferences.getPreferences(context, AppSettings.STORE_NAME);
+      this.themeMode = this.clamp(p.getSync('ThemeMode', 0) as number, 0, 2);
+      const hex = p.getSync('kStyleColor', 0xff3498db) as number;
+      this.accentHex = COLOR_SWATCHES.some((s) => s.hex === hex) ? hex : 0xff3498db;
+      this.homeOrder = this.loadOrder(p.getSync('HomeSort', '') as string, DEFAULT_HOME_ORDER);
+      this.siteOrder = this.loadOrder(p.getSync('SiteSort', '') as string, DEFAULT_SITE_ORDER);
 
-  private load(): void {
-    const p = this.prefs;
-    if (p === null) {
-      return;
+      this.autoUpdateFollowEnable = p.getSync('autoUpdateFollowEnable', true) as boolean;
+      this.autoUpdateFollowDuration = this.clamp(p.getSync('autoUpdateFollowDuration', 10) as number, 1, 1439);
+      this.updateFollowThreadCount = this.clamp(p.getSync('updateFollowThreadCount', 0) as number, 0, 20);
+
+      const bp = p.getSync('bufferProfile', 'balanced') as string;
+      this.bufferProfile = BUFFER_PROFILES.some((b) => b.id === bp) ? bp : 'balanced';
+      const sc = p.getSync('scale', 'fit') as string;
+      this.videoScale = VIDEO_SCALES.indexOf(sc) >= 0 ? sc : 'fit';
+      const dq = p.getSync('quality', 'medium') as string;
+      this.defaultQuality = STARTING_QUALITIES.indexOf(dq) >= 0 ? dq : 'medium';
+      const cq = p.getSync('mobileQuality', 'medium') as string;
+      this.cellularQuality = STARTING_QUALITIES.indexOf(cq) >= 0 ? cq : 'medium';
+
+      this.autoListen = p.getSync('autoListen', false) as boolean;
+      this.autoFullscreen = p.getSync('autoFullscreen', false) as boolean;
+      this.doubleTapPause = p.getSync('doubleTapPause', false) as boolean;
+      this.hidePipDanmaku = p.getSync('hidePipDanmaku', true) as boolean;
+      this.showPlayerSc = p.getSync('showPlayerSc', true) as boolean;
+      this.preferSoftwareDecode = p.getSync('preferSoftwareDecode', false) as boolean;
+      this.autoTimer = p.getSync('autoTimer', false) as boolean;
+      this.timerMinutes = this.clamp(p.getSync('timerMinutes', 60) as number, 1, 1439);
+      this.roomTimerMinutes = this.clamp(p.getSync('roomTimerMinutes', 60) as number, 1, 1439);
+
+      this.chatAppearance = {
+        size: this.clamp(p.getSync('chatSize', 14) as number, 8, 36),
+        gap: this.clamp(p.getSync('chatGap', 4) as number, 0, 12),
+        bubbles: p.getSync('chatBubbles', false) as boolean,
+      };
+
+      this.danmakuEnabled = p.getSync('danmaku', true) as boolean;
+      const rawPatterns = p.getSync('patterns', '') as string;
+      const patterns = rawPatterns.length > 0 ? rawPatterns.split('\n').filter((s) => s.length > 0) : [];
+      const speed = p.getSync('speed', 100) as number;
+      this.danmaku = {
+        size: this.clamp(p.getSync('size', 16) as number, 10, 40),
+        speed: [50, 75, 100, 125, 150, 200].indexOf(speed) >= 0 ? speed : 100,
+        area: this.clamp(p.getSync('area', 50) as number, 10, 100),
+        opacity: this.clamp(p.getSync('opacity', 85) as number, 10, 100),
+        fps: Math.max(0, p.getSync('fps', 0) as number),
+        color: p.getSync('color', true) as boolean,
+        messages: p.getSync('messages', true) as boolean,
+        superChats: p.getSync('superChats', true) as boolean,
+        patterns: patterns,
+        adaptive: p.getSync('adaptiveDanmaku', true) as boolean,
+        topMargin: this.clamp(p.getSync('danmuTop', 0) as number, 0, 48),
+        bottomMargin: this.clamp(p.getSync('danmuBottom', 0) as number, 0, 48),
+        fontWeight: this.clamp(p.getSync('danmuFontWeight', 4) as number, 1, 9),
+      };
+
+      this.disclaimerRead = p.getSync('disclaimerRead', false) as boolean;
+      this.autoCheckUpdate = p.getSync('autoCheckUpdate', true) as boolean;
+      this.diagnosticsEnabled = p.getSync('diagnosticsEnabled', false) as boolean;
+
+      this.davUrl = p.getSync('davUrlV2', '') as string;
+      this.davUsername = p.getSync('davUsernameV2', '') as string;
+      this.davHasPassword = p.getSync('davHasPasswordV2', false) as boolean;
+      this.davAutoOnStart = p.getSync('davAutoOnStartV2', false) as boolean;
+      this.davAutoOnChange = p.getSync('davAutoOnChangeV2', false) as boolean;
+      this.davLastSyncAt = p.getSync('davLastSyncAtV2', 0) as number;
+      this.davLastSyncSummary = p.getSync('davLastSyncSummaryV2', '') as string;
+      this.lanAskBeforeWrite = p.getSync('lanAskBeforeWriteV2', false) as boolean;
+      // 所有设置读取成功后才允许写回，防止读取中断后用默认值覆盖旧配置。
+      this.prefs = p;
+    } catch {
+      hilog.error(0x3201, 'SimpleLiveSettings', '无法读取偏好设置，本次运行仅使用内存设置');
     }
-    this.themeMode = this.clamp(p.getSync('ThemeMode', 0) as number, 0, 2);
-    const hex = p.getSync('kStyleColor', 0xff3498db) as number;
-    this.accentHex = COLOR_SWATCHES.some((s) => s.hex === hex) ? hex : 0xff3498db;
-    this.homeOrder = this.loadOrder(p.getSync('HomeSort', '') as string, DEFAULT_HOME_ORDER);
-    this.siteOrder = this.loadOrder(p.getSync('SiteSort', '') as string, DEFAULT_SITE_ORDER);
-
-    this.autoUpdateFollowEnable = p.getSync('autoUpdateFollowEnable', true) as boolean;
-    this.autoUpdateFollowDuration = this.clamp(p.getSync('autoUpdateFollowDuration', 10) as number, 1, 1439);
-    this.updateFollowThreadCount = this.clamp(p.getSync('updateFollowThreadCount', 0) as number, 0, 20);
-
-    const bp = p.getSync('bufferProfile', 'balanced') as string;
-    this.bufferProfile = BUFFER_PROFILES.some((b) => b.id === bp) ? bp : 'balanced';
-    const sc = p.getSync('scale', 'fit') as string;
-    this.videoScale = VIDEO_SCALES.indexOf(sc) >= 0 ? sc : 'fit';
-    const dq = p.getSync('quality', 'medium') as string;
-    this.defaultQuality = STARTING_QUALITIES.indexOf(dq) >= 0 ? dq : 'medium';
-    const cq = p.getSync('mobileQuality', 'medium') as string;
-    this.cellularQuality = STARTING_QUALITIES.indexOf(cq) >= 0 ? cq : 'medium';
-
-    this.autoListen = p.getSync('autoListen', false) as boolean;
-    this.autoFullscreen = p.getSync('autoFullscreen', false) as boolean;
-    this.doubleTapPause = p.getSync('doubleTapPause', false) as boolean;
-    this.hidePipDanmaku = p.getSync('hidePipDanmaku', true) as boolean;
-    this.showPlayerSc = p.getSync('showPlayerSc', true) as boolean;
-    this.preferSoftwareDecode = p.getSync('preferSoftwareDecode', false) as boolean;
-    this.autoTimer = p.getSync('autoTimer', false) as boolean;
-    this.timerMinutes = this.clamp(p.getSync('timerMinutes', 60) as number, 1, 1439);
-    this.roomTimerMinutes = this.clamp(p.getSync('roomTimerMinutes', 60) as number, 1, 1439);
-
-    this.chatAppearance = {
-      size: this.clamp(p.getSync('chatSize', 14) as number, 8, 36),
-      gap: this.clamp(p.getSync('chatGap', 4) as number, 0, 12),
-      bubbles: p.getSync('chatBubbles', false) as boolean,
-    };
-
-    this.danmakuEnabled = p.getSync('danmaku', true) as boolean;
-    const rawPatterns = p.getSync('patterns', '') as string;
-    const patterns = rawPatterns.length > 0 ? rawPatterns.split('\n').filter((s) => s.length > 0) : [];
-    const speed = p.getSync('speed', 100) as number;
-    this.danmaku = {
-      size: this.clamp(p.getSync('size', 16) as number, 10, 40),
-      speed: [50, 75, 100, 125, 150, 200].indexOf(speed) >= 0 ? speed : 100,
-      area: this.clamp(p.getSync('area', 50) as number, 10, 100),
-      opacity: this.clamp(p.getSync('opacity', 85) as number, 10, 100),
-      fps: Math.max(0, p.getSync('fps', 0) as number),
-      color: p.getSync('color', true) as boolean,
-      messages: p.getSync('messages', true) as boolean,
-      superChats: p.getSync('superChats', true) as boolean,
-      patterns: patterns,
-      adaptive: p.getSync('adaptiveDanmaku', true) as boolean,
-      topMargin: this.clamp(p.getSync('danmuTop', 0) as number, 0, 48),
-      bottomMargin: this.clamp(p.getSync('danmuBottom', 0) as number, 0, 48),
-      fontWeight: this.clamp(p.getSync('danmuFontWeight', 4) as number, 1, 9),
-    };
-
-    this.disclaimerRead = p.getSync('disclaimerRead', false) as boolean;
-    this.autoCheckUpdate = p.getSync('autoCheckUpdate', true) as boolean;
-    this.diagnosticsEnabled = p.getSync('diagnosticsEnabled', false) as boolean;
-
-    this.davUrl = p.getSync('davUrlV2', '') as string;
-    this.davUsername = p.getSync('davUsernameV2', '') as string;
-    this.davHasPassword = p.getSync('davHasPasswordV2', false) as boolean;
-    this.davAutoOnStart = p.getSync('davAutoOnStartV2', false) as boolean;
-    this.davAutoOnChange = p.getSync('davAutoOnChangeV2', false) as boolean;
-    this.davLastSyncAt = p.getSync('davLastSyncAtV2', 0) as number;
-    this.davLastSyncSummary = p.getSync('davLastSyncSummaryV2', '') as string;
-    this.lanAskBeforeWrite = p.getSync('lanAskBeforeWriteV2', false) as boolean;
     this.notify();
   }
 
   public saveAll(): void {
     const p = this.prefs;
     if (p === null) {
+      this.notify();
       return;
     }
-    p.putSync('ThemeMode', this.themeMode);
-    p.putSync('kStyleColor', this.accentHex);
-    p.putSync('HomeSort', this.homeOrder.join(','));
-    p.putSync('SiteSort', this.siteOrder.join(','));
-    p.putSync('autoUpdateFollowEnable', this.autoUpdateFollowEnable);
-    p.putSync('autoUpdateFollowDuration', this.autoUpdateFollowDuration);
-    p.putSync('updateFollowThreadCount', this.updateFollowThreadCount);
-    p.putSync('bufferProfile', this.bufferProfile);
-    p.putSync('scale', this.videoScale);
-    p.putSync('quality', this.defaultQuality);
-    p.putSync('mobileQuality', this.cellularQuality);
-    p.putSync('autoListen', this.autoListen);
-    p.putSync('autoFullscreen', this.autoFullscreen);
-    p.putSync('doubleTapPause', this.doubleTapPause);
-    p.putSync('hidePipDanmaku', this.hidePipDanmaku);
-    p.putSync('showPlayerSc', this.showPlayerSc);
-    p.putSync('preferSoftwareDecode', this.preferSoftwareDecode);
-    p.putSync('autoTimer', this.autoTimer);
-    p.putSync('timerMinutes', this.timerMinutes);
-    p.putSync('roomTimerMinutes', this.roomTimerMinutes);
-    p.putSync('chatSize', this.chatAppearance.size);
-    p.putSync('chatGap', this.chatAppearance.gap);
-    p.putSync('chatBubbles', this.chatAppearance.bubbles);
-    p.putSync('danmaku', this.danmakuEnabled);
-    p.putSync('size', this.danmaku.size);
-    p.putSync('speed', this.danmaku.speed);
-    p.putSync('area', this.danmaku.area);
-    p.putSync('opacity', this.danmaku.opacity);
-    p.putSync('fps', this.danmaku.fps);
-    p.putSync('color', this.danmaku.color);
-    p.putSync('messages', this.danmaku.messages);
-    p.putSync('superChats', this.danmaku.superChats);
-    p.putSync('patterns', this.danmaku.patterns.join('\n'));
-    p.putSync('adaptiveDanmaku', this.danmaku.adaptive);
-    p.putSync('danmuTop', this.danmaku.topMargin);
-    p.putSync('danmuBottom', this.danmaku.bottomMargin);
-    p.putSync('danmuFontWeight', this.danmaku.fontWeight);
-    p.putSync('disclaimerRead', this.disclaimerRead);
-    p.putSync('autoCheckUpdate', this.autoCheckUpdate);
-    p.putSync('diagnosticsEnabled', this.diagnosticsEnabled);
-    p.putSync('davUrlV2', this.davUrl);
-    p.putSync('davUsernameV2', this.davUsername);
-    p.putSync('davHasPasswordV2', this.davHasPassword);
-    p.putSync('davAutoOnStartV2', this.davAutoOnStart);
-    p.putSync('davAutoOnChangeV2', this.davAutoOnChange);
-    p.putSync('davLastSyncAtV2', this.davLastSyncAt);
-    p.putSync('davLastSyncSummaryV2', this.davLastSyncSummary);
-    p.putSync('lanAskBeforeWriteV2', this.lanAskBeforeWrite);
-    p.flush();
+    try {
+      p.putSync('ThemeMode', this.themeMode);
+      p.putSync('kStyleColor', this.accentHex);
+      p.putSync('HomeSort', this.homeOrder.join(','));
+      p.putSync('SiteSort', this.siteOrder.join(','));
+      p.putSync('autoUpdateFollowEnable', this.autoUpdateFollowEnable);
+      p.putSync('autoUpdateFollowDuration', this.autoUpdateFollowDuration);
+      p.putSync('updateFollowThreadCount', this.updateFollowThreadCount);
+      p.putSync('bufferProfile', this.bufferProfile);
+      p.putSync('scale', this.videoScale);
+      p.putSync('quality', this.defaultQuality);
+      p.putSync('mobileQuality', this.cellularQuality);
+      p.putSync('autoListen', this.autoListen);
+      p.putSync('autoFullscreen', this.autoFullscreen);
+      p.putSync('doubleTapPause', this.doubleTapPause);
+      p.putSync('hidePipDanmaku', this.hidePipDanmaku);
+      p.putSync('showPlayerSc', this.showPlayerSc);
+      p.putSync('preferSoftwareDecode', this.preferSoftwareDecode);
+      p.putSync('autoTimer', this.autoTimer);
+      p.putSync('timerMinutes', this.timerMinutes);
+      p.putSync('roomTimerMinutes', this.roomTimerMinutes);
+      p.putSync('chatSize', this.chatAppearance.size);
+      p.putSync('chatGap', this.chatAppearance.gap);
+      p.putSync('chatBubbles', this.chatAppearance.bubbles);
+      p.putSync('danmaku', this.danmakuEnabled);
+      p.putSync('size', this.danmaku.size);
+      p.putSync('speed', this.danmaku.speed);
+      p.putSync('area', this.danmaku.area);
+      p.putSync('opacity', this.danmaku.opacity);
+      p.putSync('fps', this.danmaku.fps);
+      p.putSync('color', this.danmaku.color);
+      p.putSync('messages', this.danmaku.messages);
+      p.putSync('superChats', this.danmaku.superChats);
+      p.putSync('patterns', this.danmaku.patterns.join('\n'));
+      p.putSync('adaptiveDanmaku', this.danmaku.adaptive);
+      p.putSync('danmuTop', this.danmaku.topMargin);
+      p.putSync('danmuBottom', this.danmaku.bottomMargin);
+      p.putSync('danmuFontWeight', this.danmaku.fontWeight);
+      p.putSync('disclaimerRead', this.disclaimerRead);
+      p.putSync('autoCheckUpdate', this.autoCheckUpdate);
+      p.putSync('diagnosticsEnabled', this.diagnosticsEnabled);
+      p.putSync('davUrlV2', this.davUrl);
+      p.putSync('davUsernameV2', this.davUsername);
+      p.putSync('davHasPasswordV2', this.davHasPassword);
+      p.putSync('davAutoOnStartV2', this.davAutoOnStart);
+      p.putSync('davAutoOnChangeV2', this.davAutoOnChange);
+      p.putSync('davLastSyncAtV2', this.davLastSyncAt);
+      p.putSync('davLastSyncSummaryV2', this.davLastSyncSummary);
+      p.putSync('lanAskBeforeWriteV2', this.lanAskBeforeWrite);
+      p.flush().catch(() => {
+        hilog.error(0x3201, 'SimpleLiveSettings', '偏好设置未能写入磁盘');
+      });
+    } catch {
+      hilog.error(0x3201, 'SimpleLiveSettings', '更新偏好设置失败');
+    }
     this.notify();
   }
 

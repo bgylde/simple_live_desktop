@@ -1,4 +1,4 @@
-import { promptAction } from '@kit.ArkUI';
+import { showToast } from '../common/Feedback';
 import { picker, fileIo } from '@kit.CoreFileKit';
 import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
@@ -128,9 +128,9 @@ export struct SettingsDetailPage {
       const file = fileIo.openSync(uris[0], fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
       fileIo.writeSync(file.fd, json);
       fileIo.closeSync(file);
-      promptAction.showToast({ message: '设置已导出' });
+      showToast(this.getUIContext(), '设置已导出');
     } catch {
-      promptAction.showToast({ message: '导出失败' });
+      showToast(this.getUIContext(), '导出失败');
     }
   }
 
@@ -158,9 +158,9 @@ export struct SettingsDetailPage {
         }
         await SyncCoordinator.shared().saveKeywords(merged);
       }
-      promptAction.showToast({ message: `已导入来自 ${doc.platform} 的配置` });
+      showToast(this.getUIContext(), `已导入来自 ${doc.platform} 的配置`);
     } catch {
-      promptAction.showToast({ message: '配置格式无效或读取失败' });
+      showToast(this.getUIContext(), '配置格式无效或读取失败');
     }
   }
 
@@ -877,7 +877,7 @@ export struct SettingsDetailPage {
               .fontColor('#EF4444')
               .onClick(() => {
                 AppSettings.shared().resetProfile();
-                promptAction.showToast({ message: '已恢复默认设置' });
+                showToast(this.getUIContext(), '已恢复默认设置');
               })
           } else if (this.section === 'about') {
             Column({ space: 14 }) {

@@ -1,5 +1,5 @@
 import { image } from '@kit.ImageKit';
-import { promptAction } from '@kit.ArkUI';
+import { showToast } from '../common/Feedback';
 import {
   BufferProfileConfig,
   ChatDetailRow,
@@ -139,6 +139,7 @@ export struct LiveRoomPage {
   @State private snapshotPixelMap: image.PixelMap | null = null;
 
   private xComponentController: XComponentController = new XComponentController();
+  private readonly pipSupported: boolean = BackgroundMediaManager.supportsPiP();
   private chatScroller: Scroller = new Scroller();
   private surfaceId: string = '';
   private openReq: number = 0;
@@ -369,7 +370,7 @@ export struct LiveRoomPage {
         return;
       }
       const code = e instanceof BridgeError ? e.code : 'Network';
-      promptAction.showToast({ message: errorLabel(code) });
+      showToast(this.getUIContext(), errorLabel(code));
     } finally {
       if (this.openReq === req) {
         NativeBridge.releaseHandle(req);
@@ -696,7 +697,7 @@ export struct LiveRoomPage {
     const next = !this.followed;
     await SyncCoordinator.shared().follow(this.room, next);
     this.followed = next;
-    promptAction.showToast({ message: next ? '已关注' : '已取消关注' });
+    showToast(this.getUIContext(), next ? '已关注' : '已取消关注');
   }
 
   private async captureSnapshot(): Promise<void> {
@@ -716,7 +717,7 @@ export struct LiveRoomPage {
       this.activeSheet = 'snapshot';
       this.sheetOpen = true;
     } catch {
-      promptAction.showToast({ message: '当前画面暂无法截图' });
+      showToast(this.getUIContext(), '当前画面暂无法截图');
     }
   }
 
@@ -725,13 +726,13 @@ export struct LiveRoomPage {
       return;
     }
     const ok = NativeBridge.ticketCopyLink(this.ticketHandle, this.selectedSourceIdx);
-    promptAction.showToast({ message: ok ? '已复制播放直链（临时有效）' : '无法复制直链' });
+    showToast(this.getUIContext(), ok ? '已复制播放直链（临时有效）' : '无法复制直链');
   }
 
   private copyRoomUrl(): void {
     const url = roomWebUrl(this.room.site, this.room.id);
     if (url !== null && copySensitiveText(url)) {
-      promptAction.showToast({ message: '已复制直播间地址' });
+      showToast(this.getUIContext(), '已复制直播间地址');
     }
   }
 
@@ -750,7 +751,7 @@ export struct LiveRoomPage {
     const message = active === enable
       ? (active ? '已开启后台听' : '已关闭后台听')
       : (enable ? '无法开启后台听' : '无法关闭后台听');
-    promptAction.showToast({ message: message });
+    showToast(this.getUIContext(), message);
   }
 
   private async enterPiP(): Promise<void> {
@@ -760,7 +761,7 @@ export struct LiveRoomPage {
       this.videoHeight
     );
     if (!this.closed && !ok) {
-      promptAction.showToast({ message: '当前设备或系统暂不支持画中画' });
+      showToast(this.getUIContext(), '当前设备或系统暂不支持画中画');
     }
   }
 
@@ -1117,7 +1118,7 @@ export struct LiveRoomPage {
                 this.locked = !this.locked;
               })
 
-              if (!this.locked) {
+              if (!this.locked && this.pipSupported) {
                 Button() {
                   SymbolGlyph($r('sys.symbol.play_round_rectangle_fill'))
                     .fontSize(16)
@@ -1695,23 +1696,25 @@ export struct LiveRoomPage {
       Column({ space: 14 }) {
         this.SheetHeader('播放快捷设置')
 
-        // 顶部 3 张快捷功能卡片
+        // 顶部快捷功能卡片
         Row({ space: 10 }) {
-          Column({ space: 6 }) {
-            SymbolGlyph($r('sys.symbol.play_round_rectangle_fill'))
-              .fontSize(22)
-              .fontColor([$r('app.color.sl_text_primary')])
-            Text('画中画').fontSize(12.5).fontWeight(FontWeight.Medium).fontColor($r('app.color.sl_text_primary'))
+          if (this.pipSupported) {
+            Column({ space: 6 }) {
+              SymbolGlyph($r('sys.symbol.play_round_rectangle_fill'))
+                .fontSize(22)
+                .fontColor([$r('app.color.sl_text_primary')])
+              Text('画中画').fontSize(12.5).fontWeight(FontWeight.Medium).fontColor($r('app.color.sl_text_primary'))
+            }
+            .layoutWeight(1)
+            .padding({ top: 14, bottom: 12 })
+            .borderRadius(14)
+            .backgroundColor($r('app.color.sl_card_elevated'))
+            .onClick(() => {
+              this.sheetOpen = false;
+              this.activeSheet = '';
+              this.enterPiP();
+            })
           }
-          .layoutWeight(1)
-          .padding({ top: 14, bottom: 12 })
-          .borderRadius(14)
-          .backgroundColor($r('app.color.sl_card_elevated'))
-          .onClick(() => {
-            this.sheetOpen = false;
-            this.activeSheet = '';
-            this.enterPiP();
-          })
 
           Column({ space: 6 }) {
             SymbolGlyph($r('sys.symbol.camera_fill'))
@@ -1841,7 +1844,7 @@ export struct LiveRoomPage {
                 AppSettings.shared().preferSoftwareDecode = on;
                 AppSettings.shared().saveAll();
                 NativeBridge.playerSetPreferSoftware(on);
-                promptAction.showToast({ message: '切换线路或重进房间生效' });
+                showToast(this.getUIContext(), '切换线路或重进房间生效');
               })
           }
           .width('100%')

@@ -1,4 +1,4 @@
-import { promptAction } from '@kit.ArkUI';
+import { showToast } from '../common/Feedback';
 import { scanBarcode } from '@kit.ScanKit';
 import { common } from '@kit.AbilityKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
@@ -168,7 +168,7 @@ export struct LanSyncPage {
               NativeBridge.releaseHandle(sum.plan);
             }
             SyncCoordinator.shared().notifyLibraryChanged();
-            promptAction.showToast({ message: `已自动合并来自 ${sum.sourceIp ?? '局域网'} 的列表` });
+            showToast(this.getUIContext(), `已自动合并来自 ${sum.sourceIp ?? '局域网'} 的列表`);
           } else {
             this.promptIncomingList(sum.plan, sum.sourceIp ?? '', sum.requestedOverlay);
           }
@@ -184,8 +184,9 @@ export struct LanSyncPage {
   }
 
   private promptIncomingList(plan: number, sourceIp: string, overlay: boolean): void {
-    AlertDialog.show({
+    this.getUIContext().showAlertDialog({
       title: overlay ? '确认覆盖列表' : '确认接收列表',
+      cancel: () => NativeBridge.releaseHandle(plan),
       message: `收到来自 ${sourceIp} 的数据${overlay ? '（请求覆盖本机列表）' : ''}，是否写入本机？`,
       primaryButton: {
         value: '忽略',
@@ -206,9 +207,9 @@ export struct LanSyncPage {
               await NativeBridge.libMerge(SyncCoordinator.shared().library(), plan);
             }
             SyncCoordinator.shared().notifyLibraryChanged();
-            promptAction.showToast({ message: '写入成功' });
+            showToast(this.getUIContext(), '写入成功');
           } catch {
-            promptAction.showToast({ message: '写入失败' });
+            showToast(this.getUIContext(), '写入失败');
           } finally {
             NativeBridge.releaseHandle(plan);
           }
@@ -218,8 +219,9 @@ export struct LanSyncPage {
   }
 
   private promptAcceptAccount(accountHandle: number, site: string): void {
-    AlertDialog.show({
+    this.getUIContext().showAlertDialog({
       title: '确认接收账号',
+      cancel: () => NativeBridge.releaseHandle(accountHandle),
       message: `收到局域网推送的 ${site} 账号凭据，是否核验并加密保存到本机？`,
       primaryButton: {
         value: '拒绝',
@@ -236,9 +238,9 @@ export struct LanSyncPage {
             } finally {
               NativeBridge.releaseHandle(pending.pending);
             }
-            promptAction.showToast({ message: `已保存账号：${pending.displayName}` });
+            showToast(this.getUIContext(), `已保存账号：${pending.displayName}`);
           } catch {
-            promptAction.showToast({ message: '账号核验失败' });
+            showToast(this.getUIContext(), '账号核验失败');
           } finally {
             NativeBridge.releaseHandle(accountHandle);
             NativeBridge.releaseHandle(req);
@@ -249,8 +251,9 @@ export struct LanSyncPage {
   }
 
   private promptAcceptWebDav(configHandle: number, url: string, username: string): void {
-    AlertDialog.show({
+    this.getUIContext().showAlertDialog({
       title: '确认接收 WebDAV 配置',
+      cancel: () => NativeBridge.releaseHandle(configHandle),
       message: `收到 WebDAV 地址：${url}\n用户名：${username}\n是否覆盖本机配置并加密保存密码？`,
       primaryButton: {
         value: '忽略',
@@ -262,9 +265,9 @@ export struct LanSyncPage {
           try {
             await NativeBridge.lanAcceptWebDavConfig(configHandle);
             AppSettings.shared().saveDavConfig(url, username, true);
-            promptAction.showToast({ message: 'WebDAV 配置已加密保存' });
+            showToast(this.getUIContext(), 'WebDAV 配置已加密保存');
           } catch {
-            promptAction.showToast({ message: '保存 WebDAV 配置失败' });
+            showToast(this.getUIContext(), '保存 WebDAV 配置失败');
           } finally {
             NativeBridge.releaseHandle(configHandle);
           }
@@ -274,32 +277,30 @@ export struct LanSyncPage {
   }
 
   private async scanPeerQr(): Promise<void> {
-    if (!canIUse('SystemCapability.Multimedia.Scan.ScanBarcode')) {
-      promptAction.showToast({ message: '当前设备不支持扫码，请手动输入 IP' });
-      return;
-    }
     const ctx = AppStorage.get<common.UIAbilityContext>('sl_ability_ctx');
     if (ctx === undefined) {
       return;
     }
-    try {
-      const res = await scanBarcode.startScanForResult(ctx);
-      const addr = parseLanAddress(res.originalValue ?? '');
-      if (addr !== null) {
-        this.manualAddress = addr;
-        await this.syncWithAddress(addr);
-      } else {
-        promptAction.showToast({ message: '二维码中未包含有效的局域网 IP' });
+    if (canIUse('SystemCapability.Multimedia.Scan.ScanBarcode')) {
+      try {
+        const res = await scanBarcode.startScanForResult(ctx);
+        const addr = parseLanAddress(res.originalValue);
+        if (addr !== null) {
+          this.manualAddress = addr;
+          await this.syncWithAddress(addr);
+        } else {
+          showToast(this.getUIContext(), '二维码中未包含有效的局域网 IP');
+        }
+      } catch {
+        showToast(this.getUIContext(), '当前设备暂不支持扫码，请手动输入 IP');
       }
-    } catch {
-      promptAction.showToast({ message: '当前设备暂不支持扫码，请手动输入 IP' });
     }
   }
 
   private async syncWithAddress(raw: string): Promise<void> {
     const addr = parseLanAddress(raw);
     if (addr === null) {
-      promptAction.showToast({ message: '请输入有效的局域网 IPv4 地址' });
+      showToast(this.getUIContext(), '请输入有效的局域网 IPv4 地址');
       return;
     }
     this.syncing = true;
@@ -310,7 +311,7 @@ export struct LanSyncPage {
       NativeBridge.releaseHandle(peer.handle);
     } catch (e) {
       const code = e instanceof BridgeError ? e.code : 'Network';
-      promptAction.showToast({ message: `连接失败：${errorLabel(code)}` });
+      showToast(this.getUIContext(), `连接失败：${errorLabel(code)}`);
     } finally {
       NativeBridge.releaseHandle(req);
       this.syncing = false;
@@ -334,10 +335,10 @@ export struct LanSyncPage {
       this.notice = `与 ${peer.info.name} 同步完成：${report.summary}`;
       SyncCoordinator.shared().recordSyncedReport(report);
       SyncCoordinator.shared().notifyLibraryChanged();
-      promptAction.showToast({ message: '双向同步完成' });
+      showToast(this.getUIContext(), '双向同步完成');
     } catch (e) {
       const code = e instanceof BridgeError ? e.code : 'Network';
-      promptAction.showToast({ message: `同步失败：${errorLabel(code)}` });
+      showToast(this.getUIContext(), `同步失败：${errorLabel(code)}`);
     } finally {
       if (existingReq === undefined) {
         NativeBridge.releaseHandle(req);
@@ -488,13 +489,15 @@ export struct LanSyncPage {
                 .onChange((v: string) => {
                   this.manualAddress = v;
                 })
-              IconCircleButton({
-                symbol: $r('sys.symbol.qrcode'),
-                iconSize: 19,
-                btnSize: 42,
-                bgColor: $r('app.color.sl_card_elevated'),
-                onTap: () => this.scanPeerQr(),
-              })
+              if (canIUse('SystemCapability.Multimedia.Scan.ScanBarcode')) {
+                IconCircleButton({
+                  symbol: $r('sys.symbol.qrcode'),
+                  iconSize: 19,
+                  btnSize: 42,
+                  bgColor: $r('app.color.sl_card_elevated'),
+                  onTap: () => this.scanPeerQr(),
+                })
+              }
               Button(this.syncing ? '同步中' : '同步')
                 .height(42)
                 .padding({ left: 18, right: 18 })

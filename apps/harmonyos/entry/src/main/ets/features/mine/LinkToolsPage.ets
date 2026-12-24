@@ -1,4 +1,4 @@
-import { promptAction } from '@kit.ArkUI';
+import { showToast } from '../common/Feedback';
 import { ALL_PLATFORMS, PlatformInfo, RoomInfo, errorLabel, platformMediaRes } from '../../core/AppModels';
 import { AppSettings } from '../../core/AppSettings';
 import { BridgeError, NativeBridge } from '../../core/NativeBridge';
@@ -32,7 +32,7 @@ export struct LinkToolsPage {
     } catch (e) {
       const code = e instanceof BridgeError ? e.code : 'InvalidInput';
       this.status = errorLabel(code);
-      promptAction.showToast({ message: this.status });
+      showToast(this.getUIContext(), this.status);
     } finally {
       NativeBridge.releaseHandle(req);
       this.loading = false;

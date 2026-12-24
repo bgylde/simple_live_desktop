@@ -43,7 +43,7 @@ export struct HistoryPage {
   }
 
   private confirmClear(): void {
-    AlertDialog.show({
+    this.getUIContext().showAlertDialog({
       title: '清空观看记录',
       message: '确定清空全部历史观看记录吗？',
       primaryButton: { value: '取消', action: () => {} },

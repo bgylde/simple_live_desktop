@@ -2,6 +2,7 @@ import { avSession } from '@kit.AVSessionKit';
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { wantAgent, common } from '@kit.AbilityKit';
 import { PiPWindow } from '@kit.ArkUI';
+import { deviceInfo } from '@kit.BasicServicesKit';
 import { RoomInfo } from './AppModels';
 
 export class BackgroundMediaManager {
@@ -36,19 +37,27 @@ export class BackgroundMediaManager {
     if (ctx === undefined || version !== this.roomVersion) {
       return;
     }
+    // 旧版 2in1 缺少暂停回调和销毁接口，不创建无法完整释放的会话。
+    if (deviceInfo.deviceType === '2in1' && deviceInfo.sdkApiVersion < 23) {
+      return;
+    }
     try {
       if (this.session === null) {
-        this.session = await avSession.createAVSession(ctx, 'SimpleLivePlayer', 'video');
-        this.session.on('play', () => {
-          if (version === this.roomVersion) {
-            onPlay();
-          }
-        });
-        this.session.on('pause', () => {
-          if (version === this.roomVersion) {
-            onPause();
-          }
-        });
+        if (canIUse('SystemCapability.Multimedia.AVSession.Core')) {
+          this.session = await avSession.createAVSession(ctx, 'SimpleLivePlayer', 'video');
+          this.session.on('play', () => {
+            if (version === this.roomVersion) {
+              onPlay();
+            }
+          });
+          this.session.on('pause', () => {
+            if (version === this.roomVersion) {
+              onPause();
+            }
+          });
+        } else {
+          return;
+        }
       }
       await this.session.setAVMetadata({
         assetId: `${room.site}_${room.id}`,
@@ -125,6 +134,16 @@ export class BackgroundMediaManager {
     return this.bgRunning;
   }
 
+  public static supportsPiP(): boolean {
+    if (deviceInfo.deviceType === '2in1' && deviceInfo.sdkApiVersion < 20) {
+      return false;
+    }
+    if (canIUse('SystemCapability.Window.SessionManager')) {
+      return PiPWindow.isPiPEnabled();
+    }
+    return false;
+  }
+
   public startPiP(xComponentController: XComponentController, width: number, height: number): Promise<boolean> {
     return this.enqueue(() => this.openPiP(xComponentController, width, height));
   }
@@ -135,7 +154,7 @@ export class BackgroundMediaManager {
       return false;
     }
     try {
-      if (!PiPWindow.isPiPEnabled()) {
+      if (!BackgroundMediaManager.supportsPiP()) {
         return false;
       }
       const config: PiPWindow.PiPConfiguration = {
@@ -145,9 +164,13 @@ export class BackgroundMediaManager {
         contentWidth: width > 0 ? width : 1280,
         contentHeight: height > 0 ? height : 720,
       };
-      this.pipController = await PiPWindow.create(config);
-      await this.pipController.startPiP();
-      return true;
+      if (canIUse('SystemCapability.Window.SessionManager')) {
+        const controller = await PiPWindow.create(config);
+        await controller.startPiP();
+        this.pipController = controller;
+        return true;
+      }
+      return false;
     } catch {
       return false;
     }
@@ -156,7 +179,9 @@ export class BackgroundMediaManager {
   private async stopPiP(): Promise<void> {
     if (this.pipController !== null) {
       try {
-        await this.pipController.stopPiP();
+        if (canIUse('SystemCapability.Window.SessionManager')) {
+          await this.pipController.stopPiP();
+        }
       } catch {
         // ignore
       }
@@ -179,7 +204,9 @@ export class BackgroundMediaManager {
         // 即使会话未激活，也要释放已创建的实例。
       }
       try {
-        await this.session.destroy();
+        if (canIUse('SystemCapability.Multimedia.AVSession.Core')) {
+          await this.session.destroy();
+        }
       } catch {
         // ignore
       }

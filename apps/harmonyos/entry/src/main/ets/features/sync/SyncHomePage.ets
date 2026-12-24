@@ -1,5 +1,5 @@
 import { picker, fileIo } from '@kit.CoreFileKit';
-import { promptAction } from '@kit.ArkUI';
+import { showToast } from '../common/Feedback';
 import { common } from '@kit.AbilityKit';
 import { ImportSummary, collectionLabel, errorLabel, withAlpha } from '../../core/AppModels';
 import { AppSettings } from '../../core/AppSettings';
@@ -51,7 +51,7 @@ export struct SyncHomePage {
 
   private async undoLast(): Promise<void> {
     const n = await SyncCoordinator.shared().undo();
-    promptAction.showToast({ message: n > 0 ? `已撤销 ${n} 项变更` : '暂无可撤销操作' });
+    showToast(this.getUIContext(), n > 0 ? `已撤销 ${n} 项变更` : '暂无可撤销操作');
     this.refreshUndo();
   }
 
@@ -79,10 +79,10 @@ export struct SyncHomePage {
         fileIo.writeSync(file.fd, chunk);
       }
       fileIo.closeSync(file);
-      promptAction.showToast({ message: '备份 ZIP 已导出' });
+      showToast(this.getUIContext(), '备份 ZIP 已导出');
     } catch (e) {
       const code = e instanceof BridgeError ? e.code : 'Storage';
-      promptAction.showToast({ message: `导出失败：${errorLabel(code)}` });
+      showToast(this.getUIContext(), `导出失败：${errorLabel(code)}`);
     } finally {
       if (backupHandle > 0) {
         NativeBridge.releaseHandle(backupHandle);
@@ -120,7 +120,7 @@ export struct SyncHomePage {
       this.sheetOpen = true;
     } catch (e) {
       const code = e instanceof BridgeError ? e.code : 'Malformed';
-      promptAction.showToast({ message: `读取 ZIP 失败：${errorLabel(code)}` });
+      showToast(this.getUIContext(), `读取 ZIP 失败：${errorLabel(code)}`);
     }
   }
 
@@ -136,10 +136,10 @@ export struct SyncHomePage {
       SyncCoordinator.shared().notifyLibraryChanged();
       this.statusNote = report.summary;
       this.refreshUndo();
-      promptAction.showToast({ message: overlay ? '已整包覆盖导入' : '已一键合并导入' });
+      showToast(this.getUIContext(), overlay ? '已整包覆盖导入' : '已一键合并导入');
     } catch (e) {
       const code = e instanceof BridgeError ? e.code : 'Malformed';
-      promptAction.showToast({ message: errorLabel(code) });
+      showToast(this.getUIContext(), errorLabel(code));
     }
   }
 
@@ -155,7 +155,7 @@ export struct SyncHomePage {
       this.sheetOpen = true;
     } catch (e) {
       const code = e instanceof BridgeError ? e.code : 'Malformed';
-      promptAction.showToast({ message: errorLabel(code) });
+      showToast(this.getUIContext(), errorLabel(code));
     }
   }
 
@@ -170,10 +170,10 @@ export struct SyncHomePage {
       this.releasePending();
       SyncCoordinator.shared().notifyLibraryChanged();
       this.refreshUndo();
-      promptAction.showToast({ message: `已合并 ${n} 项变更` });
+      showToast(this.getUIContext(), `已合并 ${n} 项变更`);
     } catch (e) {
       const code = e instanceof BridgeError ? e.code : 'Malformed';
-      promptAction.showToast({ message: errorLabel(code) });
+      showToast(this.getUIContext(), errorLabel(code));
     }
   }
 

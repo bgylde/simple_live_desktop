@@ -1,5 +1,5 @@
 import { webview } from '@kit.ArkWeb';
-import { promptAction } from '@kit.ArkUI';
+import { showToast } from '../common/Feedback';
 import { AccountManager } from '../../core/AccountManager';
 import { AppSettings } from '../../core/AppSettings';
 import { NativeBridge } from '../../core/NativeBridge';
@@ -77,7 +77,7 @@ export struct PlatformWebLoginPage {
       } catch {
         // ignore
       }
-      promptAction.showToast({ message: `已登录：${snap.displayName ?? getPlatformInfo(this.site)?.name ?? this.site}` });
+      showToast(this.getUIContext(), `已登录：${snap.displayName ?? getPlatformInfo(this.site)?.name ?? this.site}`);
       this.onDone(true);
     } catch {
       this.statusText = '验证失败，请确认登录成功后重试';

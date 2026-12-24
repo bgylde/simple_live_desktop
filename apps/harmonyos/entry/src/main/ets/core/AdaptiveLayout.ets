@@ -139,10 +139,15 @@ export class AdaptiveLayout {
           this.refreshCrease();
           this.publish();
         });
-        display.on('foldDisplayModeChange', () => {
-          this.refreshCrease();
-          this.publish();
-        });
+        // 2in1 可以报告折叠状态，但不支持订阅折叠显示模式。
+        if (!this.snapshot.is2in1) {
+          if (canIUse('SystemCapability.Window.SessionManager')) {
+            display.on('foldDisplayModeChange', () => {
+              this.refreshCrease();
+              this.publish();
+            });
+          }
+        }
       } catch {
         // ignore
       }
@@ -151,29 +156,33 @@ export class AdaptiveLayout {
     }
   }
 
-  public setFullscreenOrientation(fullscreen: boolean): void {
+  public async setFullscreenOrientation(fullscreen: boolean): Promise<void> {
     if (this.win === null || this.snapshot.is2in1) {
       return;
     }
-    try {
-      // 退出全屏后恢复窗口的默认旋转策略，避免给横向平板和展开的折叠屏锁定竖屏。
-      const target = fullscreen
-        ? window.Orientation.USER_ROTATION_LANDSCAPE
-        : window.Orientation.AUTO_ROTATION_UNSPECIFIED;
-      this.win.setPreferredOrientation(target);
-    } catch {
-      // ignore
+    if (canIUse('SystemCapability.WindowManager.WindowManager.Core')) {
+      try {
+        // 退出全屏后恢复窗口的默认旋转策略，避免给横向平板和展开的折叠屏锁定竖屏。
+        const target = fullscreen
+          ? window.Orientation.USER_ROTATION_LANDSCAPE
+          : window.Orientation.AUTO_ROTATION_UNSPECIFIED;
+        await this.win.setPreferredOrientation(target);
+      } catch {
+        // 窗口可能已销毁。
+      }
     }
   }
 
-  public setSystemBarVisible(visible: boolean): void {
+  public async setSystemBarVisible(visible: boolean): Promise<void> {
     if (this.win === null || this.snapshot.is2in1) {
       return;
     }
-    try {
-      this.win.setWindowSystemBarEnable(visible ? ['status', 'navigation'] : []);
-    } catch {
-      // ignore
+    if (canIUse('SystemCapability.WindowManager.WindowManager.Core')) {
+      try {
+        await this.win.setWindowSystemBarEnable(visible ? ['status', 'navigation'] : []);
+      } catch {
+        // 窗口可能已销毁。
+      }
     }
   }
 

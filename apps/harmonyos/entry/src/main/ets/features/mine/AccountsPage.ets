@@ -1,4 +1,4 @@
-import { promptAction } from '@kit.ArkUI';
+import { showToast } from '../common/Feedback';
 import { AccountManager } from '../../core/AccountManager';
 import {
   ALL_PLATFORMS,
@@ -101,7 +101,7 @@ export struct AccountsPage {
           this.sheetOpen = false;
           this.activeSheet = '';
           AccountManager.shared().refreshFromRust();
-          promptAction.showToast({ message: '哔哩哔哩登录成功' });
+          showToast(this.getUIContext(), '哔哩哔哩登录成功');
           return;
         } else if (status === 'expired') {
           this.qrStatusText = '二维码已过期，请点击刷新';
@@ -139,10 +139,10 @@ export struct AccountsPage {
       this.cookieInput = '';
       this.sheetOpen = false;
       this.activeSheet = '';
-      promptAction.showToast({ message: '账号验证并加密保存成功' });
+      showToast(this.getUIContext(), '账号验证并加密保存成功');
     } catch (e) {
       const code = e instanceof BridgeError ? e.code : 'InvalidInput';
-      promptAction.showToast({ message: AccountManager.formatAccountError(code) });
+      showToast(this.getUIContext(), AccountManager.formatAccountError(code));
     }
   }
 
@@ -154,7 +154,7 @@ export struct AccountsPage {
       btnSize: 36,
       onTap: () => {
         AccountManager.shared().verifyAllInBackground();
-        promptAction.showToast({ message: '正在核验四平台账号…' });
+        showToast(this.getUIContext(), '正在核验四平台账号…');
       },
     })
   }

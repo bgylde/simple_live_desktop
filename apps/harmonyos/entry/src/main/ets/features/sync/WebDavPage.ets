@@ -1,4 +1,4 @@
-import { promptAction } from '@kit.ArkUI';
+import { showToast } from '../common/Feedback';
 import { errorLabel } from '../../core/AppModels';
 import { AppSettings } from '../../core/AppSettings';
 import { BridgeError, NativeBridge } from '../../core/NativeBridge';
@@ -43,7 +43,7 @@ export struct WebDavPage {
       AppSettings.shared().saveDavConfig(info.normalizedUrl, this.username, this.hasSavedPassword);
       this.url = info.normalizedUrl;
       this.statusText = info.isPlainHttp ? '连接成功（局域网明文 HTTP）' : '连接成功（HTTPS）';
-      promptAction.showToast({ message: 'WebDAV 配置已验证并保存' });
+      showToast(this.getUIContext(), 'WebDAV 配置已验证并保存');
     } catch (e) {
       const code = e instanceof BridgeError ? e.code : 'Network';
       this.statusText = `连接失败：${errorLabel(code)}`;
@@ -74,7 +74,7 @@ export struct WebDavPage {
         AppSettings.shared().recordDavSync(res.report.summary);
         SyncCoordinator.shared().notifyLibraryChanged();
         this.statusText = res.report.summary;
-        promptAction.showToast({ message: '同步完成' });
+        showToast(this.getUIContext(), '同步完成');
       } else if (res.kind === 'needsLegacyExtraConfirm') {
         this.statusText = res.note ?? '远端包含旧版额外文件，请确认后再覆盖';
       }
@@ -206,7 +206,7 @@ export struct WebDavPage {
                 .backgroundColor($r('app.color.sl_card_elevated'))
                 .fontColor($r('app.color.sl_text_primary'))
                 .onClick(() => {
-                  AlertDialog.show({
+                  this.getUIContext().showAlertDialog({
                     title: '确认推送覆盖',
                     message: '确定用本机列表覆盖远端 WebDAV 备份吗？',
                     primaryButton: { value: '取消', action: () => {} },
@@ -221,7 +221,7 @@ export struct WebDavPage {
                 .backgroundColor($r('app.color.sl_card_elevated'))
                 .fontColor($r('app.color.sl_text_primary'))
                 .onClick(() => {
-                  AlertDialog.show({
+                  this.getUIContext().showAlertDialog({
                     title: '确认拉取覆盖',
                     message: '确定用远端备份覆盖本机关注、历史与屏蔽词吗？',
                     primaryButton: { value: '取消', action: () => {} },
