@@ -5,7 +5,11 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.View
+import android.view.ViewConfiguration
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
@@ -21,12 +25,16 @@ import android.widget.FrameLayout
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.outlined.CenterFocusStrong
 import androidx.compose.material.icons.outlined.QrCode
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.ZoomIn
+import androidx.compose.material.icons.outlined.ZoomOut
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -36,6 +44,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import uniffi.simple_live_ffi.WebLoginConfig
 import uniffi.simple_live_ffi.accountValidateCookies
+import kotlin.math.abs
 
 private fun isAllowedHost(uri: Uri, allowedHosts: Set<String>): Boolean {
     if (uri.scheme != "https") return false
@@ -57,14 +66,24 @@ private fun WebSettings.useDouyinDesktopPage() {
         .replace(" Mobile ", " ")
     useWideViewPort = true
     loadWithOverviewMode = true
-    builtInZoomControls = true
-    displayZoomControls = false
+    // 网页会限制自身缩放。由外层统一处理，避免 WebView 再次缩放。
+    setSupportZoom(false)
 }
 
-// 抖音页面指定了 width=device-width，窄屏下登录按钮会被网页自身裁掉。
-// 让 WebView 按桌面宽度排版，再把整个视图（含触摸坐标）缩放到当前窗口。
+// 保持创作者中心的桌面布局。外层只变换视图，点击及输入仍由 WebView 处理。
 @SuppressLint("ViewConstructor") // 仅由 Compose 传入现有 WebView，不从 XML 创建。
-private class DouyinLoginFrame(private val view: WebView) : FrameLayout(view.context) {
+internal class DouyinLoginFrame(private val view: WebView, private val qrMode: Boolean) : FrameLayout(view.context) {
+    private val density = resources.displayMetrics.density
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    private var lastX = 0f
+    private var lastY = 0f
+    private val pinch = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        override fun onScale(detector: ScaleGestureDetector): Boolean {
+            zoomBy(detector.scaleFactor, detector.focusX, detector.focusY)
+            return true
+        }
+    }).apply { isQuickScaleEnabled = false }
+
     init {
         addView(view)
         view.pivotX = 0f
@@ -72,20 +91,73 @@ private class DouyinLoginFrame(private val view: WebView) : FrameLayout(view.con
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val width = MeasureSpec.getSize(widthMeasureSpec)
-        val height = MeasureSpec.getSize(heightMeasureSpec)
-        val desktop = maxOf(width, (1280 * resources.displayMetrics.density).toInt())
-        val scale = width.coerceAtLeast(1).toFloat() / desktop
-        // 限制长屏设备的渲染高度，避免为页面下方的非登录内容分配超大画布。
-        val pageHeight = (height / scale).toInt().coerceAtMost(desktop)
-        view.translationY = (height - pageHeight * scale) / 2
+        val desktop = MeasureSpec.makeMeasureSpec((1280 * density).toInt(), MeasureSpec.EXACTLY)
+        view.measure(desktop, desktop)
+        setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), MeasureSpec.getSize(heightMeasureSpec))
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w == 0 || h == 0) return
+        if (oldw != w || oldh == 0) focusLogin()
+        else moveTo(view.translationX, view.translationY + (h - oldh) / 2f)
+    }
+
+    fun focusLogin() {
+        if (width == 0 || height == 0) return
+        // 1280 宽的登录区左侧为扫码、右侧为验证码。站点改版后仍可拖动到任意位置。
+        val centerX = if (qrMode) 688f else 1000f
+        val scale = minOf(width / (360f * density), height / (400f * density), 1.5f)
         view.scaleX = scale
         view.scaleY = scale
-        view.measure(
-            MeasureSpec.makeMeasureSpec(desktop, MeasureSpec.EXACTLY),
-            MeasureSpec.makeMeasureSpec(pageHeight, MeasureSpec.EXACTLY),
-        )
-        setMeasuredDimension(width, height)
+        moveTo(width / 2f - centerX * density * scale, height / 2f - 460f * density * scale)
+    }
+
+    fun zoomBy(factor: Float, x: Float = width / 2f, y: Float = height / 2f) {
+        if (width == 0 || height == 0) return
+        val fit = minOf(width, height).toFloat() / view.measuredWidth
+        val scale = (view.scaleX * factor).coerceIn(fit.coerceAtMost(1f), 2.5f)
+        val ratio = scale / view.scaleX
+        view.scaleX = scale
+        view.scaleY = scale
+        moveTo(x + (view.translationX - x) * ratio, y + (view.translationY - y) * ratio)
+    }
+
+    private fun moveTo(x: Float, y: Float) {
+        fun bound(offset: Float, space: Float) =
+            if (space >= 0f) space / 2f else offset.coerceIn(space, 0f)
+        view.translationX = bound(x, width - view.measuredWidth * view.scaleX)
+        view.translationY = bound(y, height - view.measuredHeight * view.scaleY)
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        pinch.onTouchEvent(event)
+        return super.dispatchTouchEvent(event)
+    }
+
+    override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                lastX = event.x
+                lastY = event.y
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> return true
+            MotionEvent.ACTION_MOVE ->
+                return (abs(event.x - lastX) > touchSlop && view.width * view.scaleX > width) ||
+                    (abs(event.y - lastY) > touchSlop && view.height * view.scaleY > height)
+        }
+        return false
+    }
+
+    @SuppressLint("ClickableViewAccessibility") // 单击由子 WebView 接收。
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_MOVE && event.pointerCount == 1) {
+            moveTo(view.translationX + event.x - lastX, view.translationY + event.y - lastY)
+        }
+        val index = if (event.actionMasked == MotionEvent.ACTION_POINTER_UP && event.actionIndex == 0) 1 else 0
+        lastX = event.getX(index)
+        lastY = event.getY(index)
+        return true
     }
 }
 
@@ -120,15 +192,17 @@ internal fun PlatformWebLogin(
     }
     val hint = when {
         !douyin -> "登录后将自动核验并加密保存，也可手动完成。"
-        qrMode -> "请用抖音扫描创作者中心的登录二维码。登录后自动核验并加密保存。"
-        else -> "在抖音创作者中心选择「验证码登录」。登录后自动核验并加密保存。"
+        qrMode -> "请用抖音扫码。可双指缩放、单指拖动，登录后自动核验。"
+        else -> "请选择「验证码登录」。可双指缩放、单指拖动，登录后自动核验。"
     }
     var version by remember { mutableIntStateOf(0) }
     var error by remember(version) { mutableStateOf<String?>(null) }
     var loading by remember(version) { mutableStateOf(true) }
     var host by remember(version) { mutableStateOf(Uri.parse(startUrl).host.orEmpty()) }
     var attempted by remember(version) { mutableStateOf(false) }
+    var readySince by remember(version) { mutableLongStateOf(0L) }
     val view = remember(version) { runCatching { WebView(context) }.getOrNull() }
+    val loginFrame = remember(view) { if (douyin && view != null) DouyinLoginFrame(view, qrMode) else null }
     var attached by remember(version) { mutableStateOf(false) }
     var crashed by remember(version) { mutableStateOf(false) }
 
@@ -157,8 +231,16 @@ internal fun PlatformWebLogin(
         if (!manual && attempted) return
         val header = collectCookieHeader()
         if (header == null || !runCatching { accountValidateCookies(config.site, header) }.getOrDefault(false)) {
+            readySince = 0L
             if (manual) error = "未检测到登录结果，请先在网页中完成验证"
             return
+        }
+        // 主登录字段可能先于设备和辅助 Cookie 写入。跨过跳转后至少再采集一次。
+        if (!manual && config.site == "douyu") {
+            if (loading) return
+            val now = SystemClock.elapsedRealtime()
+            if (readySince == 0L) readySince = now
+            if (now - readySince < 800L) return
         }
         attempted = true
         error = null
@@ -196,6 +278,7 @@ internal fun PlatformWebLogin(
                     "${siteName}${if (qrMode) "扫码登录" else "登录"}",
                     style = MaterialTheme.typography.titleMedium,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     host,
@@ -204,6 +287,17 @@ internal fun PlatformWebLogin(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+            if (loginFrame != null && !crashed) {
+                IconButton(onClick = { loginFrame.zoomBy(1f / 1.4f) }) {
+                    Icon(Icons.Outlined.ZoomOut, "缩小登录页")
+                }
+                IconButton(onClick = { loginFrame.zoomBy(1.4f) }) {
+                    Icon(Icons.Outlined.ZoomIn, "放大登录页")
+                }
+                IconButton(onClick = loginFrame::focusLogin) {
+                    Icon(Icons.Outlined.CenterFocusStrong, "定位登录区域")
+                }
             }
             IconButton(enabled = !busy && !limited, onClick = { version++ }) {
                 Icon(Icons.Outlined.Refresh, "刷新登录页")
@@ -224,7 +318,7 @@ internal fun PlatformWebLogin(
         } else key(version) {
             if (loading || busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             AndroidView(
-                modifier = Modifier.fillMaxWidth().weight(1f),
+                modifier = Modifier.fillMaxWidth().weight(1f).clipToBounds(),
                 factory = {
                     attached = true
                     view.apply {
@@ -234,6 +328,13 @@ internal fun PlatformWebLogin(
                             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
                         }
                         settings.apply {
+                            config.userAgent?.let {
+                                userAgentString = it
+                                useWideViewPort = true
+                                loadWithOverviewMode = true
+                                builtInZoomControls = true
+                                displayZoomControls = false
+                            }
                             if (douyin) useDouyinDesktopPage()
                             javaScriptEnabled = true
                             domStorageEnabled = true
@@ -264,6 +365,7 @@ internal fun PlatformWebLogin(
                                     return
                                 }
                                 loading = true
+                                readySince = 0L
                                 host = uri.host.orEmpty()
                                 error = null
                             }
@@ -299,7 +401,7 @@ internal fun PlatformWebLogin(
                             if (attached && !crashed) loadUrl(startUrl)
                         }
                     }
-                    if (douyin) DouyinLoginFrame(view) else view
+                    loginFrame ?: view
                 },
                 onReset = null,
                 onRelease = { container ->

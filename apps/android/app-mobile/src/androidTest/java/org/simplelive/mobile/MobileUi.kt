@@ -112,7 +112,7 @@ internal class MobileUi {
 
     fun waitGone(label: String) = waitUntil("控件仍然可见") { !has(label) }
 
-    private fun activate(label: String, action: Int) {
+    private fun activate(label: String, action: Int, waitForIdle: Boolean = true) {
         waitUntil("目标控件不能执行指定操作") {
             var node = target(label)
             while (node != null) {
@@ -123,10 +123,10 @@ internal class MobileUi {
             }
             false
         }
-        inst.waitForIdleSync()
+        if (waitForIdle) inst.waitForIdleSync()
     }
 
-    fun tap(label: String) = activate(label, ACTION_CLICK)
+    fun tap(label: String, waitForIdle: Boolean = true) = activate(label, ACTION_CLICK, waitForIdle)
     fun longPress(label: String) = activate(label, ACTION_LONG_CLICK)
 
     fun input(value: String) {

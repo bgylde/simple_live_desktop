@@ -365,7 +365,17 @@ pub fn extract_account_cookie(kind: Kind, data: &[u8]) -> Option<Zeroizing<Vec<u
     }
     let has_required = match kind {
         Kind::BiliAccount => cookie.contains("SESSDATA="),
-        Kind::DouyuAccount => cookie.contains("acf_uid=") && cookie.contains("acf_auth="),
+        Kind::DouyuAccount => {
+            let has = |name: &str| {
+                cookie.split(';').any(|pair| {
+                    pair.trim()
+                        .split_once('=')
+                        .is_some_and(|(key, value)| key == name && !value.is_empty())
+                })
+            };
+            (has("acf_uid") && has("acf_auth"))
+                || ((has("m_uid") || has("acf_uid")) && has("acf_jwt_token"))
+        }
         Kind::HuyaAccount => {
             cookie.contains("yyuid=")
                 && (cookie.contains("udb_passdata=") || cookie.contains("udb_biztoken="))

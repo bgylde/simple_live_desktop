@@ -26,6 +26,9 @@ pub struct Douyu;
 pub struct DouyuAuth(AccountSession);
 
 impl Douyu {
+    /// 网页登录、账号核验和取流使用相同的浏览器标识。
+    pub const WEB_USER_AGENT: &'static str = browser::USER_AGENT;
+
     pub fn with_session(session: AccountSession) -> DouyuAuth {
         DouyuAuth(session)
     }

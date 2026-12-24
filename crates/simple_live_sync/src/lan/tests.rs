@@ -257,6 +257,7 @@ async fn http_round_trip_matches_flutter_arrays_and_keeps_overlay_pending() {
         "face":"", "updateTime":"2026-05-01 12:00:00.123456"}]);
     let account = json!({"cookie": "SESSDATA=sample%2Fok==; DedeUserID=42"});
     let douyu_account = json!({"cookie": "acf_uid=42; acf_auth=sample"});
+    let douyu_mobile = json!({"cookie": "m_uid=42; acf_jwt_token=a.b.c"});
     let huya_account = json!({"cookie": "yyuid=123; udb_passdata=sample"});
     let douyin_account = json!({"cookie": "sessionid=sample; ttwid=tt"});
     for (kind, data, overlay, expected_overlay) in [
@@ -266,6 +267,7 @@ async fn http_round_trip_matches_flutter_arrays_and_keeps_overlay_pending() {
         (Kind::Keywords, json!(["示例"]), false, false),
         (Kind::BiliAccount, account, true, false),
         (Kind::DouyuAccount, douyu_account, true, false),
+        (Kind::DouyuAccount, douyu_mobile, false, false),
         (Kind::HuyaAccount, huya_account, true, false),
         (Kind::DouyinAccount, douyin_account, true, false),
     ] {
@@ -315,6 +317,10 @@ async fn server_rejects_unknown_data_and_bounds_queue_before_acknowledging() {
         (post("unknown").body("{}"), 404),
         (post("account/bilibili").body("{}"), 400),
         (post("account/bilibili").body(r#"{"cookie":""}"#), 400),
+        (
+            post("account/douyu").body(r#"{"cookie":"m_uid=42; acf_dmjwt_token=a.b.c"}"#),
+            400,
+        ),
         (
             post("account/bilibili").body(r#"{"cookie":"DedeUserID=1"}"#),
             400,

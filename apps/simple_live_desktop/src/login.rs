@@ -613,7 +613,7 @@ impl Home {
                 "请输入本人哔哩哔哩账号的 Cookie（需包含 SESSDATA）。支持键盘输入或粘贴，内容以掩码显示，验证后自动加密保存。"
             }
             SiteId::Douyu => {
-                "请输入本人斗鱼账号的 Cookie（需包含 acf_uid 与 acf_auth）。支持键盘输入或粘贴，内容以掩码显示，验证后自动加密保存。"
+                "请输入本人斗鱼账号的完整 Cookie。支持电脑网页（acf_uid 和 acf_auth）及移动网页（m_uid 和 acf_jwt_token）。验证后自动加密保存。"
             }
             SiteId::Huya => {
                 "请输入本人虎牙账号的 Cookie（需包含 yyuid 与 udb_passdata 或 udb_biztoken）。支持键盘输入或粘贴，内容以掩码显示，验证后自动加密保存。"

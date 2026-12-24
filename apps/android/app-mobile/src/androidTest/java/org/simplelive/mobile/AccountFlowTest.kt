@@ -1,6 +1,8 @@
 package org.simplelive.mobile
 
 import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager.LayoutParams.FLAG_SECURE
@@ -21,6 +23,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.simplelive.bridge.AccountStore
 import uniffi.simple_live_ffi.AccountStateKind
+import uniffi.simple_live_ffi.accountValidateCookies
 
 /** 仅在专用空白模拟器显式指定 isolatedMobile 时启用。账号页不截屏，不输出控件及网页内容。 */
 @RunWith(AndroidJUnit4::class)
@@ -159,15 +162,118 @@ class AccountFlowTest {
                     hasLoginOption(root, label)
                 if (!visible) SystemClock.sleep(400)
             }
+            var initialScale = 0f
             inst.runOnMainSync {
                 val view = checkNotNull(findWebView(host.window.decorView))
                 assertTrue(view.isShown && view.url?.startsWith("https://creator.douyin.com/") == true)
                 assertTrue("抖音$mode 未显示登录选项", visible)
+                initialScale = view.scaleX
+                val frame = view.parent as View
+                assertTrue(view.width * initialScale >= 2f * minOf(frame.width, frame.height))
             }
+            // 网页的持续动画可能让主队列一直不空闲，直接等待视图缩放生效。
+            fun changeZoom(button: String, checkScale: (Float) -> Boolean) {
+                ui.tap(button, waitForIdle = false)
+                ui.waitUntil("抖音$button 未生效") {
+                    var applied = false
+                    inst.runOnMainSync {
+                        applied = checkScale(checkNotNull(findWebView(host.window.decorView)).scaleX)
+                    }
+                    applied
+                }
+            }
+            changeZoom("放大登录页") { it > initialScale }
+            changeZoom("定位登录区域") { it == initialScale }
+            changeZoom("缩小登录页") { it < initialScale }
             ui.tap("返回")
             ui.waitFor("登录")
             assertEquals(AccountStateKind.LOGGED_OUT, AccountStore.snapshot("douyin").state)
         }
+    }
+
+    @Test fun douyinPinchAndPanWorkEvenWhenPageZoomIsDisabled() {
+        inst.runOnMainSync {
+            val view = WebView(inst.targetContext)
+            view.settings.setSupportZoom(false)
+            val frame = DouyinLoginFrame(view, qrMode = true)
+            try {
+                val density = view.resources.displayMetrics.density
+                val width = (320 * density).toInt()
+                val height = (480 * density).toInt()
+                fun exact(size: Int) = View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY)
+                frame.measure(exact(width), exact(height))
+                frame.layout(0, 0, width, height)
+                val initial = view.scaleX
+                val start = SystemClock.uptimeMillis()
+                var time = start
+                fun send(action: Int, vararg xs: Float) {
+                    val ids = Array(xs.size) { i -> MotionEvent.PointerProperties().apply {
+                        id = i
+                        toolType = MotionEvent.TOOL_TYPE_FINGER
+                    } }
+                    val points = Array(xs.size) { i -> MotionEvent.PointerCoords().apply {
+                        x = xs[i] * width
+                        y = height / 2f
+                        pressure = 1f
+                    } }
+                    val e = MotionEvent.obtain(start, time, action, xs.size, ids, points, 0, 0,
+                        1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
+                    try { frame.dispatchTouchEvent(e) } finally { e.recycle() }
+                    time += 16
+                }
+                val second = 1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT
+                send(MotionEvent.ACTION_DOWN, .3f)
+                send(MotionEvent.ACTION_POINTER_DOWN or second, .3f, .7f)
+                send(MotionEvent.ACTION_MOVE, .2f, .8f)
+                send(MotionEvent.ACTION_MOVE, .1f, .9f)
+                send(MotionEvent.ACTION_POINTER_UP or second, .1f, .9f)
+                send(MotionEvent.ACTION_UP, .1f)
+                assertTrue(view.scaleX > initial)
+                val left = view.translationX
+                send(MotionEvent.ACTION_DOWN, .3f)
+                send(MotionEvent.ACTION_MOVE, .5f)
+                send(MotionEvent.ACTION_MOVE, .7f)
+                send(MotionEvent.ACTION_UP, .7f)
+                assertTrue(view.translationX > left)
+                frame.focusLogin()
+                assertEquals(initial, view.scaleX, 0.001f)
+            } finally {
+                frame.removeView(view)
+                view.destroy()
+            }
+        }
+    }
+
+    @Test fun douyuMobileCookiesNeedTheCompleteLoginToken() {
+        val mobile = "dy_did=web; m_did=mobile; dy_did=web; m_uid=42; acf_dmjwt_token=d.e.f"
+        assertFalse(accountValidateCookies("douyu", mobile))
+        assertFalse(accountValidateCookies("douyu", "$mobile; acf_jwt_token=a.b…c.d"))
+        assertTrue(accountValidateCookies("douyu", "$mobile; acf_jwt_token=a.b.c"))
+        assertTrue(accountValidateCookies("douyu", "acf_uid=42; acf_auth=fixture"))
+        assertFalse(AccountStore.hasSavedFile(app, "douyu"))
+    }
+
+    @Test fun douyuLoginPageCanBeCancelledWithoutSavingAGuest() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("guestNetwork") == "true")
+        open()
+        ui.scrollTo("斗鱼")
+        ui.tap("斗鱼")
+        ui.tap("网页登录")
+        ui.waitFor("passport.douyu.com")
+        ui.waitUntil("未载入斗鱼官方登录页") {
+            var ready = false
+            inst.runOnMainSync {
+                val view = findWebView(host.window.decorView)
+                ready = view?.progress == 100 && view.url?.startsWith("https://passport.douyu.com/") == true
+            }
+            ready
+        }
+        ui.tap("完成登录")
+        ui.waitFor("未检测到登录结果，请先在网页中完成验证")
+        ui.tap("返回")
+        ui.waitFor("登录")
+        assertEquals(AccountStateKind.LOGGED_OUT, AccountStore.snapshot("douyu").state)
+        assertFalse(AccountStore.hasSavedFile(app, "douyu"))
     }
 
     @Test fun webSignInCanBeCancelledWithoutSession() {

@@ -1,6 +1,6 @@
 //! 斗鱼网页取流接口的浏览器请求头和账号 Cookie。
 //! 请求头不会改变 rustls 的 TLS 指纹或协商能力。
-use crate::{SiteResult, account::AccountSession, http};
+use crate::{SiteError, SiteResult, account::AccountSession, http};
 use reqwest::{
     Client,
     header::{self, HeaderMap, HeaderValue},
@@ -47,9 +47,10 @@ pub(super) fn playback_client(
     // 设备标识和请求头必须取自同一次会话读取。
     match session {
         Some(session) => {
-            let cookie = session.header_value()?;
-            let device = ["dy_did", "acf_did"].into_iter().find_map(|key| {
-                let value = session.field(key)?;
+            let cred = session.credential_snapshot()?;
+            let cookie = HeaderValue::from_str(&cred.header).map_err(|_| SiteError::Malformed)?;
+            let device = ["dy_did", "acf_did", "m_did"].into_iter().find_map(|key| {
+                let value = cred.get(key)?;
                 valid_device_id(value.as_str()).then(|| value.as_str().to_owned())
             });
             Ok((build(Some(cookie))?, device))
@@ -81,9 +82,49 @@ mod tests {
         assert!(anonymous.contains("\r\naccept: application/json, text/plain, */*\r\n"));
         assert!(!anonymous.contains("\r\ncookie:"));
 
-        let cookie = HeaderValue::from_static("acf_uid=42; acf_auth=x");
-        let signed_in = request_headers(build(Some(cookie)).unwrap()).to_ascii_lowercase();
-        assert!(signed_in.contains("\r\ncookie: acf_uid=42; acf_auth=x\r\n"));
+        use crate::{AccountHub, AccountProfile, SiteId, account::normalize_cookie};
+        let site = SiteId::Douyu;
+        for (raw, device, key) in [
+            (
+                "acf_uid=42; acf_auth=x; acf_did=desktop",
+                "desktop",
+                "acf_auth=x",
+            ),
+            (
+                "m_uid=42; acf_jwt_token=a.b.c; m_did=phone",
+                "phone",
+                "acf_jwt_token=a.b.c",
+            ),
+            (
+                "m_uid=42; acf_jwt_token=a.b.c; m_did=phone; dy_did=web; dy_did=web",
+                "web",
+                "acf_jwt_token=a.b.c",
+            ),
+        ] {
+            let hub = AccountHub::new();
+            let session = AccountSession::new(
+                site,
+                AccountProfile {
+                    site,
+                    user_id: "42".into(),
+                    display_name: "测试".into(),
+                    visitor_only: false,
+                    verified_at: 1,
+                },
+                normalize_cookie(site, raw).unwrap(),
+            );
+            hub.set_authenticated(session.clone());
+            hub.set_authenticated(hub.session(site).unwrap());
+            let (client, did) = playback_client(Some(&session)).unwrap();
+            assert!(did.as_deref() == Some(device));
+            let signed_in = request_headers(client);
+            assert!(signed_in.contains(key));
+            hub.sign_out(site);
+            assert!(matches!(
+                playback_client(Some(&session)),
+                Err(SiteError::Expired)
+            ));
+        }
     }
 
     fn request_headers(client: Client) -> String {

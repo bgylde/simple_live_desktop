@@ -98,8 +98,10 @@ pub fn web_login_spec(site: SiteId) -> WebLoginSpec {
                 "m.douyu.com",
                 "douyu.com",
             ],
-            cookie_urls: &["https://www.douyu.com/", "https://passport.douyu.com/"],
-            required_cookies: &["acf_uid", "acf_auth"],
+            // 优先读取主站，补齐移动网页的账号字段，不拼入仅限 passport 的临时凭据。
+            cookie_urls: &["https://www.douyu.com/", "https://m.douyu.com/"],
+            // 候选字段，仅用 has_required_cookies 判断两种登录方式是否完整。
+            required_cookies: &["acf_uid", "acf_auth", "m_uid", "acf_jwt_token"],
             native_qr: false,
         },
         SiteId::Huya => WebLoginSpec {
@@ -285,7 +287,21 @@ fn normalize_douyu(raw: &str) -> Result<NormalizedCredential> {
     let all = parse_cookie_map(raw, 16384)?;
     let mut kept = BTreeMap::new();
     for (k, v) in all {
-        if k.starts_with("acf_") || k == "dy_did" || k == "ltp0" {
+        if k.starts_with("acf_")
+            || matches!(
+                k.as_str(),
+                "dy_did"
+                    | "dy_accounts_main"
+                    | "ltp0"
+                    | "m_did"
+                    | "m_uid"
+                    | "m_nickname"
+                    | "m_ct"
+                    | "m_ltkid"
+                    | "m_biz"
+                    | "m_stk"
+            )
+        {
             if v.is_empty() {
                 continue;
             }
@@ -295,8 +311,19 @@ fn normalize_douyu(raw: &str) -> Result<NormalizedCredential> {
             kept.insert(k, v);
         }
     }
-    if !kept.contains_key("acf_uid") || !kept.contains_key("acf_auth") {
+    // 移动网页使用主站 JWT。弹幕令牌和用户资料都不能单独作为登录凭据。
+    let classic = kept.contains_key("acf_uid") && kept.contains_key("acf_auth");
+    let jwt = kept.contains_key("acf_jwt_token");
+    if !classic && !jwt {
         return Err(AccountError::Incomplete);
+    }
+    let uid = kept
+        .get("acf_uid")
+        .or_else(|| kept.get("m_uid"))
+        .ok_or(AccountError::Incomplete)?;
+    parse_positive_u64(uid)?;
+    if kept.get("m_uid").is_some_and(|mobile| mobile != uid) {
+        return Err(AccountError::Malformed);
     }
     let header = build_header(&kept);
     if header.len() > 4096 {
@@ -463,7 +490,7 @@ fn percent_decode_lossy(input: &str) -> String {
 }
 
 fn fallback_douyu_name(cred: &NormalizedCredential, uid: &str) -> String {
-    for key in ["acf_nickname", "acf_username"] {
+    for key in ["acf_nickname", "m_nickname", "acf_username"] {
         if let Some(raw) = cred.get(key) {
             let decoded = percent_decode_lossy(raw.as_str());
             if !decoded.is_empty() {
@@ -709,25 +736,60 @@ pub(crate) fn verify_douyu_using(
     cred: &NormalizedCredential,
     cancel: &AtomicBool,
 ) -> Result<AccountProfile> {
-    let expected_uid = cred.get("acf_uid").ok_or(AccountError::Incomplete)?;
+    let expected_uid = cred
+        .get("acf_uid")
+        .or_else(|| cred.get("m_uid"))
+        .ok_or(AccountError::Incomplete)?;
     check(cancel)?;
+    // 移动网页登录后可能仍有旧的会员中心 Cookie，主站 JWT 优先走只读关注接口。
+    if cred.fields.contains_key("acf_jwt_token")
+        && (cred.fields.contains_key("m_uid") || !cred.fields.contains_key("acf_auth"))
+    {
+        return verify_douyu_follow(api, cred, expected_uid.as_str(), cancel);
+    }
     match api.get(Call::DouyuUserInfo(cred.header.as_str()), cancel) {
         Ok(reply) => {
-            if matches!(reply.status, 301..=399 | 401) {
-                return Err(AccountError::Expired);
-            }
+            check_douyu_status(&reply)?;
             if reply.status == 200
                 && let Ok(doc) = serde_json::from_slice::<Value>(&reply.raw)
             {
                 return parse_douyu_user_info(&doc, expected_uid.as_str(), cred);
             }
             // 回退只读关注列表校验
-            verify_douyu_follow_fallback(api, cred, expected_uid.as_str(), cancel)
+            verify_douyu_follow(api, cred, expected_uid.as_str(), cancel)
         }
-        Err(AccountError::Cancelled) => Err(AccountError::Cancelled),
-        Err(err) if err.is_transient() => Err(err),
-        Err(AccountError::Expired) => Err(AccountError::Expired),
-        Err(_) => verify_douyu_follow_fallback(api, cred, expected_uid.as_str(), cancel),
+        Err(AccountError::Malformed) => {
+            verify_douyu_follow(api, cred, expected_uid.as_str(), cancel)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn check_douyu_status(reply: &Reply) -> Result<()> {
+    match reply.status {
+        401 => Err(AccountError::Expired),
+        301..=399 => {
+            // 只识别官方登录跳转，不跟随重定向，也不把验证页或服务维护当作退出登录。
+            let login = reply
+                .headers
+                .get(header::LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| Url::parse(DOUYU_USER_INFO).ok()?.join(value).ok())
+                .is_some_and(|url| {
+                    matches!(url.host_str(), Some("www.douyu.com" | "passport.douyu.com"))
+                        && url.path().trim_end_matches('/') == "/member/login"
+                });
+            Err(if login {
+                AccountError::Expired
+            } else {
+                AccountError::Forbidden
+            })
+        }
+        403 | 412 => Err(AccountError::Forbidden),
+        429 => Err(AccountError::RateLimited),
+        408 | 504 => Err(AccountError::Timeout),
+        500..=599 => Err(AccountError::Network),
+        _ => Ok(()),
     }
 }
 
@@ -743,18 +805,11 @@ fn parse_douyu_user_info(
     match code {
         Some(0) => {
             let data = doc.get("data").unwrap_or(doc);
-            if let Some(uid) = data
-                .get("uid")
-                .or_else(|| data.get("userId"))
-                .and_then(|v| {
-                    v.as_u64()
-                        .map(|n| n.to_string())
-                        .or_else(|| v.as_str().map(str::to_owned))
-                })
-                .filter(|s| !s.is_empty() && s != "0")
-                && uid != expected_uid
-            {
-                return Err(AccountError::Malformed);
+            if let Some(uid) = data.get("uid").or_else(|| data.get("userId")) {
+                let uid = fields::number(uid).ok_or(AccountError::Malformed)?;
+                if uid == 0 || uid != parse_positive_u64(expected_uid)? {
+                    return Err(AccountError::Expired);
+                }
             }
             let name = ["nickname", "uname", "username", "nickName"]
                 .into_iter()
@@ -776,40 +831,19 @@ fn parse_douyu_user_info(
     }
 }
 
-fn verify_douyu_follow_fallback(
+fn verify_douyu_follow(
     api: &impl Api,
     cred: &NormalizedCredential,
     expected_uid: &str,
     cancel: &AtomicBool,
 ) -> Result<AccountProfile> {
     let reply = api.get(Call::DouyuFollowCheck(cred.header.as_str()), cancel)?;
-    if matches!(reply.status, 301..=399 | 401) {
-        return Err(AccountError::Expired);
-    }
-    if reply.status == 429 {
-        return Err(AccountError::RateLimited);
-    }
+    check_douyu_status(&reply)?;
     if reply.status != 200 {
         return Err(AccountError::Forbidden);
     }
     let doc: Value = serde_json::from_slice(&reply.raw).map_err(|_| AccountError::Malformed)?;
-    let code = doc
-        .get("error")
-        .or_else(|| doc.get("code"))
-        .and_then(|v| v.as_i64().or_else(|| v.as_str()?.parse().ok()));
-    match code {
-        Some(0) => Ok(AccountProfile {
-            site: SiteId::Douyu,
-            user_id: expected_uid.to_owned(),
-            display_name: fallback_douyu_name(cred, expected_uid),
-            visitor_only: false,
-            verified_at: now_unix(),
-        }),
-        Some(-1 | 1001 | 401) => Err(AccountError::Expired),
-        Some(-429 | 429) => Err(AccountError::RateLimited),
-        Some(_) => Err(AccountError::Forbidden),
-        None => Err(AccountError::Malformed),
-    }
+    parse_douyu_user_info(&doc, expected_uid, cred)
 }
 
 pub(crate) fn verify_huya_using(
@@ -1013,7 +1047,7 @@ impl Call<'_> {
                     .get(DOUYU_USER_INFO)
                     .header(header::REFERER, "https://www.douyu.com/"),
                 Some(Zeroizing::new(cookie.to_owned())),
-                BROWSER_UA,
+                crate::Douyu::WEB_USER_AGENT,
             ),
             Self::DouyuFollowCheck(cookie) => (
                 client
@@ -1021,7 +1055,7 @@ impl Call<'_> {
                     .query(&[("page", "1"), ("limit", "1")])
                     .header(header::REFERER, "https://www.douyu.com/"),
                 Some(Zeroizing::new(cookie.to_owned())),
-                BROWSER_UA,
+                crate::Douyu::WEB_USER_AGENT,
             ),
             Self::HuyaSubscribeCheck(cookie, uid) => (
                 client
@@ -1399,11 +1433,11 @@ mod tests {
                 .display_name,
             "斗鱼测试"
         );
-        let dy_exp = Mock::new([Reply {
-            status: 302,
-            raw: Zeroizing::new(Vec::new()),
-            headers: HeaderMap::new(),
-        }]);
+        let mut login = json_reply(302, Value::Null);
+        login
+            .headers
+            .insert(header::LOCATION, HeaderValue::from_static("/member/login"));
+        let dy_exp = Mock::new([login]);
         assert_eq!(
             verify_douyu_using(&dy_exp, &dy_cred, &cancel).unwrap_err(),
             AccountError::Expired
@@ -1454,6 +1488,113 @@ mod tests {
             verify_douyin_using(&d_exp, &d_cred, &cancel).unwrap_err(),
             AccountError::Expired
         );
+    }
+
+    #[test]
+    fn douyu_mobile_login_keeps_device_and_session_across_restore() {
+        struct MobileApi;
+        impl Api for MobileApi {
+            fn get(&self, call: Call<'_>, cancel: &AtomicBool) -> Result<Reply> {
+                check(cancel)?;
+                let Call::DouyuFollowCheck(cookie) = call else {
+                    panic!("移动登录应使用只读关注接口");
+                };
+                assert!(cookie.contains("acf_jwt_token=a.b.c") && cookie.contains("m_uid=42"));
+                Ok(json_reply(200, json!({"code":0,"data":{"list":[]}})))
+            }
+        }
+        let site = SiteId::Douyu;
+        let cancel = AtomicBool::new(false);
+        let raw = "dy_did=web; m_did=phone; dy_did=web; dy_accounts_main=1; m_uid=42; \
+                   m_nickname=mobile; m_ct=1; m_ltkid=2; m_biz=3; m_stk=fixture; \
+                   m_icon=ignored; acf_jwt_token=a.b.c; acf_dmjwt_token=d.e.f";
+        let cred = normalize_cookie(site, raw).unwrap();
+        assert!(cred.get("m_icon").is_none());
+        assert_eq!(cred.header.matches("dy_did=").count(), 1);
+        let profile = verify_douyu_using(&MobileApi, &cred, &cancel).unwrap();
+        assert_eq!(profile.display_name, "mobile");
+        assert_eq!(profile.user_id, "42");
+        let session = AccountSession::new(site, profile, cred);
+        let saved = session.serialize_secret().unwrap();
+        let stored = super::super::decode_stored_secret(site, &saved).unwrap();
+        assert!(stored.header.as_str() == session.sync_cookie().unwrap().as_str());
+        for name in ["m_uid", "m_did", "dy_did", "m_stk", "acf_jwt_token"] {
+            assert!(stored.get(name).is_some());
+        }
+        let expired = Mock::new([json_reply(200, json!({"error":-1}))]);
+        assert_eq!(
+            verify_douyu_using(&expired, &stored, &cancel),
+            Err(AccountError::Expired)
+        );
+        for invalid in [
+            "m_uid=42; acf_dmjwt_token=a.b.c",
+            "m_uid=42; m_stk=fixture",
+            "m_uid=42; acf_jwt_token=a.b…c.d",
+            "m_uid=42; acf_uid=43; acf_jwt_token=a.b.c",
+            "m_uid=42; acf_jwt_token=a.b.c; dy_did=web; dy_did=other",
+            "acf_jwt_token=a.b.c",
+        ] {
+            assert!(!validate_cookie_fields(site, invalid));
+        }
+    }
+
+    #[test]
+    fn douyu_web_login_and_playback_use_the_same_origin_and_browser() {
+        let spec = web_login_spec(SiteId::Douyu);
+        assert_eq!(
+            spec.cookie_urls,
+            ["https://www.douyu.com/", "https://m.douyu.com/"]
+        );
+        assert!(!spec.has_required_cookies("acf_uid=0; acf_auth=incomplete"));
+        let client = client().unwrap();
+        for call in [
+            Call::DouyuUserInfo("fixture"),
+            Call::DouyuFollowCheck("fixture"),
+        ] {
+            let req = call.build(&client).unwrap();
+            assert_eq!(req.url().host_str(), Some("www.douyu.com"));
+            assert_eq!(
+                req.headers()[header::USER_AGENT],
+                crate::Douyu::WEB_USER_AGENT
+            );
+            assert!(req.headers()[header::COOKIE].is_sensitive());
+        }
+    }
+
+    #[test]
+    fn douyu_unavailable_or_restricted_verification_is_not_expiry() {
+        let cancel = AtomicBool::new(false);
+        let cred = normalize_cookie(SiteId::Douyu, "acf_uid=42; acf_auth=x").unwrap();
+        for (status, reason) in [
+            (302, AccountError::Forbidden),
+            (403, AccountError::Forbidden),
+            (429, AccountError::RateLimited),
+            (503, AccountError::Network),
+            (401, AccountError::Expired),
+        ] {
+            for fallback in [false, true] {
+                let mut replies = vec![];
+                if fallback {
+                    replies.push(json_reply(404, Value::Null));
+                }
+                let mut reply = json_reply(status, Value::Null);
+                reply
+                    .headers
+                    .insert(header::LOCATION, HeaderValue::from_static("/verify"));
+                replies.push(reply);
+                assert_eq!(
+                    verify_douyu_using(&Mock::new(replies), &cred, &cancel),
+                    Err(reason)
+                );
+            }
+        }
+        for uid in [0, 43] {
+            let other = Mock::new([json_reply(200, json!({"error":0,"data":{"uid":uid}}))]);
+            assert_eq!(
+                verify_douyu_using(&other, &cred, &cancel),
+                Err(AccountError::Expired)
+            );
+        }
     }
 
     #[test]

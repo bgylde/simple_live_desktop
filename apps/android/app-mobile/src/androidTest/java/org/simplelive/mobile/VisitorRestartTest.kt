@@ -37,7 +37,15 @@ class VisitorRestartTest {
             val (pid, modified) = marker.readText().split(' ')
             check(pid.toInt() != Process.myPid() && file.isFile && modified.toLong() == file.lastModified())
             try {
+                MobileUi().waitUntil("启动后未完成恢复核验") {
+                    AccountStore.snapshot("douyin").state != AccountStateKind.VERIFYING
+                }
                 assertEquals(AccountStateKind.AUTHENTICATED, AccountStore.snapshot("douyin").state)
+                repeat(2) {
+                    SiteRequest().use { req ->
+                        assertEquals(AccountStateKind.AUTHENTICATED, AccountStore.verify(app, req, "douyin").state)
+                    }
+                }
             } finally {
                 AccountStore.signOut(app, "douyin")
                 marker.delete()
