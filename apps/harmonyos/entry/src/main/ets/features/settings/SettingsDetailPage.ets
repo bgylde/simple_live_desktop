@@ -171,9 +171,9 @@ export struct SettingsDetailPage {
   private async checkUpdate(): Promise<void> {
     this.updateNote = '正在检查更新…';
     try {
-      const res = await NativeBridge.checkHarmonyOsUpdate(10100, ['arm64-v8a', 'x86_64']);
+      const res = await NativeBridge.checkHarmonyOsUpdate(10200, ['arm64-v8a', 'x86_64']);
       if (res.status === 'upToDate') {
-        this.updateNote = '当前已是最新版本（1.1.0）';
+        this.updateNote = '当前已是最新版本（1.2.0）';
       } else if (res.status === 'available') {
         this.updateNote = `发现新版本 ${res.version}：${res.notes ?? ''}`;
       } else if (res.status === 'manual') {
@@ -196,7 +196,7 @@ export struct SettingsDetailPage {
       const decoder = util.TextDecoder.create('utf-8', { ignoreBOM: true });
       this.licenseText = decoder.decodeToString(raw);
     } catch {
-      this.licenseText = 'GPL-3.0-only · Simple Live HarmonyOS 1.1.0';
+      this.licenseText = 'GPL-3.0-only · Simple Live HarmonyOS 1.2.0';
     }
   }
 
@@ -927,7 +927,7 @@ export struct SettingsDetailPage {
                 .fontWeight(FontWeight.Bold)
                 .fontColor($r('app.color.sl_text_primary'))
               Row({ space: 8 }) {
-                Text('1.1.0 (10100)')
+                Text('1.2.0 (10200)')
                   .fontSize(11.5)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(AppSettings.shared().accentColor)
