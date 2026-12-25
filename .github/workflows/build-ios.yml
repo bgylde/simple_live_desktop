@@ -9,6 +9,10 @@ on:
       version:
         required: true
         type: string
+    secrets:
+      CI_RUST_TOOLCHAIN_ROOT:
+        description: 自托管 runner 上 Rust 工具链根目录（包含 cargo-home 和 rustup-home）
+        required: false
 
 permissions:
   contents: read
@@ -16,14 +20,44 @@ permissions:
 jobs:
   build:
     name: iOS (arm64 nosign IPA)
-    runs-on: macos-15
+    runs-on: [self-hosted, macOS, ARM64]
     timeout-minutes: 90
+    env:
+      # 自托管 runner 的 Rust 工具链根目录由仓库 Secret 提供。
+      CARGO_HOME: ${{ secrets.CI_RUST_TOOLCHAIN_ROOT }}/cargo-home
+      RUSTUP_HOME: ${{ secrets.CI_RUST_TOOLCHAIN_ROOT }}/rustup-home
+      RUSTUP_DIST_SERVER: https://rsproxy.cn
+      RUSTUP_UPDATE_ROOT: https://rsproxy.cn/rustup
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ inputs.sha }}
           persist-credentials: false
+      - name: 配置自托管 runner 的 Rust 工具链
+        if: ${{ runner.environment == 'self-hosted' }}
+        env:
+          TOOLCHAIN_ROOT: ${{ secrets.CI_RUST_TOOLCHAIN_ROOT }}
+        run: |
+          if [ -z "$TOOLCHAIN_ROOT" ]; then
+            echo "::error::请先配置仓库 Secret CI_RUST_TOOLCHAIN_ROOT"
+            exit 1
+          fi
+          if [ ! -x "$CARGO_HOME/bin/cargo" ] || [ ! -d "$RUSTUP_HOME" ]; then
+            echo "::error::CI_RUST_TOOLCHAIN_ROOT 应包含 cargo-home/bin/cargo 和 rustup-home"
+            exit 1
+          fi
+          libclang="$(xcode-select -p)/usr/lib"
+          if [ ! -f "$libclang/libclang.dylib" ]; then
+            libclang="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib"
+          fi
+          if [ ! -f "$libclang/libclang.dylib" ]; then
+            echo "::error::未找到 libclang.dylib"
+            exit 1
+          fi
+          echo "LIBCLANG_PATH=$libclang" >> "$GITHUB_ENV"
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        if: ${{ runner.environment == 'github-hosted' }}
         with:
           python-version: '3.13'
       - name: 校验工作区版本与工具链
