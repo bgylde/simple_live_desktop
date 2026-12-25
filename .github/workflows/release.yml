@@ -160,6 +160,8 @@ jobs:
     with:
       sha: ${{ needs.plan.outputs.sha }}
       version: ${{ needs.plan.outputs.version }}
+    secrets:
+      CI_RUST_TOOLCHAIN_ROOT: ${{ secrets.CI_RUST_TOOLCHAIN_ROOT }}
 
   linux:
     needs: plan
@@ -204,6 +206,8 @@ jobs:
     with:
       sha: ${{ needs.plan.outputs.sha }}
       version: ${{ needs.plan.outputs.version }}
+    secrets:
+      CI_RUST_TOOLCHAIN_ROOT: ${{ secrets.CI_RUST_TOOLCHAIN_ROOT }}
 
   harmonyos:
     needs: plan
