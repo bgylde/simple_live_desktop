@@ -232,6 +232,8 @@ jobs:
         with:
           ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: true
+          # fork 发布时可配置具备 contents: write 的 RELEASE_TOKEN；未配置时沿用 GITHUB_TOKEN。
+          token: ${{ secrets.RELEASE_TOKEN || github.token }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: packages-*
@@ -239,7 +241,7 @@ jobs:
           merge-multiple: true
       - name: 校验产物、合并清单并发布 Release
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
           SHA: ${{ needs.plan.outputs.sha }}
           VERSION: ${{ needs.plan.outputs.version }}
           TAG: ${{ needs.plan.outputs.tag }}
