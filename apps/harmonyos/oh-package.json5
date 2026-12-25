@@ -1,7 +1,7 @@
 {
   "modelVersion": "6.0.0",
   "name": "simple_live_harmonyos",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Simple Live native HarmonyOS client",
   "dependencies": {
   },

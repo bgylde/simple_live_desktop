@@ -1,6 +1,6 @@
 {
   "name": "libentry.so",
   "types": "./index.d.ts",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Simple Live native N-API bridge"
 }
