@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "platforms": {
+    "windows": {
+      "version": "1.2.1",
+      "tag": "1.2.1",
+      "notes": "Simple Live 1.2.1",
+      "assets": {
+        "x64": [
+          "simple_live_desktop-1.2.1-windows-x64-setup.exe",
+          "simple_live_desktop-1.2.1-windows-x64.zip"
+        ]
+      }
+    },
+    "macos": {
+      "version": "1.2.1",
+      "tag": "1.2.1",
+      "notes": "Simple Live 1.2.1",
+      "assets": {
+        "arm64": [
+          "simple_live_desktop-1.2.1-macos-arm64.dmg"
+        ]
+      }
+    },
+    "linux": {
+      "version": "1.2.1",
+      "tag": "1.2.1",
+      "notes": "Simple Live 1.2.1",
+      "assets": {
+        "x64": [
+          "simple_live_desktop-1.2.1-linux-x64.deb",
+          "simple_live_desktop-1.2.1-linux-x64.tar.gz"
+        ]
+      }
+    },
+    "android": {
+      "version": "1.2.1",
+      "tag": "1.2.1",
+      "notes": "Simple Live 1.2.1",
+      "assets": {
+        "universal": [
+          "simple_live-1.2.1-android-universal.apk"
+        ]
+      },
+      "versionCode": 10201
+    },
+    "android-tv": {
+      "version": "1.2.1",
+      "tag": "1.2.1",
+      "notes": "Simple Live 1.2.1",
+      "assets": {
+        "universal": [
+          "simple_live-1.2.1-android-tv-universal.apk"
+        ]
+      },
+      "versionCode": 10201
+    },
+    "harmonyos": {
+      "version": "1.2.1",
+      "tag": "1.2.1",
+      "notes": "Simple Live 1.2.1",
+      "assets": {
+        "universal": [
+          "simple_live-1.2.1-harmonyos-nosign.hap"
+        ]
+      },
+      "versionCode": 10201
+    }
+  }
+}
