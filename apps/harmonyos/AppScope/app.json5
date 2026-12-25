@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "com.simple_live.app",
     "vendor": "Simple Live",
-    "versionCode": 10200,
-    "versionName": "1.2.0",
+    "versionCode": 10201,
+    "versionName": "1.2.1",
     "icon": "$media:app_icon",
     "label": "$string:app_name"
   }
