@@ -17,6 +17,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.simplelive.android.DouyinLoginFrame
 import org.simplelive.bridge.Library
 import org.simplelive.danmaku.DanmakuStyle
 import org.simplelive.danmaku.OverlayLoad
@@ -76,8 +77,8 @@ class TvFlowTest {
     private val inst = InstrumentationRegistry.getInstrumentation()
     private val context = inst.targetContext
 
-    private fun await(reason: String = "未在规定时间内进入预期界面", condition: () -> Boolean) {
-        val end = SystemClock.elapsedRealtime() + 18000
+    private fun await(reason: String = "未在规定时间内进入预期界面", timeout: Long = 18000, condition: () -> Boolean) {
+        val end = SystemClock.elapsedRealtime() + timeout
         while (SystemClock.elapsedRealtime() < end) {
             var success = false
             inst.runOnMainSync { success = condition() }
@@ -243,6 +244,39 @@ class TvFlowTest {
         }
         key(KeyEvent.KEYCODE_BACK)
         await("返回未回到平台列表") { panel?.findFocus()?.tag == "site_bilibili" }
+        for ((keyCode, name) in listOf(KeyEvent.KEYCODE_DPAD_RIGHT to "斗鱼", KeyEvent.KEYCODE_DPAD_DOWN to "虎牙")) {
+            key(keyCode)
+            key(KeyEvent.KEYCODE_DPAD_CENTER)
+            await("${name}账号未提供原生扫码") {
+                visible("${name}账号") && visible("扫码登录")
+            }
+            key(KeyEvent.KEYCODE_BACK)
+            await("账号详情返回后未还原平台列表") { panel?.findFocus()?.tag == "site_bilibili" }
+        }
+        key(KeyEvent.KEYCODE_DPAD_DOWN)
+        key(KeyEvent.KEYCODE_DPAD_RIGHT)
+        key(KeyEvent.KEYCODE_DPAD_CENTER)
+        await("未进入抖音扫码入口") { visible("抖音账号") && visible("扫码登录") }
+        if (InstrumentationRegistry.getArguments().getString("guestNetwork") == "true") {
+            key(KeyEvent.KEYCODE_DPAD_CENTER)
+            await("抖音扫码弹窗未获得焦点") {
+                val modal = dialogs.visibleDialog as? DouyinQrModal ?: return@await false
+                (modal.currentFocus as? TextView)?.text == "刷新二维码"
+            }
+            await("未显示抖音扫码区", timeout = 65_000) {
+                val root = dialogs.visibleDialog?.window?.decorView ?: return@await false
+                val frame = children(root).filterIsInstance<DouyinLoginFrame>().singleOrNull()
+                frame?.mode == DouyinLoginFrame.Mode.QR && frame.isShown && frame.height > 0
+            }
+            key(KeyEvent.KEYCODE_DPAD_RIGHT)
+            await("无法聚焦展开按钮") { (dialogs.visibleDialog?.currentFocus as? TextView)?.text == "展开完整页面" }
+            key(KeyEvent.KEYCODE_DPAD_CENTER)
+            await("未显示完整页面") { dialogs.visibleDialog?.titleView?.text == "请在抖音官方页面完成验证" }
+            key(KeyEvent.KEYCODE_BACK)
+            await("关闭扫码未回到抖音详情") { dialogs.visibleDialog == null && visible("抖音账号") }
+        }
+        key(KeyEvent.KEYCODE_BACK)
+        await("抖音详情返回后未还原平台列表") { panel?.findFocus()?.tag == "site_bilibili" }
         key(KeyEvent.KEYCODE_BACK)
         await("未回到账号分组") { focusedSetting("账号") }
         key(KeyEvent.KEYCODE_BACK)

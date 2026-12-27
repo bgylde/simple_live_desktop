@@ -132,7 +132,12 @@ private struct PlatformWebRepresentable: UIViewRepresentable {
         let wkConfig = WKWebViewConfiguration()
         wkConfig.websiteDataStore = .nonPersistent()
         wkConfig.defaultWebpagePreferences.allowsContentJavaScript = true
+        if config.userAgent != nil {
+            wkConfig.defaultWebpagePreferences.preferredContentMode = .desktop
+            wkConfig.ignoresViewportScaleLimits = true
+        }
         let webView = WKWebView(frame: .zero, configuration: wkConfig)
+        webView.customUserAgent = config.userAgent
         webView.navigationDelegate = context.coordinator
         webView.load(URLRequest(url: startUrl, cachePolicy: .reloadIgnoringLocalCacheData))
         context.coordinator.startPolling(webView: webView)

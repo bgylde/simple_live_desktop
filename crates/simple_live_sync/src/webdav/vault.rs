@@ -168,7 +168,7 @@ impl<K: MasterKeyStore> SealedWebDavStore<K> {
             fs::remove_file(&self.path).map_err(|_| "删除 WebDAV 凭据失败")?;
         }
         *self.key_cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        let _ = self.keys.delete_key();
+        // 同一系统用户下可能并存安装版与便携版并共享主密钥，此处仅移除当前数据目录的密文文件（与账号凭据库一致）。
         Ok(())
     }
 }
@@ -378,5 +378,45 @@ mod tests {
         assert_eq!(loaded.password.as_str(), "s3cr3t");
         store.delete().unwrap();
         assert!(store.load().unwrap().is_none());
+    }
+
+    #[test]
+    fn deleting_one_sealed_store_keeps_shared_master_key_for_sibling_profile() {
+        use std::sync::Arc;
+        #[derive(Clone, Default)]
+        struct SharedKey(Arc<MemKey>);
+        impl MasterKeyStore for SharedKey {
+            fn read_key(&self) -> Result<Option<Zeroizing<[u8; 32]>>, &'static str> {
+                self.0.read_key()
+            }
+            fn write_key(&self, key: &[u8; 32]) -> Result<(), &'static str> {
+                self.0.write_key(key)
+            }
+            fn delete_key(&self) -> Result<(), &'static str> {
+                self.0.delete_key()
+            }
+        }
+
+        let installed_dir = tempfile::tempdir().unwrap();
+        let portable_dir = tempfile::tempdir().unwrap();
+        let key = SharedKey::default();
+        let installed =
+            SealedWebDavStore::new(installed_dir.path().join("webdav.sealed"), key.clone());
+        let portable = SealedWebDavStore::new(portable_dir.path().join("webdav.sealed"), key);
+
+        installed
+            .save("https://dav.invalid/a.zip", "alice", "secret-a")
+            .unwrap();
+        portable
+            .save("https://dav.invalid/b.zip", "bob", "secret-b")
+            .unwrap();
+        portable.delete().unwrap();
+
+        assert!(portable.load().unwrap().is_none());
+        let reopened =
+            SealedWebDavStore::new(installed_dir.path().join("webdav.sealed"), installed.keys);
+        let saved = reopened.load().unwrap().unwrap();
+        assert_eq!(saved.username, "alice");
+        assert_eq!(saved.password.as_str(), "secret-a");
     }
 }

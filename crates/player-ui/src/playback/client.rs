@@ -10,6 +10,7 @@ mod controls;
 mod preferences;
 
 pub(super) const INLINE_CHAT: f32 = 710.;
+const CHAT_POLL_INTERVAL: Duration = Duration::from_millis(200);
 
 type Avatar = Task<Option<Arc<RenderImage>>>;
 type Badge = (&'static str, Arc<Image>);
@@ -350,25 +351,20 @@ impl PlayerHost {
                     }
                 })
                 .detach();
-                // 暂停、音视频中断时，侧栏仍按独立频率接收互动。
+                // 暂停、音视频中断时，侧栏仍按独立频率接收互动；播放中
+                // Player::poll 也按相同间隔轮询，避免依赖后台定时器准时唤醒。
                 cx.spawn(async move |this, cx| {
                     loop {
-                        cx.background_executor()
-                            .timer(Duration::from_millis(200))
-                            .await;
+                        cx.background_executor().timer(CHAT_POLL_INTERVAL).await;
                         if this
                             .update(cx, |p, cx| {
-                                if let Some(room) = &mut p.room {
-                                    if room.chat.poll()
-                                        && (room.inline_chat() || room.showing(Pane::Chat))
-                                    {
-                                        room.invalidate_chat(cx);
-                                    }
-                                    if room.notice_until.is_some_and(|at| Instant::now() >= at) {
-                                        room.warning = None;
-                                        room.notice_until = None;
-                                        cx.notify();
-                                    }
+                                p.poll_chat(cx);
+                                if let Some(room) = &mut p.room
+                                    && room.notice_until.is_some_and(|at| Instant::now() >= at)
+                                {
+                                    room.warning = None;
+                                    room.notice_until = None;
+                                    cx.notify();
                                 }
                             })
                             .is_err()
@@ -385,6 +381,21 @@ impl PlayerHost {
 }
 
 impl Player {
+    // 播放中的每帧都会调用；与后台定时器共用节流时间，任一先到都能消费弹幕。
+    pub(super) fn poll_chat(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        if now.saturating_duration_since(self.chat_polled_at) < CHAT_POLL_INTERVAL {
+            return;
+        }
+        self.chat_polled_at = now;
+        let Some(room) = &mut self.room else {
+            return;
+        };
+        if room.chat.poll() && (room.inline_chat() || room.showing(Pane::Chat)) {
+            room.invalidate_chat(cx);
+        }
+    }
+
     pub(super) fn recover(
         &mut self,
         error: player_ffmpeg::MediaError,

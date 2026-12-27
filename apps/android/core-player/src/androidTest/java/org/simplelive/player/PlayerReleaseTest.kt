@@ -447,7 +447,7 @@ class PlayerReleaseTest {
     }
 
     private fun codecProbe(output: Any, backend: Backend): Probe? {
-        val track = output.member("track") as? AudioTrack ?: return null
+        val track = (output.member("pcmTrack") as PcmTrack<*>).current as? AudioTrack ?: return null
         if (track.playState != AudioTrack.PLAYSTATE_PLAYING || track.playbackHeadPosition == 0) return null
         val decoders = listOf("audio", "video").map { checkNotNull(output.member(it)) }
         if (decoders.any { it.member("codec") !is MediaCodec }) return null

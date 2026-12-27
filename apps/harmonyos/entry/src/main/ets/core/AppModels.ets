@@ -195,6 +195,7 @@ export interface AccountSnapshot {
 
 export interface WebLoginConfig {
   site: string;
+  userAgent: string | null;
   loginUrl: string;
   qrLoginUrl: string;
   allowedHosts: string[];

@@ -3,7 +3,6 @@
 
 pub mod backdrop;
 pub mod caption;
-#[cfg(any(not(windows), test))]
 mod icons;
 #[cfg(target_os = "macos")]
 mod macos;
@@ -72,13 +71,54 @@ pub fn accent(dark: bool) -> Rgba {
 }
 
 #[cfg(windows)]
+fn has_segoe_fluent_icons() -> bool {
+    static AVAILABLE: OnceLock<bool> = OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        use windows::{
+            Win32::Graphics::DirectWrite::{
+                DWRITE_FACTORY_TYPE_SHARED, DWriteCreateFactory, IDWriteFactory,
+                IDWriteFontCollection,
+            },
+            core::{BOOL, w},
+        };
+        // SAFETY: DirectWrite 共享工厂与系统字体集合为只读查询，COM 引用在作用域内释放。
+        unsafe {
+            let Ok(factory) = DWriteCreateFactory::<IDWriteFactory>(DWRITE_FACTORY_TYPE_SHARED)
+            else {
+                return false;
+            };
+            let mut collection: Option<IDWriteFontCollection> = None;
+            if factory
+                .GetSystemFontCollection(&mut collection, false)
+                .is_err()
+            {
+                return false;
+            }
+            let Some(collection) = collection else {
+                return false;
+            };
+            let mut index = 0u32;
+            let mut exists = BOOL(0);
+            collection
+                .FindFamilyName(w!("Segoe Fluent Icons"), &mut index, &mut exists)
+                .is_ok()
+                && exists.as_bool()
+        }
+    })
+}
+
+#[cfg(windows)]
 pub fn glyph(code: &'static str, size: f32) -> Div {
-    div()
-        .flex_none()
-        .font_family("Segoe Fluent Icons")
-        .text_size(px(size))
-        .line_height(px(size + 2.))
-        .child(code)
+    if has_segoe_fluent_icons() {
+        div()
+            .flex_none()
+            .font_family("Segoe Fluent Icons")
+            .text_size(px(size))
+            .line_height(px(size + 2.))
+            .child(code)
+    } else {
+        icons::glyph(code, size)
+    }
 }
 
 pub struct Tip(pub &'static str);

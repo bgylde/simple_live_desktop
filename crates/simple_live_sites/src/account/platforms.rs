@@ -1,26 +1,19 @@
-//! 四平台 Cookie 白名单规范化、官方只读账号核验、Web 登录配置与 B 站原生扫码协议。
+//! 四平台 Cookie 白名单规范化、官方只读账号核验、Web 登录配置与原生扫码协议。
+mod qr;
 use super::{
     AccountError, AccountProfile, AccountSession, Result, SiteId, VaultSecret, check,
     decode_fields_map, now_unix, parse_positive_u64,
 };
 use crate::{bilibili, douyin, fields, http};
 use base64::Engine as _;
+pub use qr::{LoginPoll, QrLogin};
 use reqwest::{
     Client, Url,
     header::{self, HeaderMap, HeaderValue},
     redirect, retry,
 };
 use serde_json::Value;
-use std::{
-    collections::BTreeMap,
-    fmt,
-    pin::pin,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::{Duration, Instant},
-};
+use std::{collections::BTreeMap, fmt, pin::pin, sync::atomic::AtomicBool, time::Duration};
 use tokio::{runtime::Builder, time::timeout};
 use zeroize::Zeroizing;
 
@@ -42,6 +35,7 @@ const DEADLINE: Duration = Duration::from_secs(8);
 #[derive(Clone, Copy, Debug)]
 pub struct WebLoginSpec {
     pub site: SiteId,
+    pub user_agent: Option<&'static str>,
     pub login_url: &'static str,
     pub qr_login_url: &'static str,
     pub allowed_hosts: &'static [&'static str],
@@ -70,6 +64,7 @@ pub fn web_login_spec(site: SiteId) -> WebLoginSpec {
     match site {
         SiteId::Bilibili => WebLoginSpec {
             site,
+            user_agent: None,
             login_url: "https://passport.bilibili.com/login",
             qr_login_url: "https://passport.bilibili.com/login",
             allowed_hosts: &[
@@ -86,10 +81,11 @@ pub fn web_login_spec(site: SiteId) -> WebLoginSpec {
                 "https://live.bilibili.com/",
             ],
             required_cookies: &["SESSDATA"],
-            native_qr: true,
+            native_qr: site.supports_native_qr(),
         },
         SiteId::Douyu => WebLoginSpec {
             site,
+            user_agent: Some(crate::Douyu::WEB_USER_AGENT),
             login_url: "https://passport.douyu.com/member/login",
             qr_login_url: "https://passport.douyu.com/member/login",
             allowed_hosts: &[
@@ -102,10 +98,11 @@ pub fn web_login_spec(site: SiteId) -> WebLoginSpec {
             cookie_urls: &["https://www.douyu.com/", "https://m.douyu.com/"],
             // 候选字段，仅用 has_required_cookies 判断两种登录方式是否完整。
             required_cookies: &["acf_uid", "acf_auth", "m_uid", "acf_jwt_token"],
-            native_qr: false,
+            native_qr: site.supports_native_qr(),
         },
         SiteId::Huya => WebLoginSpec {
             site,
+            user_agent: Some(BROWSER_UA),
             login_url: "https://i.huya.com/",
             qr_login_url: "https://i.huya.com/",
             allowed_hosts: &[
@@ -124,13 +121,15 @@ pub fn web_login_spec(site: SiteId) -> WebLoginSpec {
                 "https://udb.huya.com/",
             ],
             required_cookies: &["yyuid", "udb_passdata"],
-            native_qr: false,
+            native_qr: site.supports_native_qr(),
         },
         SiteId::Douyin => WebLoginSpec {
             site,
-            login_url: "https://live.douyin.com/",
-            qr_login_url: "https://live.douyin.com/",
+            user_agent: Some(BROWSER_UA),
+            login_url: "https://creator.douyin.com/",
+            qr_login_url: "https://creator.douyin.com/",
             allowed_hosts: &[
+                "creator.douyin.com",
                 "live.douyin.com",
                 "www.douyin.com",
                 "m.douyin.com",
@@ -147,7 +146,7 @@ pub fn web_login_spec(site: SiteId) -> WebLoginSpec {
                 "https://douyin.com/",
             ],
             required_cookies: &["sessionid"],
-            native_qr: false,
+            native_qr: site.supports_native_qr(),
         },
     }
 }
@@ -525,122 +524,6 @@ fn fallback_huya_name(cred: &NormalizedCredential, uid: &str) -> String {
     format!("虎牙用户 {uid}")
 }
 
-#[derive(Clone)]
-pub struct QrLogin(Arc<Qr>);
-
-struct Qr {
-    url: Zeroizing<String>,
-    key: Zeroizing<String>,
-    issued: Instant,
-    finished: AtomicBool,
-}
-
-#[derive(Debug)]
-pub enum LoginPoll {
-    Waiting,
-    Scanned,
-    Expired,
-    Confirmed(AccountSession),
-}
-
-impl fmt::Debug for QrLogin {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("QrLogin(..)")
-    }
-}
-
-impl QrLogin {
-    pub fn create(cancel: &AtomicBool) -> Result<Self> {
-        let res = Network.get(Call::BiliGenerate, cancel)?;
-        Self::from_response(res)
-    }
-
-    pub(crate) fn from_response(res: Reply) -> Result<Self> {
-        let data = res.bili_data()?;
-        let key = data["qrcode_key"].as_str().ok_or(AccountError::Malformed)?;
-        let raw = data["url"].as_str().ok_or(AccountError::Malformed)?;
-        if key.is_empty()
-            || key.len() > 128
-            || !key
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-            || raw.len() > 2048
-            || raw.chars().any(|c| c.is_whitespace() || c.is_control())
-            || raw.contains('\\')
-        {
-            return Err(AccountError::Malformed);
-        }
-        let url = Url::parse(raw).map_err(|_| AccountError::Malformed)?;
-        let mut keys = url.query_pairs().filter(|(name, _)| name == "qrcode_key");
-        if url.scheme() != "https"
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.port().is_some()
-            || url.fragment().is_some()
-            || !matches!(
-                (url.host_str(), url.path()),
-                (Some("passport.bilibili.com"), "/h5-app/passport/login/scan")
-                    | (Some("account.bilibili.com"), "/h5/account-h5/auth/scan-web")
-            )
-            || !keys.next().is_some_and(|(_, v)| v == key)
-            || keys.next().is_some()
-        {
-            return Err(AccountError::Malformed);
-        }
-        Ok(Self(Arc::new(Qr {
-            key: Zeroizing::new(key.to_owned()),
-            url: Zeroizing::new(raw.to_owned()),
-            issued: Instant::now(),
-            finished: AtomicBool::new(false),
-        })))
-    }
-
-    /// 只交给本地二维码编码器，禁止写入文件、日志或第三方图片服务。
-    pub fn qr_url(&self) -> &str {
-        &self.0.url
-    }
-
-    /// 调用方每 3 秒串行轮询一次。
-    pub fn poll(&self, cancel: &AtomicBool) -> Result<LoginPoll> {
-        self.poll_using(&Network, cancel)
-    }
-
-    pub(crate) fn poll_using(&self, api: &impl Api, cancel: &AtomicBool) -> Result<LoginPoll> {
-        check(cancel)?;
-        if self.0.finished.load(Ordering::Acquire)
-            || self.0.issued.elapsed() >= Duration::from_secs(180)
-        {
-            return Ok(LoginPoll::Expired);
-        }
-        let reply = api.get(Call::BiliPoll(&self.0.key), cancel)?;
-        let code = reply.bili_data()?["code"]
-            .as_i64()
-            .ok_or(AccountError::Malformed)?;
-        match code {
-            86101 => Ok(LoginPoll::Waiting),
-            86090 => Ok(LoginPoll::Scanned),
-            86038 => {
-                self.0.finished.store(true, Ordering::Release);
-                Ok(LoginPoll::Expired)
-            }
-            0 => {
-                if self.0.finished.swap(true, Ordering::AcqRel) {
-                    return Ok(LoginPoll::Expired);
-                }
-                let cred = bili_confirmed_cookie(&reply.headers)?;
-                drop(reply);
-                let profile = verify_bili_using(api, &cred, cancel)?;
-                Ok(LoginPoll::Confirmed(AccountSession::new(
-                    SiteId::Bilibili,
-                    profile,
-                    cred,
-                )))
-            }
-            _ => Err(AccountError::Forbidden),
-        }
-    }
-}
-
 pub(crate) fn bili_confirmed_cookie(headers: &HeaderMap) -> Result<NormalizedCredential> {
     let mut kept = BTreeMap::new();
     for header in headers.get_all(header::SET_COOKIE).iter() {
@@ -1009,6 +892,7 @@ pub(crate) struct JsonReply {
 
 // 请求类型决定完整目的地址，不存在“给任意 URL 附 Cookie”的入口。
 pub(crate) enum Call<'a> {
+    Scan(qr::ScanRequest<'a>),
     BiliGenerate,
     BiliPoll(&'a str),
     BiliProfile(&'a str),
@@ -1023,6 +907,7 @@ pub(crate) enum Call<'a> {
 impl Call<'_> {
     pub(crate) fn build(self, client: &Client) -> Result<reqwest::Request> {
         let (req, cookie, ua) = match self {
+            Self::Scan(scan) => return scan.build(client),
             Self::BiliGenerate => (client.get(BILI_GENERATE), None, http::USER_AGENT),
             Self::BiliPoll(key) => (
                 client.get(BILI_POLL).query(&[("qrcode_key", key)]),
@@ -1241,7 +1126,7 @@ fn _use_decode_map() {
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::{cell::RefCell, collections::VecDeque};
+    use std::{cell::RefCell, collections::VecDeque, sync::atomic::Ordering};
 
     fn json_reply(status: u16, doc: Value) -> Reply {
         Reply {
@@ -1416,6 +1301,213 @@ mod tests {
             qr.poll_using(&api, &cancel),
             Ok(LoginPoll::Expired)
         ));
+    }
+
+    #[test]
+    fn douyu_qr_requires_callback_and_verified_identity() {
+        const URL: &str = "https://m.douyu.com/topic/scan-login-middle-page?scan_code=fixture";
+        let cancel = AtomicBool::new(false);
+        let mut callback = json_reply(200, json!({}));
+        for cookie in [
+            "acf_uid=42; Secure",
+            "acf_auth=fixture; HttpOnly",
+            "temporary=drop",
+        ] {
+            callback
+                .headers
+                .append(header::SET_COOKIE, HeaderValue::from_static(cookie));
+        }
+        let api = Mock::new([
+            json_reply(200, json!({"error":0,"data":{"code":"fixture","url":URL}})),
+            json_reply(200, json!({"error":-2})),
+            json_reply(200, json!({"error":1})),
+            json_reply(
+                200,
+                json!({"error":0,"data":{"url":"https://www.douyu.com/api/passport/login?code=fixture"}}),
+            ),
+            callback,
+            json_reply(200, json!({"error":0,"data":{"uid":42}})),
+        ]);
+        let qr = QrLogin::begin_using(SiteId::Douyu, &api, &cancel).unwrap();
+        assert_eq!(qr.qr_url(), URL);
+        assert!(matches!(
+            qr.poll_using(&api, &cancel),
+            Ok(LoginPoll::Waiting)
+        ));
+        assert!(matches!(
+            qr.poll_using(&api, &cancel),
+            Ok(LoginPoll::Scanned)
+        ));
+        let LoginPoll::Confirmed(session) = qr.poll_using(&api, &cancel).unwrap() else {
+            panic!("expected confirmation");
+        };
+        assert_eq!(session.site(), SiteId::Douyu);
+        assert_eq!(session.user_id_str(), "42");
+        assert!(session.field("temporary").is_none());
+        assert!(matches!(
+            qr.poll_using(&api, &cancel),
+            Ok(LoginPoll::Expired)
+        ));
+        assert!(api.0.borrow().is_empty());
+    }
+
+    fn huya_code() -> Reply {
+        let mut reply = json_reply(200, json!({"returnCode":"0","data":{"qrId":"fixture"}}));
+        reply.headers.append(
+            header::SET_COOKIE,
+            HeaderValue::from_static("web_qrlogin_confirm_id=synthetic; Path=/; Secure; HttpOnly"),
+        );
+        reply
+    }
+
+    fn huya_stage(stage: i64) -> Reply {
+        json_reply(200, json!({"returnCode":0,"data":{"stage":stage}}))
+    }
+
+    #[test]
+    fn huya_qr_uses_transient_binding_and_verifies_before_confirmation() {
+        let cancel = AtomicBool::new(false);
+        let mut confirmed = huya_stage(2);
+        for cookie in ["yyuid=42; Secure", "udb_biztoken=fixture; HttpOnly"] {
+            confirmed
+                .headers
+                .append(header::SET_COOKIE, HeaderValue::from_static(cookie));
+        }
+        let api = Mock::new([
+            huya_code(),
+            huya_stage(0),
+            huya_stage(1),
+            confirmed,
+            json_reply(200, json!({"status":1000})),
+        ]);
+        let qr = QrLogin::begin_using(SiteId::Huya, &api, &cancel).unwrap();
+        assert_eq!(
+            qr.qr_url(),
+            "https://aq.huya.com/r/confirm.html?k=fixture&id"
+        );
+        assert!(!format!("{qr:?}").contains("fixture"));
+        assert!(matches!(
+            qr.poll_using(&api, &cancel),
+            Ok(LoginPoll::Waiting)
+        ));
+        assert!(matches!(
+            qr.poll_using(&api, &cancel),
+            Ok(LoginPoll::Scanned)
+        ));
+        let LoginPoll::Confirmed(session) = qr.poll_using(&api, &cancel).unwrap() else {
+            panic!("expected confirmation");
+        };
+        assert_eq!(session.site(), SiteId::Huya);
+        assert_eq!(session.user_id_str(), "42");
+        assert!(session.field("web_qrlogin_confirm_id").is_none());
+        assert!(matches!(
+            qr.poll_using(&api, &cancel),
+            Ok(LoginPoll::Expired)
+        ));
+        assert!(api.0.borrow().is_empty());
+    }
+
+    #[test]
+    fn qr_rejects_invalid_destinations_incomplete_sessions_and_reuse() {
+        let cancel = AtomicBool::new(false);
+        let api = Mock::new([
+            json_reply(
+                200,
+                json!({"error":0,"data":{"code":"fixture","url":"https://example.invalid/"}}),
+            ),
+            json_reply(
+                200,
+                json!({"returnCode":0,"data":{"qrId":"missingBinding"}}),
+            ),
+            huya_code(),
+            huya_stage(2),
+            huya_code(),
+            huya_stage(6),
+            huya_code(),
+            huya_stage(7),
+            json_reply(429, json!({})),
+        ]);
+        for site in [SiteId::Douyu, SiteId::Huya] {
+            assert_eq!(
+                QrLogin::begin_using(site, &api, &cancel).unwrap_err(),
+                AccountError::Malformed
+            );
+        }
+        let begin = || QrLogin::begin_using(SiteId::Huya, &api, &cancel).unwrap();
+        let missing = begin();
+        assert!(matches!(
+            missing.poll_using(&api, &cancel),
+            Err(AccountError::Incomplete)
+        ));
+        assert!(matches!(
+            missing.poll_using(&api, &cancel),
+            Ok(LoginPoll::Expired)
+        ));
+        let expired = begin();
+        assert!(matches!(
+            expired.poll_using(&api, &cancel),
+            Ok(LoginPoll::Expired)
+        ));
+        assert!(matches!(
+            expired.poll_using(&api, &cancel),
+            Ok(LoginPoll::Expired)
+        ));
+        assert!(matches!(
+            begin().poll_using(&api, &cancel),
+            Err(AccountError::Cancelled)
+        ));
+        assert_eq!(
+            QrLogin::begin_using(SiteId::Douyu, &api, &cancel).unwrap_err(),
+            AccountError::RateLimited
+        );
+        cancel.store(true, Ordering::Release);
+        for site in SiteId::ALL {
+            assert_eq!(
+                QrLogin::begin_using(site, &api, &cancel).unwrap_err(),
+                AccountError::Cancelled
+            );
+        }
+    }
+
+    #[test]
+    fn qr_requests_are_isolated_to_official_endpoints() {
+        use qr::ScanRequest;
+        let client = client().unwrap();
+        for target in [
+            "http://www.douyu.com/api/passport/login?code=fixture",
+            "https://www.douyu.com.evil.example/api/passport/login?code=fixture",
+            "https://www.douyu.com/logout?code=fixture",
+            "https://www.douyu.com/api/passport/login?callback=other",
+            "https://user@www.douyu.com/api/passport/login?code=fixture",
+            "https://www.douyu.com:8080/api/passport/login?code=fixture",
+        ] {
+            assert!(ScanRequest::DouyuConfirm(target).build(&client).is_err());
+        }
+        for request in [
+            ScanRequest::DouyuGenerate,
+            ScanRequest::DouyuPoll("fixture"),
+            ScanRequest::DouyuConfirm("https://www.douyu.com/api/passport/login?code=fixture"),
+            ScanRequest::Huya {
+                session: 1,
+                poll: None,
+            },
+        ] {
+            let request = request.build(&client).unwrap();
+            assert!(!request.headers().contains_key(header::COOKIE));
+            assert_eq!(request.url().scheme(), "https");
+        }
+        let poll = ScanRequest::Huya {
+            session: 1,
+            poll: Some(("fixture", "web_qrlogin_confirm_id=synthetic")),
+        }
+        .build(&client)
+        .unwrap();
+        assert_eq!(
+            poll.url().as_str(),
+            "https://udblgn.huya.com/qrLgn/tryQrLogin"
+        );
+        assert!(poll.headers()[header::COOKIE].is_sensitive());
+        assert!(!format!("{poll:?}").contains("synthetic"));
     }
 
     #[test]
@@ -1601,6 +1693,14 @@ mod tests {
     fn web_login_spec_host_allowlist() {
         for site in SiteId::ALL {
             let spec = web_login_spec(site);
+            assert_eq!(spec.native_qr, site.supports_native_qr());
+            if site != SiteId::Bilibili {
+                let ua = spec.user_agent.unwrap();
+                assert!(!ua.contains("Mobile") && !ua.contains("Android"));
+            }
+            if site == SiteId::Douyin {
+                assert_eq!(spec.qr_login_url, "https://creator.douyin.com/");
+            }
             assert!(spec.allows_host(spec.allowed_hosts[0]));
             assert!(!spec.allows_host("evil.example"));
             assert!(!spec.allows_host(&format!("{}.evil.example", spec.allowed_hosts[0])));

@@ -45,7 +45,11 @@ data class PlaybackFailure(
     val stage: FailureStage,
     /** 读取句柄和 Rust 解封装器的固定分类。未提供或未识别时为空。 */
     val detail: String? = null,
-)
+) {
+    /** 经白名单核对后的固定分类，供日志和播放信息摘要复用。 */
+    val safeDetail: String?
+        get() = safePlaybackDetail(backend, stage, reason, detail)
+}
 
 private val inputDetails = Regex(
     "redirect_(format|protocol|origin|domain|port|path|limit)|http_[1-5][0-9]{2}|" +
@@ -103,7 +107,7 @@ internal fun PlaybackRecovery.appendDiagnostics(report: String, enabled: Boolean
         fun failure(title: String, value: PlaybackFailure) {
             append("\n$title  尝试 ${value.attempt}  线路 ${value.sourceIndex + 1}")
             append("  ${value.stage.label} · ${value.reason.label}")
-            safePlaybackDetail(value.backend, value.stage, value.reason, value.detail)?.let { append("  $it") }
+            value.safeDetail?.let { append("  $it") }
         }
         if (firstFailure != null && firstFailure != lastFailure) {
             failure("首次失败", firstFailure)
@@ -147,5 +151,9 @@ internal data class PlaybackIssue(
     }
 
     val terminalFault: Fault
-        get() = if (stage == FailureStage.AUDIO_OUTPUT && fault == Fault.FORMAT) Fault.AUDIO_OUTPUT else fault
+        get() = when {
+            stage == FailureStage.AUDIO_OUTPUT && fault == Fault.FORMAT -> Fault.AUDIO_OUTPUT
+            rejectedRedirect -> Fault.ROUTE_REJECTED
+            else -> fault
+        }
 }

@@ -429,4 +429,31 @@ final class StorageSettingsAndSyncTests: XCTestCase {
         XCTAssertFalse(reloaded.davAutoOnStart)
         XCTAssertFalse(reloaded.davAutoOnChange)
     }
+
+    func testLibraryActorResolvesSymlinkedContainerDirectory() async throws {
+        let base = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: base) }
+
+        let realDir = base.appendingPathComponent("real-container", isDirectory: true)
+        let linkDir = base.appendingPathComponent("symlink-container", isDirectory: true)
+        try FileManager.default.createDirectory(at: realDir, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: linkDir, withDestinationURL: realDir)
+
+        let resolvedPath = LibraryActor.resolveDatabasePath(in: linkDir)
+        let actor = LibraryActor(databasePath: resolvedPath)
+        let room = RoomInfo(site: "bilibili", id: "300", title: "测试", anchor: "主播", cover: "", avatar: "", online: 1, live: true)
+        try await actor.setFollow(room: room, enabled: true)
+        let followed = try await actor.isFollowed(site: "bilibili", id: "300")
+        XCTAssertTrue(followed)
+
+        let linkDb = realDir.appendingPathComponent("alias.db")
+        try FileManager.default.createSymbolicLink(atPath: linkDb.path, withDestinationPath: resolvedPath)
+        let symlinkActor = LibraryActor(databasePath: linkDb.path)
+        do {
+            _ = try await symlinkActor.favorites()
+            XCTFail("Expected symlinked database file to be rejected by NOFOLLOW")
+        } catch {
+            // Expected rejection
+        }
+    }
 }

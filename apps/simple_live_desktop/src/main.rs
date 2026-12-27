@@ -8,6 +8,8 @@ mod cli;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod covers;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+mod data_dir;
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod entry;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod exchange;
@@ -74,29 +76,6 @@ mod macos_checks;
 #[cfg(all(windows, feature = "ui-checks"))]
 mod scenes;
 
-#[cfg(target_os = "linux")]
-fn linux_data_home(xdg: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
-    // XDG 路径必须是绝对路径，避免从不同目录启动时产生多份数据库。
-    xdg.filter(|p| p.is_absolute()).or_else(|| {
-        home.filter(|p| p.is_absolute())
-            .map(|p| p.join(".local/share"))
-    })
-}
-
-#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-fn default_data_dir() -> Option<PathBuf> {
-    #[cfg(windows)]
-    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
-    #[cfg(target_os = "macos")]
-    let base = std::env::home_dir().map(|dir| dir.join("Library/Application Support"));
-    #[cfg(target_os = "linux")]
-    let base = linux_data_home(
-        std::env::var_os("XDG_DATA_HOME").map(PathBuf::from),
-        std::env::home_dir(),
-    );
-    base.map(|dir| dir.join(env!("CARGO_PKG_NAME")))
-}
-
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn desktop_window_options() -> WindowOptions {
     // X11 的窗口图标需要 RGBA 像素。启动时解码一次，独立播放窗口共享。
@@ -147,11 +126,16 @@ fn main() -> anyhow::Result<()> {
     let Some(args) = cli::parse(std::env::args_os().skip(1))? else {
         return Ok(());
     };
-    let dir = args
-        .data
-        .clone()
-        .or_else(default_data_dir)
-        .ok_or_else(|| anyhow::anyhow!("无法确定本地数据目录，请指定 --data-dir"))?;
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(std::path::Path::to_path_buf));
+    let dir = data_dir::resolve(
+        args.data.clone(),
+        exe_dir.as_deref(),
+        data_dir::default_data_dir(),
+    )
+    .ok_or_else(|| anyhow::anyhow!("无法确定本地数据目录，请指定 --data-dir"))?
+    .path;
     let mut store =
         simple_live_store::Store::open(dir.join(concat!(env!("CARGO_PKG_NAME"), ".sqlite3")))?;
     if let Some((path, apply)) = args.settings_snapshot {
@@ -255,22 +239,6 @@ fn main() -> anyhow::Result<()> {
     });
     anyhow::ensure!(!failed.load(Ordering::Acquire), "无法创建主窗口");
     host.finish().and(writer.finish())
-}
-
-#[cfg(all(test, target_os = "linux"))]
-#[test]
-fn linux_uses_only_absolute_data_paths() {
-    let home = Some(PathBuf::from("/home/demo"));
-    let xdg = Some(PathBuf::from("/data/中文 目录"));
-    assert_eq!(linux_data_home(xdg.clone(), home.clone()), xdg);
-    for invalid in [None, Some("".into()), Some("relative/path".into())] {
-        assert_eq!(
-            linux_data_home(invalid, home.clone()),
-            Some("/home/demo/.local/share".into())
-        );
-    }
-    assert!(linux_data_home(None, None).is_none());
-    assert!(linux_data_home(None, Some("relative".into())).is_none());
 }
 
 #[cfg(all(test, target_os = "linux"))]

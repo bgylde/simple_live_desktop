@@ -30,6 +30,7 @@ internal enum class Fault(val message: String) {
     NETWORK("直播中断，请检查网络后重试"),
     OUTPUT_BUSY("上一次播放仍在退出，请稍后重试"),
     FORMAT("此线路的媒体格式或解码器不可用"),
+    ROUTE_REJECTED("此线路地址不可用或被安全策略拦截，请检查代理或切换线路"),
     AUDIO_OUTPUT("音频解码或播放失败，请重试或切换线路"),
     HEVC_UNAVAILABLE("当前设备或解码设置不支持此 HEVC 线路，请切换画质或线路"),
     HEVC_SOFTWARE("HEVC 解码失败，请切换画质或线路"),

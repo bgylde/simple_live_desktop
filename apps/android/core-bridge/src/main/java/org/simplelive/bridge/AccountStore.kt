@@ -10,6 +10,7 @@ import uniffi.simple_live_ffi.LiveException
 import uniffi.simple_live_ffi.PendingLanAccount
 import uniffi.simple_live_ffi.QrCodeData
 import uniffi.simple_live_ffi.QrPollStatus
+import uniffi.simple_live_ffi.accountWebConfig
 import uniffi.simple_live_ffi.QrSession
 import uniffi.simple_live_ffi.SiteRequest
 import uniffi.simple_live_ffi.accountSignOut
@@ -301,6 +302,9 @@ object AccountStore {
             vault.clear()
         }
     }
+
+    fun supportsNativeQr(site: String): Boolean =
+        runCatching { accountWebConfig(site).nativeQr }.getOrDefault(false)
 
     fun beginQr(request: SiteRequest, site: String): QrCodeData =
         request.accountQrBegin(site)

@@ -79,7 +79,9 @@ impl Stream {
         let driver = Driver::new(cancel)?;
         let input = driver.wait(deadline, async {
             let client = if source.site_redirects() {
-                client.dns_resolver(Arc::new(crate::public::PublicDns))
+                client.dns_resolver(Arc::new(crate::public::PublicDns::for_host(
+                    source.url.domain(),
+                )))
             } else {
                 client
             };

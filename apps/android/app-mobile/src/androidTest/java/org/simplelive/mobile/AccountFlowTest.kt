@@ -1,5 +1,6 @@
 package org.simplelive.mobile
 
+import android.content.Intent
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
@@ -21,7 +22,9 @@ import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.simplelive.android.DouyinLoginFrame
 import org.simplelive.bridge.AccountStore
+import java.util.concurrent.atomic.AtomicBoolean
 import uniffi.simple_live_ffi.AccountStateKind
 import uniffi.simple_live_ffi.accountValidateCookies
 
@@ -147,47 +150,159 @@ class AccountFlowTest {
         return false
     }
 
-    @Test fun douyinWebAndQrShowLoginAndCanBeCancelled() {
+    // 部分 WebView 不暴露经过外层缩放的虚拟节点。仅检查固定标签的可见性，
+    // 将 CSS 坐标投影到实际裁剪框，测试进程只接收布尔值。
+    private fun checkLoginLabel(label: String, visible: AtomicBoolean) {
+        require(label == "验证码" || label == "扫码登录")
+        inst.runOnMainSync {
+            val view = findWebView(host.window.decorView) ?: return@runOnMainSync
+            if (!view.isShown || view.url?.startsWith("https://creator.douyin.com/") != true) return@runOnMainSync
+            val frame = view.parent as? DouyinLoginFrame ?: return@runOnMainSync
+            val script = """
+                (() => {
+                    const sx = ${view.width * view.scaleX} / innerWidth;
+                    const sy = ${view.height * view.scaleY} / innerHeight;
+                    return [...document.querySelectorAll('span,p,div,h1,h2,h3,button,a,label')].some(el => {
+                        if (el.childElementCount || el.isContentEditable || !el.textContent.includes('$label')) return false;
+                        const r = el.getBoundingClientRect();
+                        const x = r.left + r.width / 2, y = r.top + r.height / 2;
+                        const px = x * sx + ${view.translationX}, py = y * sy + ${view.translationY};
+                        return r.width > 0 && r.height > 0 && px > 0 && px < ${frame.width} &&
+                            py > 0 && py < ${frame.height} && el.contains(document.elementFromPoint(x, y));
+                    });
+                })()
+            """.trimIndent()
+            view.evaluateJavascript(script) { if (it == "true") visible.set(true) }
+        }
+    }
+
+    @Test fun douyinWebShowsLoginAndCanBeCancelled() = checkDouyin("网页登录", "验证码")
+
+    @Test fun douyinQrKeepsOriginalWebViewOnExpand() = checkDouyin("扫码登录", "扫码登录")
+
+    private fun checkDouyin(mode: String, label: String) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("guestNetwork") == "true")
         open()
-        for ((mode, label) in listOf("网页登录" to "验证码", "扫码登录" to "扫码登录")) {
-            ui.scrollTo("抖音")
-            ui.tap("抖音")
-            ui.tap(mode)
-            val end = SystemClock.elapsedRealtime() + 45_000
-            var visible = false
-            while (!visible && SystemClock.elapsedRealtime() < end) {
-                val root = inst.uiAutomation.rootInActiveWindow
-                visible = root != null && root.packageName == inst.targetContext.packageName &&
-                    hasLoginOption(root, label)
-                if (!visible) SystemClock.sleep(400)
-            }
-            var initialScale = 0f
-            inst.runOnMainSync {
-                val view = checkNotNull(findWebView(host.window.decorView))
-                assertTrue(view.isShown && view.url?.startsWith("https://creator.douyin.com/") == true)
-                assertTrue("抖音$mode 未显示登录选项", visible)
-                initialScale = view.scaleX
-                val frame = view.parent as View
-                assertTrue(view.width * initialScale >= 2f * minOf(frame.width, frame.height))
-            }
-            // 网页的持续动画可能让主队列一直不空闲，直接等待视图缩放生效。
-            fun changeZoom(button: String, checkScale: (Float) -> Boolean) {
-                ui.tap(button, waitForIdle = false)
-                ui.waitUntil("抖音$button 未生效") {
-                    var applied = false
-                    inst.runOnMainSync {
-                        applied = checkScale(checkNotNull(findWebView(host.window.decorView)).scaleX)
+        ui.scrollTo("抖音")
+        ui.tap("抖音")
+        ui.tap(mode)
+        ui.waitUntil("抖音登录页未解除防截屏") {
+            var unprotected = false
+            inst.runOnMainSync { unprotected = host.window.attributes.flags and FLAG_SECURE == 0 }
+            unprotected
+        }
+        if (mode == "扫码登录") {
+            ui.waitFor("展开完整页面")
+            val end = SystemClock.elapsedRealtime() + 65_000
+            var qr: WebView? = null
+            while (qr == null && SystemClock.elapsedRealtime() < end) {
+                inst.runOnMainSync {
+                    val view = findWebView(host.window.decorView) ?: return@runOnMainSync
+                    val frame = view.parent as DouyinLoginFrame
+                    if (frame.mode == DouyinLoginFrame.Mode.QR) {
+                        val box = checkNotNull(view.clipBounds)
+                        assertTrue(view.alpha == 1f && view.isShown)
+                        assertTrue(box.width() > 0 && box.height() > 0)
+                        assertTrue(box.width() * view.scaleX <= frame.width + 1)
+                        assertTrue(box.height() * view.scaleY <= frame.height + 1)
+                        qr = view
                     }
-                    applied
                 }
+                if (qr == null) SystemClock.sleep(300)
             }
-            changeZoom("放大登录页") { it > initialScale }
-            changeZoom("定位登录区域") { it == initialScale }
-            changeZoom("缩小登录页") { it < initialScale }
-            ui.tap("返回")
-            ui.waitFor("登录")
-            assertEquals(AccountStateKind.LOGGED_OUT, AccountStore.snapshot("douyin").state)
+            assertNotNull("未找到完整扫码区", qr)
+            ui.tap("展开完整页面", waitForIdle = false)
+            ui.waitFor("定位登录区域")
+            inst.runOnMainSync {
+                val same = checkNotNull(findWebView(host.window.decorView))
+                assertSame(qr, same)
+                assertNull(same.clipBounds)
+            }
+        }
+        val end = SystemClock.elapsedRealtime() + 65_000
+        val labelVisible = AtomicBoolean(false)
+        var visible = false
+        while (!visible && SystemClock.elapsedRealtime() < end) {
+            val root = inst.uiAutomation.rootInActiveWindow
+            visible = root != null && root.packageName == inst.targetContext.packageName &&
+                (labelVisible.get() || hasLoginOption(root, label))
+            if (!visible) checkLoginLabel(label, labelVisible)
+            if (!visible) SystemClock.sleep(400)
+        }
+        var initialScale = 0f
+        inst.runOnMainSync {
+            val view = checkNotNull(findWebView(host.window.decorView))
+            assertTrue(view.isShown && view.url?.startsWith("https://creator.douyin.com/") == true)
+            assertFalse(view.settings.userAgentString.contains("Mobile"))
+            assertTrue(view.settings.useWideViewPort)
+            assertTrue("抖音$mode 未显示登录选项", visible)
+            initialScale = view.scaleX
+            val frame = view.parent as View
+            if (mode == "网页登录") assertTrue(view.width * initialScale >= 2f * minOf(frame.width, frame.height))
+        }
+        // 网页的持续动画可能让主队列一直不空闲，直接等待视图缩放生效。
+        fun changeZoom(button: String, checkScale: (Float) -> Boolean) {
+            ui.tap(button, waitForIdle = false)
+            ui.waitUntil("抖音$button 未生效") {
+                var applied = false
+                inst.runOnMainSync {
+                    applied = checkScale(checkNotNull(findWebView(host.window.decorView)).scaleX)
+                }
+                applied
+            }
+        }
+        changeZoom("放大登录页") { it > initialScale }
+        changeZoom("定位登录区域") { it == initialScale }
+        changeZoom("缩小登录页") { it < initialScale }
+        ui.tap("返回")
+        ui.waitFor("登录")
+        inst.runOnMainSync {
+            assertTrue(host.window.attributes.flags and FLAG_SECURE != 0)
+        }
+        assertEquals(AccountStateKind.LOGGED_OUT, AccountStore.snapshot("douyin").state)
+        assertFalse(AccountStore.hasSavedFile(app, "douyin"))
+    }
+
+    @android.annotation.SuppressLint("SetJavaScriptEnabled")
+    @Test fun douyinIdentityCheckExpandsWithoutReloading() {
+        lateinit var frame: DouyinLoginFrame
+        lateinit var web: WebView
+        host = ui.show {
+            androidx.compose.ui.viewinterop.AndroidView(factory = { context ->
+                web = WebView(context).apply {
+                    settings.blockNetworkLoads = true
+                    settings.javaScriptEnabled = true
+                    settings.useWideViewPort = true
+                }
+                frame = DouyinLoginFrame(web, true)
+                frame.beginQr {}
+                // 离线合成页面，无登录请求、二维码数据或表单。
+                web.loadDataWithBaseURL("https://creator.douyin.com/", """
+                    <meta name="viewport" content="width=device-width,initial-scale=1">
+                    <div style="position:absolute;left:510px;top:300px;width:180px;text-align:center">扫码登录</div>
+                    <canvas width="180" height="180" style="position:absolute;left:510px;top:360px"></canvas>
+                """.trimIndent(), "text/html", "utf-8", "https://creator.douyin.com/")
+                frame
+            }, modifier = Modifier.sizeIn(maxWidth = 240.dp, maxHeight = 240.dp),
+                onReset = null, onRelease = { it.stop(); it.removeView(web); web.destroy() })
+        }
+        fun awaitMode(expected: DouyinLoginFrame.Mode) {
+            ui.waitUntil("未进入预期扫码状态 $expected") {
+                var ok = false
+                inst.runOnMainSync { ok = frame.mode == expected }
+                ok
+            }
+        }
+        awaitMode(DouyinLoginFrame.Mode.QR)
+        inst.runOnMainSync {
+            assertNotNull(web.clipBounds)
+            web.evaluateJavascript("document.body.appendChild(document.createElement('h2')).textContent='身份验证'", null)
+        }
+        awaitMode(DouyinLoginFrame.Mode.PAGE)
+        inst.runOnMainSync {
+            assertSame(frame, web.parent)
+            assertNull(web.clipBounds)
+            assertEquals(1f, web.alpha, 0f)
         }
     }
 
@@ -304,14 +419,39 @@ class AccountFlowTest {
     @Test fun qrSignInCanBeCancelledBeforeApproval() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("guestNetwork") == "true")
         open()
-        ui.tap("登录")
-        ui.tap("扫码登录")
-        ui.waitFor("哔哩哔哩扫码登录")
-        ui.waitFor("请使用哔哩哔哩客户端扫码")
-        ui.tap("取消")
-        ui.waitFor("登录")
-        SystemClock.sleep(3300)
-        assertEquals(AccountStateKind.LOGGED_OUT, AccountStore.snapshot("bilibili").state)
-        assertFalse(ui.has("哔哩哔哩扫码登录"))
+        for ((site, name) in listOf("bilibili" to "哔哩哔哩", "douyu" to "斗鱼", "huya" to "虎牙")) {
+            ui.scrollTo(name)
+            ui.tap(name)
+            ui.tap("扫码登录")
+            ui.waitFor("${name}扫码登录")
+            ui.waitFor("请使用${name}客户端扫码")
+            inst.runOnMainSync {
+                assertNull(findWebView(host.window.decorView))
+                assertEquals(0, host.window.attributes.flags and FLAG_SECURE)
+            }
+            if (site == "bilibili") {
+                // 用空白页面模拟切去扫码，跨过一次轮询再返回。
+                val monitor = inst.addMonitor(ComponentActivity::class.java.name, null, false)
+                inst.runOnMainSync { host.startActivity(Intent(host, ComponentActivity::class.java)) }
+                val scanner = checkNotNull(inst.waitForMonitorWithTimeout(monitor, 8_000L))
+                try {
+                    SystemClock.sleep(3_300)
+                } finally {
+                    inst.runOnMainSync { scanner.finish() }
+                }
+                ui.waitFor("${name}扫码登录")
+            }
+            ui.tap("取消")
+            ui.waitGone("${name}扫码登录")
+            ui.waitUntil("关闭扫码弹窗未恢复防截屏") {
+                var secured = false
+                inst.runOnMainSync { secured = host.window.attributes.flags and FLAG_SECURE != 0 }
+                secured
+            }
+            SystemClock.sleep(3300)
+            assertEquals(AccountStateKind.LOGGED_OUT, AccountStore.snapshot(site).state)
+            assertFalse(AccountStore.hasSavedFile(app, site))
+            assertFalse(ui.has("${name}扫码登录"))
+        }
     }
 }

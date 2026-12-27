@@ -75,7 +75,7 @@ impl SiteId {
     }
 
     pub const fn supports_native_qr(self) -> bool {
-        matches!(self, Self::Bilibili)
+        matches!(self, Self::Bilibili | Self::Douyu | Self::Huya)
     }
 }
 
@@ -567,8 +567,8 @@ mod tests {
             assert!(!site.display_name().is_empty());
         }
         assert!(SiteId::Bilibili.supports_native_qr());
-        assert!(!SiteId::Douyu.supports_native_qr());
-        assert!(!SiteId::Huya.supports_native_qr());
+        assert!(SiteId::Douyu.supports_native_qr());
+        assert!(SiteId::Huya.supports_native_qr());
         assert!(!SiteId::Douyin.supports_native_qr());
         assert_eq!(SiteId::parse("unknown"), None);
     }

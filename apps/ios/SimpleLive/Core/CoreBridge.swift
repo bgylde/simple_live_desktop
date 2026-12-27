@@ -100,16 +100,22 @@ public actor LibraryActor {
     private var handle: LiveLibrary?
     private var onLocalMutation: (@Sendable () -> Void)?
 
+    public static func resolveDatabasePath(in directory: URL) -> String {
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        // 先创建目录再解析符号链接，覆盖 iOS 真机 /var -> /private/var 及 LiveContainer 容器重定向。
+        // 仅解析父目录，不解析 library.db 文件本体，保留 SQLite SQLITE_OPEN_NOFOLLOW 保护。
+        var canonicalDir = directory.resolvingSymlinksInPath()
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? canonicalDir.setResourceValues(values)
+        return canonicalDir.appendingPathComponent("library.db").path
+    }
+
     public init() {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
         let dir = support.appendingPathComponent("SimpleLive", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        var mutableDir = dir
-        try? mutableDir.setResourceValues(values)
-        self.path = dir.appendingPathComponent("library.db").path
+        self.path = Self.resolveDatabasePath(in: dir)
     }
 
     public init(databasePath: String) {

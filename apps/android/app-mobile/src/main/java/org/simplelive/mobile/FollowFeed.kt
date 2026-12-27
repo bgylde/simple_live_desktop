@@ -76,8 +76,28 @@ private fun LiveLibrary.favorites() = buildList {
 }
 
 // 在主线程逐条记录结果。快速进房或切页会取消尚未完成的请求，已完成的房间无须重查。
-private const val REUSE_MS = 60_000L
-private data class RecentStatus(val status: FollowStatus, val until: Long)
+internal const val DEFAULT_FOLLOW_REFRESH_MINUTES = 10
+private const val RATE_LIMIT_REUSE_MS = 60_000L
+private data class RecentStatus(val status: FollowStatus, val updatedAt: Long)
+
+internal fun followAutoUpdateIntervalMs(enabled: Boolean, minutes: Int): Long? =
+    if (enabled) minutes.coerceIn(1, 1439) * 60_000L else null
+
+/** 自动更新关闭时切回前台沿用已有状态，仅手动刷新或未查过时查询；开启时在设定间隔内复用。 */
+internal fun shouldReuseFollowStatus(updatedAtMs: Long, nowMs: Long, autoUpdateIntervalMs: Long?): Boolean {
+    if (autoUpdateIntervalMs == null) return true
+    val age = nowMs - updatedAtMs
+    return age in 0 until autoUpdateIntervalMs
+}
+
+/** 计算距下一次自动更新的剩余等待时长，后台切回且缓存未过期时按剩余时间继续计时。 */
+internal fun nextFollowAutoUpdateDelayMs(
+    oldestUpdatedAtMs: Long?, nowMs: Long, intervalMs: Long, limitedUntilMs: Long = 0L,
+): Long {
+    val elapsed = oldestUpdatedAtMs?.let { nowMs - it } ?: 0L
+    val delayMs = (intervalMs - elapsed).coerceIn(1_000L, intervalMs)
+    return maxOf(delayMs, limitedUntilMs - nowMs)
+}
 private class RecentFollows {
     val rows = mutableMapOf<String, RecentStatus>()
     var limitedUntil = 0L
@@ -158,6 +178,17 @@ internal class FollowFeed(
 
     fun load() = load(reuseRecent = false)
 
+    private fun autoUpdateIntervalMs(): Long? = followAutoUpdateIntervalMs(
+        preferences.getBoolean("autoUpdateFollowEnable", true),
+        preferences.getInt("autoUpdateFollowDuration", DEFAULT_FOLLOW_REFRESH_MINUTES),
+    )
+
+    internal fun nextAutoUpdateDelayMs(nowMs: Long = SystemClock.elapsedRealtime()): Long? {
+        val intervalMs = autoUpdateIntervalMs() ?: return null
+        val oldestUpdatedAt = rooms.mapNotNull { recent.rows[it.memberId]?.updatedAt }.minOrNull()
+        return nextFollowAutoUpdateDelayMs(oldestUpdatedAt, nowMs, intervalMs, recent.limitedUntil)
+    }
+
     private fun load(reuseRecent: Boolean) {
         if (!active) return
         cancel()
@@ -181,9 +212,10 @@ internal class FollowFeed(
             val time = SystemClock.elapsedRealtime()
             recent.rows.keys.retainAll(byMember.keys)
             results.clear()
+            val intervalMs = autoUpdateIntervalMs()
             if (reuseRecent) for (row in rows) {
                 val cached = recent.rows[row.memberId] ?: continue
-                if (time < cached.until) results[row.key] = cached.status
+                if (shouldReuseFollowStatus(cached.updatedAt, time, intervalMs)) results[row.key] = cached.status
             }
             rooms = rows.sortedByDescending(::status)
             if (reuseRecent && time < recent.limitedUntil && rows.isNotEmpty()) {
@@ -228,7 +260,7 @@ internal class FollowFeed(
                                     ensureActive()
                                     when (failure) {
                                         is LiveException.RateLimited -> {
-                                            recent.limitedUntil = SystemClock.elapsedRealtime() + REUSE_MS
+                                            recent.limitedUntil = SystemClock.elapsedRealtime() + RATE_LIMIT_REUSE_MS
                                             error = failure.publicMessage()
                                             this@FollowFeed.cancel()
                                             return@worker
@@ -243,7 +275,7 @@ internal class FollowFeed(
                                 ensureActive()
                                 results[row.key] = value
                                 if (value == null) recent.rows.remove(row.memberId)
-                                else recent.rows[row.memberId] = RecentStatus(value, SystemClock.elapsedRealtime() + REUSE_MS)
+                                else recent.rows[row.memberId] = RecentStatus(value, SystemClock.elapsedRealtime())
                             }
                         } finally {
                             readers.remove(reader)
@@ -311,9 +343,9 @@ internal fun rememberFollowFeed(
         }
     }
     LaunchedEffect(feed, feed.active, feed.loading, feed.saving) {
-        if (feed.active && !feed.loading && !feed.saving && preferences.getBoolean("autoUpdateFollowEnable", true)) {
-            val minutes = preferences.getInt("autoUpdateFollowDuration", 10).coerceIn(1, 1439)
-            delay(minutes * 60_000L)
+        if (feed.active && !feed.loading && !feed.saving) {
+            val delayMs = feed.nextAutoUpdateDelayMs() ?: return@LaunchedEffect
+            delay(delayMs)
             feed.load()
         }
     }

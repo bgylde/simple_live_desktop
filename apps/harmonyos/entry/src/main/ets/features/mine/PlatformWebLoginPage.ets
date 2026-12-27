@@ -145,6 +145,13 @@ export struct PlatformWebLoginPage {
           controller: this.webController,
           incognitoMode: true,
         })
+          .onControllerAttached(() => {
+            const ua = this.config?.userAgent;
+            if (ua) {
+              this.webController.setCustomUserAgent(ua);
+            }
+          })
+          .zoomAccess(true)
           .javaScriptAccess(true)
           .domStorageAccess(true)
           .layoutWeight(1)

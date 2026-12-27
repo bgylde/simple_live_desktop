@@ -109,6 +109,7 @@ subprojects {
         androidComponents.onVariants { variant ->
             variant.sources.res!!.addStaticSourceDirectory(rootProject.file("shared/src/main/res").path)
             variant.sources.kotlin!!.addStaticSourceDirectory(rootProject.file("shared/src/main/java").path)
+            variant.sources.assets!!.addStaticSourceDirectory(rootProject.file("../../crates/simple_live_weblogin/assets").path)
             val name = variant.name
             val suffix = name.replaceFirstChar { it.uppercase() }
             val report = layout.buildDirectory.file("generated/$name.tsv").get().asFile

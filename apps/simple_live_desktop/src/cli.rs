@@ -11,7 +11,7 @@ const HELP: &str = concat!(
     "  --muted  本次启动静音\n",
     "  --metrics 新文件  首个播放窗口的性能记录\n",
     "  --offline  禁止网络访问\n",
-    "  --data-dir 目录\n",
+    "  --data-dir 目录  指定数据目录（在程序目录放置 data 文件夹或 .portable 文件可启用便携模式）\n",
     "  --import-uwp 数据库快照文件  导入后退出\n",
     "  --preview-uwp-settings settings.dat  预览可迁移的设置\n",
     "  --import-uwp-settings settings.dat  覆盖对应设置并合并屏蔽词后退出"

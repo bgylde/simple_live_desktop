@@ -25,7 +25,8 @@ export struct AccountsPage {
 
   @State private qrSide: number = 0;
   @State private qrModules: number[] = [];
-  @State private qrStatusText: string = '请使用哔哩哔哩 App 扫码';
+  @State private qrSite: string = '';
+  @State private qrStatusText: string = '';
   private qrReq: number = 0;
   private qrSession: number = 0;
   private qrPolling: boolean = false;
@@ -59,9 +60,22 @@ export struct AccountsPage {
     return AccountManager.shared().getSnapshot(site);
   }
 
-  private async startBiliQr(): Promise<void> {
+  private openQr(site: string): void {
+    try {
+      if (NativeBridge.accountWebConfig(site).nativeQr) {
+        this.startQr(site);
+      } else {
+        this.onOpenWebLogin(site, true);
+      }
+    } catch {
+      showToast(this.getUIContext(), '无法加载登录配置');
+    }
+  }
+
+  private async startQr(site: string): Promise<void> {
     this.stopQrLogin();
-    this.activeSheet = 'biliQr';
+    this.qrSite = site;
+    this.activeSheet = 'qr';
     this.sheetOpen = true;
     this.qrStatusText = '正在生成二维码…';
     this.qrSide = 0;
@@ -69,7 +83,7 @@ export struct AccountsPage {
     const req = NativeBridge.reqNew();
     this.qrReq = req;
     try {
-      const data = await NativeBridge.accountQrBegin(req, 'bilibili');
+      const data = await NativeBridge.accountQrBegin(req, site);
       if (this.qrReq !== req) {
         NativeBridge.releaseHandle(data.session);
         return;
@@ -77,15 +91,18 @@ export struct AccountsPage {
       this.qrSession = data.session;
       this.qrSide = data.side;
       this.qrModules = data.modules;
-      this.qrStatusText = '请使用哔哩哔哩 App 扫码';
+      this.qrStatusText = `请使用${getPlatformInfo(site)?.name ?? site} App 扫码`;
       this.qrPolling = true;
-      this.pollBiliQr(req, data.session);
+      this.pollQr(req, data.session);
     } catch {
-      this.qrStatusText = '获取二维码失败，请重试';
+      if (this.qrReq === req) {
+        this.stopQrLogin();
+        this.qrStatusText = '获取二维码失败，请刷新或改用网页登录';
+      }
     }
   }
 
-  private async pollBiliQr(req: number, session: number): Promise<void> {
+  private async pollQr(req: number, session: number): Promise<void> {
     while (this.qrPolling && this.qrReq === req && this.qrSession === session) {
       await new Promise<void>((resolve) => setTimeout(resolve, 2500));
       if (!this.qrPolling || this.qrReq !== req) {
@@ -93,6 +110,9 @@ export struct AccountsPage {
       }
       try {
         const status = await NativeBridge.accountQrPoll(req, session);
+        if (this.qrReq !== req || this.qrSession !== session) {
+          return;
+        }
         if (status === 'scanned') {
           this.qrStatusText = '已扫码，请在手机端确认登录';
         } else if (status === 'confirmed') {
@@ -101,16 +121,18 @@ export struct AccountsPage {
           this.sheetOpen = false;
           this.activeSheet = '';
           AccountManager.shared().refreshFromRust();
-          showToast(this.getUIContext(), '哔哩哔哩登录成功');
+          showToast(this.getUIContext(), `${getPlatformInfo(this.qrSite)?.name ?? this.qrSite}登录成功`);
           return;
         } else if (status === 'expired') {
           this.qrStatusText = '二维码已过期，请点击刷新';
-          this.qrPolling = false;
+          this.stopQrLogin();
           return;
         }
       } catch {
-        this.qrStatusText = '轮询异常，请重试';
-        this.qrPolling = false;
+        if (this.qrReq === req) {
+          this.stopQrLogin();
+          this.qrStatusText = '未完成登录，请刷新或改用网页登录';
+        }
         return;
       }
     }
@@ -118,6 +140,8 @@ export struct AccountsPage {
 
   private stopQrLogin(): void {
     this.qrPolling = false;
+    this.qrSide = 0;
+    this.qrModules = [];
     if (this.qrReq > 0) {
       NativeBridge.reqCancel(this.qrReq);
       NativeBridge.releaseHandle(this.qrReq);
@@ -160,15 +184,15 @@ export struct AccountsPage {
   }
 
   @Builder
-  BiliQrBuilder() {
+  QrBuilder() {
     Column({ space: 16 }) {
-      Text('哔哩哔哩扫码登录')
+      Text(`${getPlatformInfo(this.qrSite)?.name ?? this.qrSite}扫码登录`)
         .fontSize(18)
         .fontWeight(FontWeight.Bold)
         .fontColor($r('app.color.sl_text_primary'))
       if (this.qrSide > 0) {
         QrCodeCanvas({ side: this.qrSide, modules: this.qrModules, cardSize: 210 })
-      } else {
+      } else if (this.qrReq > 0) {
         Column() {
           LoadingProgress().width(38).height(38).color(AppSettings.shared().accentColor)
         }
@@ -190,7 +214,7 @@ export struct AccountsPage {
           .fontWeight(FontWeight.Medium)
           .backgroundColor(AppSettings.shared().accentColor)
           .fontColor('#FFFFFF')
-          .onClick(() => this.startBiliQr())
+          .onClick(() => this.startQr(this.qrSite))
         Button('关闭')
           .layoutWeight(1)
           .height(42)
@@ -276,8 +300,8 @@ export struct AccountsPage {
 
   @Builder
   ActiveSheetBuilder() {
-    if (this.activeSheet === 'biliQr') {
-      this.BiliQrBuilder()
+    if (this.activeSheet === 'qr') {
+      this.QrBuilder()
     } else if (this.activeSheet === 'cookie') {
       this.CookieSheetBuilder()
     }
@@ -354,7 +378,7 @@ export struct AccountsPage {
                     SymbolGlyph($r('sys.symbol.qrcode'))
                       .fontSize(14)
                       .fontColor(['#FFFFFF'])
-                    Text(p.id === 'bilibili' ? '扫码登录' : '官方扫码')
+                    Text('扫码登录')
                       .fontSize(12)
                       .fontWeight(FontWeight.Medium)
                       .fontColor('#FFFFFF')
@@ -364,13 +388,7 @@ export struct AccountsPage {
                 .borderRadius(18)
                 .layoutWeight(1)
                 .backgroundColor(AppSettings.shared().accentColor)
-                .onClick(() => {
-                  if (p.id === 'bilibili') {
-                    this.startBiliQr();
-                  } else {
-                    this.onOpenWebLogin(p.id, true);
-                  }
-                })
+                .onClick(() => this.openQr(p.id))
 
                 Button('网页登录')
                   .fontSize(12)

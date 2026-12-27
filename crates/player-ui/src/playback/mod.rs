@@ -10,6 +10,8 @@ mod info;
 #[cfg_attr(target_os = "macos", path = "../macos/mini.rs")]
 #[cfg_attr(target_os = "linux", path = "../linux/mini.rs")]
 mod mini;
+#[cfg(target_os = "macos")]
+mod power;
 mod session;
 #[cfg_attr(target_os = "macos", path = "../macos/video.rs")]
 #[cfg_attr(target_os = "linux", path = "../linux/video.rs")]
@@ -310,8 +312,25 @@ impl Playback {
             volume: self.options.volume.unwrap_or(60),
             playback: self,
             #[cfg(feature = "client")]
+            chat_polled_at: now,
+            #[cfg(feature = "client")]
             room: None,
+            #[cfg(target_os = "macos")]
+            awake: power::KeepAwake::default(),
+            #[cfg(target_os = "macos")]
+            _visibility: None,
         };
+        // 可见且正在播放时阻止空闲熄屏（macOS 的空闲锁屏由显示器休眠触发）。
+        #[cfg(target_os = "macos")]
+        {
+            player._visibility = Some(cx.observe_window_visibility(
+                window,
+                |player, _visibility, window, cx| {
+                    player.update_awake(window);
+                    cx.notify();
+                },
+            ));
+        }
         // 定时结束不依赖可见性或 GPU 刷新，SSH 验收也可使用。
         if let Some(seconds) = player.playback.options.seconds.take() {
             cx.spawn_in(window, async move |this, cx| {
@@ -476,7 +495,13 @@ struct Player {
     muted: bool,
     volume: u8,
     #[cfg(feature = "client")]
+    chat_polled_at: Instant,
+    #[cfg(feature = "client")]
     room: Option<client::Room>,
+    #[cfg(target_os = "macos")]
+    awake: power::KeepAwake,
+    #[cfg(target_os = "macos")]
+    _visibility: Option<gpui::Subscription>,
 }
 
 impl Player {
@@ -774,7 +799,18 @@ impl Player {
             .aria_value(format!("{volume}%"))
     }
 
+    #[cfg(target_os = "macos")]
+    fn update_awake(&mut self, window: &Window) {
+        let playing = !self.ended
+            && self.error.is_none()
+            && self.picture.is_some()
+            && !self.playback.state.paused.load(Ordering::Acquire);
+        self.awake.update(playing && window.is_visible());
+    }
+
     fn poll(&mut self, w: &mut Window, _cx: &mut Context<Self>) {
+        #[cfg(feature = "client")]
+        self.poll_chat(_cx);
         #[cfg(target_os = "linux")]
         if self
             .playback
@@ -856,6 +892,8 @@ impl Player {
             // 即使没有新视频帧，也要在下一次显示刷新时推进滚动弹幕。
             w.request_animation_frame();
         }
+        #[cfg(target_os = "macos")]
+        self.update_awake(w);
     }
 }
 

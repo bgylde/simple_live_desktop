@@ -391,4 +391,22 @@ class PlaybackRecoveryTest {
             classify(PlaybackException.ERROR_CODE_DECODING_FAILED))
         assertEquals(FailureStage.AUDIO_OUTPUT, classify(PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED).stage)
     }
+
+    @Test fun rejectedRedirectUsesRouteRejectedTerminalFaultAndSafeDetail() {
+        for (stage in listOf(FailureStage.OPEN, FailureStage.READ)) {
+            for (reason in listOf(FailureReason.UNSUPPORTED, FailureReason.INVALID_INPUT)) {
+                val issue = PlaybackIssue(stage, reason, detail = "redirect_domain")
+                assertEquals(Fault.ROUTE_REJECTED, issue.terminalFault)
+                val failure = PlaybackFailure(1, 1, 0, Backend.MEDIA3, reason, stage, "redirect_domain")
+                assertEquals("redirect_domain", failure.safeDetail)
+            }
+        }
+        assertEquals(Fault.FORMAT, unsupported.terminalFault)
+        assertEquals(Fault.FORMAT, PlaybackIssue(FailureStage.VIDEO_OUTPUT, FailureReason.UNSUPPORTED).terminalFault)
+        assertEquals(Fault.FORMAT, PlaybackIssue(FailureStage.OPEN, FailureReason.INVALID_INPUT,
+            detail = "redirect_domain?synthetic").terminalFault)
+        val unsafe = PlaybackFailure(1, 1, 0, Backend.MEDIA3, FailureReason.INVALID_INPUT,
+            FailureStage.OPEN, "redirect_domain?synthetic")
+        assertNull(unsafe.safeDetail)
+    }
 }

@@ -1,7 +1,9 @@
 package org.simplelive.mobile
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LibraryTest {
@@ -27,5 +29,35 @@ class LibraryTest {
         assertEquals("12:33", historyLabel("2026-12-20T12:33:59", today))
         assertEquals("12-19 23:59", historyLabel("2026-12-19 23:59:59.999", today))
         assertEquals("2025-12-20 12:33", historyLabel("2025-12-20T12:33:00", today))
+    }
+
+    @Test fun followAutoUpdateIntervalRespectsSwitchAndBoundsMinutes() {
+        assertNull(followAutoUpdateIntervalMs(enabled = false, minutes = 10))
+        assertEquals(60_000L, followAutoUpdateIntervalMs(enabled = true, minutes = 0))
+        assertEquals(600_000L, followAutoUpdateIntervalMs(enabled = true, minutes = 10))
+        assertEquals(1439 * 60_000L, followAutoUpdateIntervalMs(enabled = true, minutes = 2000))
+    }
+
+    @Test fun followStatusReuseFollowsAutoUpdateSettingInsteadOfFixedOneMinute() {
+        val intervalMs = 10 * 60_000L
+        assertTrue(shouldReuseFollowStatus(updatedAtMs = 1_000L, nowMs = 999_999_999L, autoUpdateIntervalMs = null))
+        assertTrue(shouldReuseFollowStatus(updatedAtMs = 10_000L, nowMs = 130_000L, autoUpdateIntervalMs = intervalMs))
+        assertTrue(shouldReuseFollowStatus(updatedAtMs = 10_000L, nowMs = 10_000L + intervalMs - 1, autoUpdateIntervalMs = intervalMs))
+        assertFalse(shouldReuseFollowStatus(updatedAtMs = 10_000L, nowMs = 10_000L + intervalMs, autoUpdateIntervalMs = intervalMs))
+        assertFalse(shouldReuseFollowStatus(updatedAtMs = 10_000L, nowMs = 9_999L, autoUpdateIntervalMs = intervalMs))
+    }
+
+    @Test fun followAutoUpdateDelayUsesRemainingTimeAndMinimumFloor() {
+        val intervalMs = 10 * 60_000L
+        assertEquals(intervalMs, nextFollowAutoUpdateDelayMs(null, nowMs = 120_000L, intervalMs = intervalMs))
+        assertEquals(8 * 60_000L, nextFollowAutoUpdateDelayMs(10_000L, nowMs = 130_000L, intervalMs = intervalMs))
+        assertEquals(1_000L, nextFollowAutoUpdateDelayMs(10_000L, nowMs = 10_000L + intervalMs - 200L, intervalMs = intervalMs))
+        assertEquals(1_000L, nextFollowAutoUpdateDelayMs(10_000L, nowMs = 10_000L + intervalMs + 30_000L, intervalMs = intervalMs))
+        assertEquals(intervalMs, nextFollowAutoUpdateDelayMs(50_000L, nowMs = 10_000L, intervalMs = intervalMs))
+    }
+
+    @Test fun expiredFollowStatusWaitsForRateLimitBeforeAutoRefresh() {
+        assertEquals(45_000L, nextFollowAutoUpdateDelayMs(0L, 75_000L, 60_000L, limitedUntilMs = 120_000L))
+        assertEquals(1_000L, nextFollowAutoUpdateDelayMs(0L, 120_000L, 60_000L, limitedUntilMs = 120_000L))
     }
 }

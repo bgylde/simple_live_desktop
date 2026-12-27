@@ -105,17 +105,17 @@ fn page(offset: usize, limit: usize) -> Result<[i64; 2]> {
     Ok([limit as i64, offset.try_into()?])
 }
 
-// macOS 的临时目录和 Android 的主用户目录可能使用系统链接，SQLite NOFOLLOW 会拒绝这些路径。
+// macOS、iOS 的系统路径和 Android 的主用户目录可能使用系统链接，SQLite NOFOLLOW 会拒绝这些路径。
 // 仅展开系统根目录别名，不解析调用方路径中的其他链接，包括数据库文件本身。
-#[cfg(any(target_os = "macos", target_os = "android"))]
-fn sqlite_path(path: &Path) -> std::path::PathBuf {
-    #[cfg(target_os = "macos")]
-    let aliases = [("/var", "/private/var"), ("/tmp", "/private/tmp")];
-    #[cfg(target_os = "android")]
-    let aliases = [("/data/user/0", "/data/data")];
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", test))]
+fn expand_system_alias(
+    path: &Path,
+    aliases: &[(&str, &str)],
+    canonicalize: impl Fn(&Path) -> std::io::Result<std::path::PathBuf>,
+) -> std::path::PathBuf {
     for (alias, real) in aliases {
         if let Ok(suffix) = path.strip_prefix(alias)
-            && fs::canonicalize(alias).is_ok_and(|p| p == Path::new(real))
+            && canonicalize(Path::new(alias)).is_ok_and(|p| p == Path::new(real))
         {
             return Path::new(real).join(suffix);
         }
@@ -123,7 +123,16 @@ fn sqlite_path(path: &Path) -> std::path::PathBuf {
     path.to_owned()
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
+fn sqlite_path(path: &Path) -> std::path::PathBuf {
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    let aliases = [("/var", "/private/var"), ("/tmp", "/private/tmp")];
+    #[cfg(target_os = "android")]
+    let aliases = [("/data/user/0", "/data/data")];
+    expand_system_alias(path, &aliases, |p| fs::canonicalize(p))
+}
+
+#[cfg(all(test, any(target_os = "macos", target_os = "ios")))]
 #[test]
 fn system_tmp_alias_does_not_allow_links_to_a_client_database() -> Result<()> {
     let dir = tempfile::Builder::new().tempdir_in("/tmp")?;
@@ -138,14 +147,61 @@ fn system_tmp_alias_does_not_allow_links_to_a_client_database() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn apple_system_alias_expands_var_and_tmp_only_when_canonical_matches() {
+    let aliases = [("/var", "/private/var"), ("/tmp", "/private/tmp")];
+    let apple_map = |p: &Path| match p.to_str() {
+        Some("/var") => Ok(std::path::PathBuf::from("/private/var")),
+        Some("/tmp") => Ok(std::path::PathBuf::from("/private/tmp")),
+        _ => Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
+    };
+    let mobile = Path::new(
+        "/var/mobile/Containers/Data/Application/UUID/Library/Application Support/SimpleLive/library.db",
+    );
+    assert_eq!(
+        expand_system_alias(mobile, &aliases, apple_map),
+        Path::new(
+            "/private/var/mobile/Containers/Data/Application/UUID/Library/Application Support/SimpleLive/library.db"
+        )
+    );
+    assert_eq!(
+        expand_system_alias(Path::new("/tmp/sl/library.db"), &aliases, apple_map),
+        Path::new("/private/tmp/sl/library.db")
+    );
+    let mismatch = |p: &Path| match p.to_str() {
+        Some("/var") => Ok(std::path::PathBuf::from("/other/var")),
+        _ => Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
+    };
+    assert_eq!(expand_system_alias(mobile, &aliases, mismatch), mobile);
+    let custom = Path::new("/custom/container/library.db");
+    assert_eq!(expand_system_alias(custom, &aliases, apple_map), custom);
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn open_rejects_symlink_database_and_parent_directory() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let real_dir = dir.path().join("real");
+    fs::create_dir(&real_dir)?;
+    let file = real_dir.join("client.db");
+    drop(Store::open(&file)?);
+    let db_link = real_dir.join("alias.db");
+    std::os::unix::fs::symlink(&file, &db_link)?;
+    assert!(Store::open(db_link).is_err());
+    let dir_link = dir.path().join("alias_dir");
+    std::os::unix::fs::symlink(&real_dir, &dir_link)?;
+    assert!(Store::open(dir_link.join("client.db")).is_err());
+    Ok(())
+}
+
 impl Store {
     /// 只允许新路径或本客户端创建的库。已存在的其他 SQLite 文件不会交给可写连接。
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
         ensure!(path.file_name().is_some(), "缺少客户端数据库文件名");
-        #[cfg(any(target_os = "macos", target_os = "android"))]
+        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
         let path = sqlite_path(path);
-        #[cfg(any(target_os = "macos", target_os = "android"))]
+        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
         let path = path.as_path();
         if path.try_exists()? {
             let mut header = [0; 72];

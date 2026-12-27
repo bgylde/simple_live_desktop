@@ -69,8 +69,11 @@ private fun snapshotLabel(snapshot: AccountSnapshot): String = when (snapshot.st
 private class AccountPanel(private val app: MobileApp) {
     private val requests = RequestSlot()
     private val main = Handler(Looper.getMainLooper())
-    private val poll = Runnable { checkCode() }
     private var resumed = false
+    private var pollOnResume = false
+    private val poll = Runnable {
+        if (resumed) checkCode() else pollOnResume = true
+    }
     private val active get() = resumed && app.session == null
 
     var snapshots by mutableStateOf(AccountStore.snapshots())
@@ -99,13 +102,18 @@ private class AccountPanel(private val app: MobileApp) {
         resumed = true
         AccountStore.addListener(listener)
         AccountStore.retryPending(app)
+        if (pollOnResume) {
+            pollOnResume = false
+            checkCode()
+        }
     }
 
-    fun pause() {
+    fun pause(keepQr: Boolean = false) {
         resumed = false
         AccountStore.removeListener(listener)
         prompt = null
-        finish("")
+        // 切去扫码时保留会话，取消进行中的轮询会让二维码失效。
+        if (!keepQr || qrCode == null) finish("")
     }
 
     private fun submit(message: String, work: () -> Unit) {
@@ -117,6 +125,7 @@ private class AccountPanel(private val app: MobileApp) {
 
     private fun finish(message: String) {
         main.removeCallbacks(poll)
+        pollOnResume = false
         requests.cancel()
         qrCode?.clear()
         qrCode = null
@@ -129,6 +138,8 @@ private class AccountPanel(private val app: MobileApp) {
         if (error is LiveException.RateLimited) limited = true
         finish(
             when (error) {
+                is LiveException.Cancelled -> "已取消登录"
+                is LiveException.Forbidden -> "平台限制访问或需要额外验证，可尝试网页登录"
                 is LiveException.Expired -> "登录已失效，请重新登录"
                 is LiveException.InvalidInput -> "Cookie 缺少必需字段或格式有误"
                 is LiveException.Malformed -> "无法核验账号，请检查登录信息"
@@ -168,8 +179,7 @@ private class AccountPanel(private val app: MobileApp) {
     }
 
     fun beginQr(site: String) {
-        val cfg = runCatching { accountWebConfig(site) }.getOrNull()
-        if (cfg == null || !cfg.nativeQr) {
+        if (!AccountStore.supportsNativeQr(site)) {
             openWeb(site, qrMode = true)
             return
         }
@@ -230,7 +240,7 @@ private class AccountPanel(private val app: MobileApp) {
             work = { req -> AccountStore.pollQr(app, req, current.session, site) },
             failed = ::failed,
         ) { result ->
-            if (!active || current !== qrCode) return@run
+            if (current !== qrCode) return@run
             when (result) {
                 QrPollStatus.WAITING, QrPollStatus.SCANNED -> {
                     if (result == QrPollStatus.SCANNED) status = "已扫码，请在手机上确认登录"
@@ -246,24 +256,46 @@ private class AccountPanel(private val app: MobileApp) {
     }
 }
 
+internal fun shouldProtectAccountWindow(
+    webSite: String?,
+    webQrMode: Boolean,
+    showingNativeQr: Boolean,
+): Boolean {
+    if (showingNativeQr) return false
+    if (webSite != null && (webQrMode || webSite == "douyin")) return false
+    return true
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun Accounts(app: MobileApp, back: () -> Unit) {
     val host = checkNotNull(LocalActivity.current)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val account = remember(app) { AccountPanel(app) }
-    DisposableEffect(host, lifecycle, account) {
-        val protect = host.window.attributes.flags and FLAG_SECURE == 0
-        if (protect) host.window.addFlags(FLAG_SECURE)
+    val initiallySecure = remember(host) { host.window.attributes.flags and FLAG_SECURE != 0 }
+    val protectWindow = shouldProtectAccountWindow(
+        webSite = account.web?.site,
+        webQrMode = account.web?.qrMode == true,
+        showingNativeQr = account.qrCode != null,
+    )
+    DisposableEffect(lifecycle, account) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) account.resume()
-            if (event == Lifecycle.Event.ON_PAUSE) account.pause()
+            if (event == Lifecycle.Event.ON_PAUSE) account.pause(keepQr = true)
         }
         lifecycle.addObserver(observer)
         onDispose {
             lifecycle.removeObserver(observer)
             account.pause()
-            if (protect) host.window.clearFlags(FLAG_SECURE)
+        }
+    }
+    DisposableEffect(host, initiallySecure, protectWindow) {
+        if (!initiallySecure) {
+            if (protectWindow) host.window.addFlags(FLAG_SECURE)
+            else host.window.clearFlags(FLAG_SECURE)
+        }
+        onDispose {
+            if (!initiallySecure) host.window.clearFlags(FLAG_SECURE)
         }
     }
     account.web?.let { state ->
@@ -389,8 +421,7 @@ internal fun Accounts(app: MobileApp, back: () -> Unit) {
                                 MenuLink(
                                     Icons.Outlined.QrCode,
                                     "扫码登录",
-                                    if (current.site == "bilibili") "使用${title}客户端扫描二维码"
-                                    else "打开${title}官方登录页扫码",
+                                    "使用${title}客户端扫描二维码",
                                 ) {
                                     dismiss()
                                     account.beginQr(current.site)
@@ -428,7 +459,7 @@ internal fun Accounts(app: MobileApp, back: () -> Unit) {
     account.qrCode?.let { qr ->
         val title = account.qrSite?.let(::platformTitle).orEmpty()
         AlertDialog(
-            properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
+            properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOff),
             onDismissRequest = account::cancel,
             title = { Text("${title}扫码登录") },
             text = {

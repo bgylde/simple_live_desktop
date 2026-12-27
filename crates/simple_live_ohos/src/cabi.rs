@@ -952,6 +952,7 @@ fn dispatch(method: &str, p: &Value) -> RpcResult {
             let cfg = account_web_config(req_str(p, "site")?).map_err(RpcErr::live)?;
             Ok(json!({
                 "site": cfg.site,
+                "userAgent": cfg.user_agent,
                 "loginUrl": cfg.login_url,
                 "qrLoginUrl": cfg.qr_login_url,
                 "allowedHosts": cfg.allowed_hosts,

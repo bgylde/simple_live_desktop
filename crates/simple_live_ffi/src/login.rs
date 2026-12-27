@@ -409,8 +409,7 @@ pub fn account_web_config(site: String) -> Result<WebLoginConfig, LiveError> {
     let spec = site_id.web_login_spec();
     Ok(WebLoginConfig {
         site: site_id.as_str().to_owned(),
-        user_agent: (site_id == SiteId::Douyu)
-            .then(|| simple_live_sites::Douyu::WEB_USER_AGENT.to_owned()),
+        user_agent: spec.user_agent.map(str::to_owned),
         login_url: spec.login_url.to_owned(),
         qr_login_url: spec.qr_login_url.to_owned(),
         allowed_hosts: spec.allowed_hosts.iter().map(|&s| s.to_owned()).collect(),
@@ -565,14 +564,11 @@ impl SiteRequest {
         Ok(snapshot_from_state(site_id, HUB.state(site_id)))
     }
 
-    /// 发起原生扫码登录（当前仅哔哩哔哩支持；其他平台返回 `Unsupported`）。
+    /// 按站点发起原生扫码登录，保留旧版 B 站专用接口。
     pub fn account_qr_begin(&self, site: String) -> Result<QrCodeData, LiveError> {
         check(&self.cancel)?;
         let site_id = parse_site(&site)?;
-        if !site_id.supports_native_qr() {
-            return Err(LiveError::Unsupported);
-        }
-        let qr = QrLogin::create(&self.cancel)?;
+        let qr = QrLogin::for_site(site_id, &self.cancel)?;
         let (side, modules) = qr_matrix(qr.qr_url().as_bytes())?;
         check(&self.cancel)?;
         Ok(QrCodeData {
@@ -771,12 +767,12 @@ mod tests {
         for site in ["bilibili", "douyu", "huya", "douyin"] {
             let cfg = account_web_config(site.into()).unwrap();
             assert_eq!(cfg.site, site);
-            assert_eq!(cfg.user_agent.is_some(), site == "douyu");
+            assert_eq!(cfg.user_agent.is_some(), site != "bilibili");
             assert!(cfg.login_url.starts_with("https://"));
             assert!(!cfg.allowed_hosts.is_empty());
             assert!(!cfg.cookie_urls.is_empty());
             assert!(!cfg.required_cookies.is_empty());
-            assert_eq!(cfg.native_qr, site == "bilibili");
+            assert_eq!(cfg.native_qr, site != "douyin");
             assert!(!account_validate_cookies(site.into(), "foo=bar".into()));
         }
         assert!(account_validate_cookies(
@@ -794,7 +790,7 @@ mod tests {
 
         let req = SiteRequest::new();
         assert!(matches!(
-            req.account_qr_begin("douyu".into()),
+            req.account_qr_begin("douyin".into()),
             Err(LiveError::Unsupported)
         ));
 

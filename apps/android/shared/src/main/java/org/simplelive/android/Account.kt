@@ -56,7 +56,7 @@ private fun snapshotSummary(snapshot: AccountSnapshot): String = when (snapshot.
     AccountStateKind.STORAGE_UNAVAILABLE -> "无法访问安全存储"
 }
 
-/** TV 端统一四平台账号弹窗：自动加密保存与启动验证、B 站原生扫码、全平台 Cookie 登录。 */
+/** TV 端统一四平台账号弹窗：自动加密保存与启动验证、按平台提供原生扫码、全平台 Cookie 登录。 */
 internal class Account(private val activity: Activity, private val logo: Int = 0) {
     private val panelColor = 0xff101e30.toInt()
     private val accent = 0xff74d8ff.toInt()
@@ -200,7 +200,7 @@ internal class Account(private val activity: Activity, private val logo: Int = 0
         heading.text = "${siteLabel(site)}账号"
         status.text = message ?: snapshotSummary(snap)
         val options = buildList {
-            if (site == "bilibili") {
+            if (AccountStore.supportsNativeQr(site)) {
                 add("扫码登录" to { beginQr(site) })
             }
             add("Cookie 登录" to { promptCookie(site) })

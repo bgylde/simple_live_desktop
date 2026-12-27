@@ -61,7 +61,10 @@ internal class Diagnostics(private val app: MobileApp) {
             if (state.audioOnly) append(" AUDIO_ONLY")
             state.media.backend?.let { append(" backend=${it.name}") }
             state.media.hevcDecoder?.let { append(" hevc=${it.name}") }
-            recovery.lastFailure?.let { append(" failure=${it.stage.name}/${it.reason.name}") }
+            recovery.lastFailure?.let { failure ->
+                append(" failure=${failure.stage.name}/${failure.reason.name}")
+                failure.safeDetail?.let { detail -> append("/$detail") }
+            }
         })
     }
 

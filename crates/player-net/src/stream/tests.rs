@@ -464,3 +464,24 @@ fn site_redirects_require_public_https_and_explicit_opt_in() {
         .is_err()
     );
 }
+
+#[test]
+fn rejected_dns_error_preserves_redirect_domain_classification() {
+    struct RejectDns;
+    impl reqwest::dns::Resolve for RejectDns {
+        fn resolve(&self, _: reqwest::dns::Name) -> reqwest::dns::Resolving {
+            Box::pin(async {
+                Err(Box::new(NetError::rejected_address())
+                    as Box<dyn std::error::Error + Send + Sync>)
+            })
+        }
+    }
+    let source = LiveStream::parse("https://fixture.invalid/live.flv").unwrap();
+    let client = Client::builder().dns_resolver(Arc::new(RejectDns));
+    let err = Stream::connect(&source, Arc::default(), Instant::now() + OPEN, client)
+        .err()
+        .unwrap();
+    assert_eq!(err.kind(), "invalid_input");
+    assert_eq!(err.code(), None);
+    assert_eq!(err.redirect_reason(), Some("redirect_domain"));
+}

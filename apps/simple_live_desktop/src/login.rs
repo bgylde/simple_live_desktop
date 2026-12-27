@@ -852,11 +852,11 @@ impl Home {
         cx.spawn(async move |this, cx| {
             let stop = token.clone();
             let result = match kind {
-                OpKind::Qr if site == SiteId::Bilibili => {
+                OpKind::Qr if site.supports_native_qr() => {
                     let start = cx
                         .background_executor()
                         .spawn(async move {
-                            let qr = QrLogin::create(&stop)?;
+                            let qr = QrLogin::for_site(site, &stop)?;
                             Ok::<_, AccountError>((matrix(qr.qr_url())?, qr))
                         })
                         .await;
@@ -868,7 +868,8 @@ impl Home {
                             if this
                                 .update(cx, |h, cx| {
                                     h.account.qr = Some((site, frame));
-                                    h.account.status[idx] = "请使用哔哩哔哩客户端扫码并确认".into();
+                                    h.account.status[idx] =
+                                        format!("请使用{}客户端扫码并确认", site.display_name());
                                     h.reveal_account();
                                     cx.notify();
                                 })
@@ -996,6 +997,18 @@ impl Home {
                     }
                     Err(AccountError::Cancelled) => {
                         h.account.status[idx] = "已取消".into();
+                    }
+                    Err(AccountError::Expired)
+                        if kind == OpKind::Qr && site.supports_native_qr() =>
+                    {
+                        h.account.status[idx] = "二维码已失效，请点击「扫码登录」重新获取".into();
+                    }
+                    Err(
+                        AccountError::Forbidden
+                        | AccountError::Malformed
+                        | AccountError::Incomplete,
+                    ) if kind == OpKind::Qr && site.supports_native_qr() => {
+                        h.account.status[idx] = "暂时无法完成扫码，请改用「网页登录」".into();
                     }
                     Err(err) => {
                         if kind == OpKind::Verify {

@@ -64,6 +64,14 @@ impl NetError {
         }
     }
 
+    pub(crate) const fn rejected_address() -> Self {
+        Self {
+            kind: "invalid_input",
+            code: None,
+            redirect: Some(Reject::Domain),
+        }
+    }
+
     pub fn kind(self) -> &'static str {
         self.kind
     }

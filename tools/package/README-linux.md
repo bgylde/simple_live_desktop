@@ -1,6 +1,8 @@
 # Simple Live · Linux x86_64
 
-使用 Debian 安装包时，从应用菜单启动 Simple Live，或在终端运行 `simple_live_desktop`。使用便携包时，完整解压后在解压目录运行 `./simple_live_desktop`。请保留同目录下的 `lib/`。两种方式都将用户数据保存到 `$XDG_DATA_HOME/simple_live_desktop`，默认位置是 `~/.local/share/simple_live_desktop`。
+使用 Debian 安装包时，从应用菜单启动 Simple Live，或在终端运行 `simple_live_desktop`。使用便携包时，完整解压后在解压目录运行 `./simple_live_desktop`。请保留同目录下的 `lib/`。两种方式默认都将用户数据保存到 `$XDG_DATA_HOME/simple_live_desktop`，默认位置是 `~/.local/share/simple_live_desktop`。
+
+如需启用便携模式，请在程序目录新建 `data` 文件夹或空文件 `.portable`，数据库与配置文件将保存在程序目录下的 `data` 中。账号与 WebDAV 凭据主密钥仍由本机 Secret Service 密钥环保护，跨电脑拷贝目录时收藏、历史与设置会保留，账号与 WebDAV 密码需在新机器重新登录。
 
 桌面需要 Wayland 或 X11、可用的 Vulkan 或 OpenGL 驱动、中文字体和 PulseAudio 兼容服务。请安装适用于显卡的解码驱动并检查设备访问权限。按 **I** 查看实际解码器。如果硬解不可用，自动模式可回退到软件解码。保存登录状态和使用 WebDAV 凭据需要已解锁的 Secret Service 密钥环。
 

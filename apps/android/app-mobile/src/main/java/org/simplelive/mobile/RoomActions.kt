@@ -110,7 +110,10 @@ internal fun playbackSummary(session: RoomSession): String = buildString {
     appendLine("接收数据　${state.receivedBytes / 1024} KiB")
     val recovery = state.recovery
     append("重试 ${recovery.automaticRetries} 次　换线 ${recovery.sourceFallbacks} 次　降档 ${recovery.qualityFallbacks} 次")
-    recovery.lastFailure?.let { append("\n最近故障　${it.stage.name} / ${it.reason.name}") }
+    recovery.lastFailure?.let { failure ->
+        append("\n最近故障　${failure.stage.name} / ${failure.reason.name}")
+        failure.safeDetail?.let { detail -> append(" / $detail") }
+    }
 }
 
 /** Android 10 起只写入本次新建的图片，不申请历史照片或整个存储的访问权限。 */
