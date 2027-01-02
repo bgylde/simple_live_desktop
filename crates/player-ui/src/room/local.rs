@@ -80,6 +80,9 @@ impl Counts {
 #[derive(Default, Clone)]
 struct Timeline {
     previous: Option<i64>,
+    // 记录近期小幅回退（如 FLV CTS=0 B 帧重排）前的高水位 PTS 与已虚加时长，
+    // 避免下一帧越过高水位时将回退差值二次累加导致 0.5x 慢放。
+    reorder_anchor: Option<(i64, i64)>,
     estimated: bool,
     due: i64,
     duration: i64,
@@ -109,6 +112,14 @@ impl Timeline {
     fn step(&self, pts: Option<i64>) -> Option<i64> {
         match (self.previous, pts) {
             (Some(old), Some(new)) => {
+                if let Some((high, added)) = self.reorder_anchor
+                    && new >= high
+                {
+                    let delta = new.saturating_sub(high);
+                    if delta <= 500_000 {
+                        return Some(delta.saturating_sub(added).max(0));
+                    }
+                }
                 let delta = new.saturating_sub(old);
                 (0..=1_000_000).contains(&delta).then_some(delta)
             }
@@ -153,6 +164,31 @@ impl Timeline {
         let step = self.step(pts);
         self.reanchors += u64::from(step.is_none());
         let delta = step.unwrap_or(self.duration);
+        match (self.previous, pts) {
+            (Some(old), Some(new)) if new < old => {
+                let back = old.saturating_sub(new);
+                if back <= 500_000 {
+                    let (high, added) = self.reorder_anchor.unwrap_or((old, 0));
+                    self.reorder_anchor = Some((high.max(old), added.saturating_add(delta)));
+                } else {
+                    self.reorder_anchor = None;
+                }
+            }
+            (_, Some(new)) => {
+                if let Some((high, added)) = self.reorder_anchor {
+                    if new >= high {
+                        self.reorder_anchor = None;
+                    } else if high.saturating_sub(new) <= 500_000 {
+                        self.reorder_anchor = Some((high, added.saturating_add(delta)));
+                    } else {
+                        self.reorder_anchor = None;
+                    }
+                }
+            }
+            _ => {
+                self.reorder_anchor = None;
+            }
+        }
         // 短时间内帧率可高于标称值。只让连续、有效的 PTS 影响额外检查次数。
         let sample = step
             .filter(|d| pts.is_some() && self.previous.is_some() && (8_000..=40_000).contains(d));
@@ -614,7 +650,7 @@ impl Playback {
         let Some(mut now) = now else {
             return Ok(None);
         };
-        for _ in 0..2 {
+        for _ in 0..6 {
             if self.pending.is_none() || !self.clock.late(now) {
                 break;
             }

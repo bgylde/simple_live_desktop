@@ -4,8 +4,9 @@ use reqwest::Url;
 use serde_json::{Value, json};
 
 pub(super) fn qualities(stream: &Value) -> SiteResult<Vec<Quality>> {
+    let entries = array(&stream["vMultiStreamInfo"])?;
     let mut result = Vec::new();
-    for entry in array(&stream["vMultiStreamInfo"])?.iter().take(32) {
+    for entry in entries.iter().take(32) {
         if number(&entry["iCodecType"]) != Some(0) {
             continue;
         }
@@ -24,6 +25,16 @@ pub(super) fn qualities(stream: &Value) -> SiteResult<Vec<Quality>> {
         }
     }
     if result.is_empty() {
+        // 仅在站点未返回任何码率列表时回退默认原画，避免把仅含 HDR 的房间误当作普通档。
+        let has_lines = stream["data"][0]["gameStreamInfoList"]
+            .as_array()
+            .is_some_and(|list| !list.is_empty());
+        if entries.is_empty() && has_lines {
+            return Ok(vec![Quality {
+                id: "0".into(),
+                label: "原画".into(),
+            }]);
+        }
         Err(SiteError::Unsupported)
     } else {
         Ok(result)
@@ -72,15 +83,21 @@ fn source(line: &Value, ratio: &str, index: usize) -> SiteResult<Source> {
     let mut parsed = Url::parse(&url).map_err(|_| SiteError::Malformed)?;
     let mut expiry = None;
     let mut signed = false;
+    let mut existing_ratio = false;
     for (k, v) in parsed.query_pairs() {
         match k.as_ref() {
             "wsTime" => {
                 expiry = Some(u64::from_str_radix(&v, 16).map_err(|_| SiteError::Malformed)?)
             }
             "wsSecret" => signed = !v.is_empty(),
-            "ratio" => return Err(SiteError::Unsupported),
+            "ratio" => existing_ratio = true,
             _ => {}
         }
+    }
+    if existing_ratio && parsed.query_pairs().any(|(k, _)| k == "seqid") {
+        // 已展开且硬编码了 ratio 的地址不强行覆盖签名，保留原样兼容。
+    } else if existing_ratio && !parsed.query_pairs().any(|(k, _)| k == "fm") {
+        return Err(SiteError::Unsupported);
     }
     if !signed || expiry.is_none() {
         return Err(SiteError::Forbidden);
@@ -117,8 +134,15 @@ fn source(line: &Value, ratio: &str, index: usize) -> SiteResult<Source> {
         "expires_at":expiry,
     });
     let stream = http::media_stream(&data)?;
+    let cdn = line["sCdnType"]
+        .as_str()
+        .filter(|s| !s.is_empty() && s.len() <= 8 && s.bytes().all(|b| b.is_ascii_alphanumeric()));
+    let label = match cdn {
+        Some(cdn) => format!("线路 {index} ({cdn})"),
+        None => format!("线路 {index}"),
+    };
     Ok(Source {
-        label: format!("线路 {index}"),
+        label,
         stream,
         video_codec,
     })
@@ -129,27 +153,33 @@ pub(super) fn sources(stream: &Value, quality: &Quality) -> SiteResult<Vec<Sourc
         return Err(SiteError::Unsupported);
     }
     let mut sources = Vec::new();
-    let mut reason = SiteError::Unsupported;
+    let mut reason: Option<SiteError> = None;
     let mut lines: Vec<_> = array(&stream["data"][0]["gameStreamInfoList"])?
         .iter()
         .take(16)
         .collect();
-    // 保持直连优先，所有线路沿用相同的公网 CDN 调度规则。
+    // 优先使用稳定低抖动的 TX / AL 线路，HS 置后作为备选。
     lines.sort_by_key(|line| match line["sCdnType"].as_str() {
-        Some("HS") => 0,
-        Some("TX") => 1,
-        Some("AL") => 3,
-        _ => 2,
+        Some("TX") => 0,
+        Some("AL") => 1,
+        Some("HS") => 2,
+        _ => 3,
     });
     for entry in lines {
         match source(entry, &quality.id, sources.len() + 1) {
             Ok(item) => sources.push(item),
-            Err(err) if reason != SiteError::Expired && err != SiteError::Malformed => reason = err,
-            Err(_) => {}
+            Err(err) => {
+                if err == SiteError::Expired
+                    || (reason != Some(SiteError::Expired)
+                        && (reason.is_none() || err != SiteError::Malformed))
+                {
+                    reason = Some(err);
+                }
+            }
         }
     }
     if sources.is_empty() {
-        Err(reason)
+        Err(reason.unwrap_or(SiteError::Unsupported))
     } else {
         Ok(sources)
     }

@@ -317,15 +317,15 @@ fn aggregate_budget_is_shared_between_tracks() {
     let mut q = State::default();
     assert!(q.admit(0, item(MAX_BYTES - 1, -500)).is_ok());
     assert!(q.admit(1, item(2, 0)).is_err());
-    assert!(q.admit(1, item(1, 1_999_501)).is_err());
-    assert!(q.admit(1, item(1, 1_999_500)).is_ok());
+    assert!(q.admit(1, item(1, MAX_SPAN_US as i64 - 499)).is_err());
+    assert!(q.admit(1, item(1, MAX_SPAN_US as i64 - 500)).is_ok());
     assert_eq!(q.stats.peak_bytes, MAX_BYTES);
     assert_eq!(q.stats.peak_span_us, MAX_SPAN_US);
     drop(q.take(0));
     for n in 1..MAX_PACKETS {
-        assert!(q.admit(n % 2, item(1, 2_000_000)).is_ok());
+        assert!(q.admit(n % 2, item(1, MAX_SPAN_US as i64)).is_ok());
     }
-    assert!(q.admit(1, item(1, 2_000_000)).is_err());
+    assert!(q.admit(1, item(1, MAX_SPAN_US as i64)).is_err());
     assert_eq!(q.stats.peak_packets, MAX_PACKETS);
     for lane in 0..=1 {
         while q.take(lane).is_some() {}

@@ -290,7 +290,8 @@ impl<B: Backend, F: FnMut(B::Output) -> bool> Decoder<Video<B, F>> {
             }
             check("decode", av::avcodec_parameters_to_context(codec.0, par))?;
             (*codec.0).pkt_timebase = timing.time_base;
-            (*codec.0).thread_count = 2;
+            (*codec.0).thread_count = std::thread::available_parallelism()
+                .map_or(2, |n| n.get().clamp(2, 4)) as i32;
             (*codec.0).max_pixels = 4096 * 2304;
             (*codec.0).apply_cropping = 1;
             (*codec.0).err_recognition |= av::AV_EF_EXPLODE;

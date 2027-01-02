@@ -14,7 +14,8 @@ use std::{
     time::Duration,
 };
 
-const BLOCKS: usize = 12;
+// 直播缓冲由 120ms 提高到 320ms，降低 CDN 突发分包抖动引发的频繁 WASAPI 启停。
+const BLOCKS: usize = 32;
 
 struct Block {
     data: Box<[f32]>,
@@ -142,13 +143,15 @@ impl Producer {
             .origin
             .get_or_insert(pts)
             .saturating_add(micros(self.frames, rate));
-        // 保留 2 ms 容器舍入容差。仅有正向且不超过 50 ms 的直播间隙可连续输出。
-        // 按累计采样数取整，后续间隙相对同一个原点计算，避免逐段舍入误差累积。
+        // 保留 2 ms 容器舍入容差。直播允许正向 80ms 补静音与负向 40ms 轻微抖动连续输出，
+        // 避免手机户外推流的毫秒级抖动频繁触发 WASAPI Stop/Reset 冻结画面。
         let delta = pts.saturating_sub(expected);
         let mut gap = 0;
-        if live && (2_001..=50_000).contains(&delta) {
+        let max_forward = if live { 80_000 } else { 2_000 };
+        let max_backward = if live { -40_000 } else { -2_000 };
+        if live && (2_001..=max_forward).contains(&delta) {
             gap = ((delta * i64::from(rate) + 500_000) / 1_000_000) as usize;
-        } else if pts.abs_diff(expected) > 2_000 {
+        } else if delta > max_forward || delta < max_backward {
             self.flush();
             self.origin = Some(pts);
             self.frames = 0;
@@ -330,18 +333,18 @@ mod tests {
         assert_eq!(pair, [600. / 2048., -0.5]);
         assert!(!c.trim_before(i64::MAX, &here));
         assert_eq!(c.buffered(), 0);
-        assert_eq!(c.ring.spare.len(), 12);
+        assert_eq!(c.ring.spare.len(), BLOCKS);
     }
 
     #[test]
     fn inspecting_a_short_head_must_not_hide_a_full_recovery_queue() {
         let (mut p, mut c) = queue(None);
         // 连续的小段由容器 PTS 跳变分隔，预缓冲不能等到 60 ms 才归还第一块。
-        for n in 0..12 {
-            assert!(p.push_live(n * 100_000, &[0.25; 192]));
+        for n in 0..BLOCKS {
+            assert!(p.push_live(n as i64 * 100_000, &[0.25; 192]));
         }
         p.flush();
-        assert_eq!(c.buffered(), 12 * 96);
+        assert_eq!(c.buffered(), BLOCKS * 96);
         assert!(c.full());
         assert_eq!(c.head(), Some(0));
         assert!(p.ring.spare.is_empty());
@@ -374,16 +377,17 @@ mod tests {
     fn live_gap_is_bounded_and_does_not_change_file_timing() {
         for (live, delta, planned, jump) in [
             (true, 2000, 0, false),
-            (true, 50_000, 2400, false),
-            (true, 50_001, 0, true),
-            (true, -3000, 0, true),
+            (true, -5_000, 0, false),
+            (true, 80_000, 3840, false),
+            (true, 80_001, 0, true),
+            (true, -40_001, 0, true),
             (false, 11_000, 0, true),
         ] {
             let (mut p, mut c) = queue(None);
             assert!(p.write(0, &[1.; 480], live));
             assert!(p.write(5_000 + delta, &[1.; 480], live));
             p.flush();
-            let mut out = [1.; 5760];
+            let mut out = [1.; 9600];
             let fill = c.fill(&mut out, 1., 0, &thread::current());
             assert_eq!((c.gap_frames(), fill.discontinuity), (planned, jump));
             assert_eq!(fill.frames, if jump { 240 } else { 480 + planned as usize });
@@ -432,12 +436,12 @@ mod tests {
     #[test]
     fn bounded_producer_can_be_cancelled() {
         let (mut p, c) = queue(None);
-        for i in 0..12 {
-            p.push(i * 10_000, &[1.; 960]);
+        for i in 0..BLOCKS {
+            p.push(i as i64 * 10_000, &[1.; 960]);
         }
-        assert_eq!(c.buffered(), 5760);
+        assert_eq!(c.buffered(), BLOCKS * 480);
         let stop = p.stop.clone();
-        let handle = thread::spawn(move || p.push(120_000, &[1.; 960]));
+        let handle = thread::spawn(move || p.push(BLOCKS as i64 * 10_000, &[1.; 960]));
         stop.store(true, Release);
         handle.thread().unpark();
         assert!(!handle.join().unwrap());

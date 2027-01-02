@@ -12,9 +12,9 @@ use std::{
 };
 
 pub(super) const MAX_BYTES: usize = 8 * 1024 * 1024;
-const MAX_PACKETS: usize = 256;
-const MAX_SPAN_US: u64 = 2_000_000;
-const BACKPRESSURE: Duration = Duration::from_secs(2);
+const MAX_PACKETS: usize = 512;
+const MAX_SPAN_US: u64 = 3_000_000;
+const BACKPRESSURE: Duration = Duration::from_secs(3);
 const POLL_CANCEL: Duration = Duration::from_millis(20);
 const STARTUP_SYNC_LIMIT: Duration = Duration::from_secs(5);
 

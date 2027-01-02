@@ -104,6 +104,19 @@ fn broken_and_stale_pages_do_not_silently_end_the_list() {
 }
 
 #[test]
+fn empty_multi_stream_info_falls_back_to_default_quality_and_labels_cdn() {
+    let mut stream = fixture_stream(DOC, 1234).unwrap();
+    stream["vMultiStreamInfo"] = json!([]);
+    let q = playback::qualities(&stream).unwrap();
+    assert_eq!(q.len(), 1);
+    assert_eq!(q[0].id, "0");
+    assert_eq!(q[0].label, "原画");
+    let items = playback::sources(&stream, &q[0]).unwrap();
+    assert!(!items.is_empty());
+    assert!(items[0].label.contains("线路 1 ("));
+}
+
+#[test]
 fn bounded_json_prefix_does_not_execute_script() {
     let room = fixture_room(DOC).unwrap();
     assert!(room.live);
