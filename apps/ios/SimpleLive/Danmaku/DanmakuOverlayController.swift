@@ -108,7 +108,8 @@ public enum OverlayLoadLevel: String, Sendable {
     case balanced
     case saver
 
-    public var drawOutline: Bool { self != .saver }
+    // 节能档通过降帧率与同屏密度省电，保留描边避免出现黑色实心底框。
+    public var drawOutline: Bool { true }
 
     public func effectiveFps(target: Int) -> Int {
         switch self {

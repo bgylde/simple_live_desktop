@@ -570,12 +570,7 @@ class DanmakuView @JvmOverloads constructor(
             if (drawOutline && item.raster?.color == ink) {
                 item.raster.draw(canvas, x, baseline, bitmapPaint)
             } else {
-                // 旧条目在调色、调整透明度或切换节能档后，立即按当前样式绘制。
-                if (!drawOutline) {
-                    val backing = if (style.colored && item.darkInk) lightBacking else darkBacking
-                    canvas.drawRect(left, item.centerY - halfTextHeight,
-                        left + item.width, item.centerY + halfTextHeight, backing)
-                }
+                // 旧条目在调色或调整透明度后，立即按当前样式绘制（不再使用黑色实心底框）。
                 paint.color = ink
                 if (item.rich != null) {
                     item.rich.draw(canvas, x, item.centerY, baseline, paint, outline.takeIf { drawOutline }, bitmapPaint)

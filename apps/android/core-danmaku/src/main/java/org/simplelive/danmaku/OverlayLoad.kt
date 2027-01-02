@@ -6,7 +6,8 @@ enum class OverlayLoad(internal val label: String) {
     REDUCED("精简"),
     SAVING("节能");
 
-    internal val outline get() = this == NORMAL
+    // 节能档通过限制帧率与同屏数量省电，不再用黑色底框替代文字描边。
+    internal val outline get() = true
 
     internal fun fps(requested: Int) = if (this == SAVING) minOf(requested, 20) else requested
 

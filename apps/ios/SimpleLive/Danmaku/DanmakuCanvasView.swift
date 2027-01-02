@@ -429,12 +429,6 @@ public final class DanmakuRenderUIView: UIView {
                 ]
                 if let rich { rich.draw(at: point, attributes: strokeAttrs, drawImages: false) }
                 else { (text as NSString).draw(at: point, withAttributes: strokeAttrs) }
-            } else {
-                let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
-                let bg = (luminance < 0.25 ? UIColor.white : UIColor.black).withAlphaComponent(0.68 * alpha)
-                let pillRect = CGRect(x: 1, y: 1, width: max(0, canvasSize.width - 2), height: max(0, canvasSize.height - 2))
-                bg.setFill()
-                UIBezierPath(roundedRect: pillRect, cornerRadius: 4).fill()
             }
             let fillAttrs: [NSAttributedString.Key: Any] = [
                 .font: font,

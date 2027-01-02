@@ -143,7 +143,7 @@ final class DanmakuAndRenderingTests: XCTestCase {
     func testOverlayLoadLevelsAndTargetFps() {
         XCTAssertTrue(OverlayLoadLevel.normal.drawOutline)
         XCTAssertTrue(OverlayLoadLevel.balanced.drawOutline)
-        XCTAssertFalse(OverlayLoadLevel.saver.drawOutline)
+        XCTAssertTrue(OverlayLoadLevel.saver.drawOutline)
 
         XCTAssertEqual(OverlayLoadLevel.normal.effectiveFps(target: 120), 120)
         XCTAssertEqual(OverlayLoadLevel.balanced.effectiveFps(target: 120), 60)

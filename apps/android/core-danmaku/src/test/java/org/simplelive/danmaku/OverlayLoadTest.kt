@@ -22,7 +22,7 @@ class OverlayLoadTest {
             assertEquals(limit / 2, REDUCED.visibleLimit(fps))
             assertEquals(if (fps <= 20) 20 else 40, SAVING.visibleLimit(fps))
         }
-        assertTrue(NORMAL.outline && !REDUCED.outline && !SAVING.outline)
+        assertTrue(NORMAL.outline && REDUCED.outline && SAVING.outline)
     }
 
     @Test fun hotSwitchRearmsTheCadenceWithoutChangingTheRequestedRate() {
