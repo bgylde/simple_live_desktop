@@ -12,6 +12,8 @@ public struct LocalSyncView: View {
     @State private var devices: [LanPeer] = []
     @State private var pending: LanPendingInfo?
     @State private var approval: LanApprovalInfoFfi?
+    @State private var accountPull: LanAccountPullInfoFfi?
+    @State private var manualPaused = false
     @State private var syncedBanner: (text: String, canUndo: Bool)?
     @State private var addressInput = ""
     @State private var connecting = false
@@ -33,6 +35,48 @@ public struct LocalSyncView: View {
 
     public var body: some View {
         List {
+            Section("本机局域网服务") {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        let running = status?.receiving == true
+                        let addr = status?.addresses.first
+                        Text(manualPaused ? "服务已暂停" : (running ? "服务已开启" : (startError != nil ? "服务启动失败" : "正在启动服务…")))
+                            .font(.subheadline.weight(.medium))
+                        Text(manualPaused
+                             ? "开启后可被其他设备发现与连接"
+                             : (running && addr != nil ? "\(addr!):23234（仅在本页面期间监听）" : (startError ?? "正在绑定局域网端口 23234…")))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Toggle("", isOn: Binding(
+                        get: { !manualPaused },
+                        set: { enabled in
+                            manualPaused = !enabled
+                            if enabled { startReceiver() } else { stopReceiver() }
+                        }
+                    ))
+                    .labelsHidden()
+                }
+            }
+
+            if let pull = accountPull {
+                Section("账号同步请求") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        let siteName = PlatformInfo.info(for: pull.site)?.name ?? pull.site
+                        Text("\(pull.deviceName)（\(pull.sourceIp)）请求同步你的\(siteName)账号，是否允许？")
+                            .font(.subheadline.weight(.medium))
+                        HStack(spacing: 10) {
+                            Button("允许回传") { respondAccountPull(allow: true) }
+                                .buttonStyle(.borderedProminent)
+                            Button("拒绝") { respondAccountPull(allow: false) }
+                                .buttonStyle(.bordered)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
+
             if let banner = syncedBanner {
                 Section("同步结果") {
                     HStack {
@@ -268,16 +312,19 @@ public struct LocalSyncView: View {
             }
         }
         .onAppear {
-            startReceiver()
+            if !manualPaused { startReceiver() }
         }
         .onDisappear {
-            stopReceiver()
+            // 进入 SyncDeviceView 期间保持监听，仅在真正离开局域网流程时停服。
+            if connectedPeer == nil {
+                stopReceiver()
+            }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background {
                 showInfoSheet = false
                 stopReceiver()
-            } else if phase == .active {
+            } else if phase == .active && !manualPaused {
                 startReceiver()
             }
         }
@@ -338,6 +385,7 @@ public struct LocalSyncView: View {
         devices.removeAll()
         pending = nil
         approval = nil
+        accountPull = nil
         status = nil
         connecting = false
     }
@@ -348,6 +396,7 @@ public struct LocalSyncView: View {
         devices = (try? receiver.devices()) ?? []
         pending = try? receiver.peekPending()
         approval = try? receiver.peekApproval()
+        accountPull = try? receiver.peekAccountPull()
         if let events = try? receiver.pollSyncedEvents(), let last = events.last {
             if last.report.localChanged {
                 app.markFollowChanged()
@@ -360,6 +409,12 @@ public struct LocalSyncView: View {
         _ = try? receiver?.respondApproval(allow: allow)
         approval = nil
         app.notice(allow ? "已允许此次局域网同步" : "已拒绝此次同步")
+    }
+
+    private func respondAccountPull(allow: Bool) {
+        let sent = (try? receiver?.respondAccountPull(allow: allow)) ?? false
+        accountPull = nil
+        app.notice(!allow ? "已拒绝账号同步请求" : (sent ? "已允许并将账号同步给对方" : "本机未登录该平台账号"))
     }
 
     private var pendingSiteName: String {

@@ -1,7 +1,7 @@
 use super::{
     ACCOUNT_LIMIT, EXCHANGE_V2_LIMIT, EXCHANGE_V2_TIMEOUT, HTTP_PORT, Incoming, Kind, LIMIT,
-    LanApprovalInfo, LanSyncMode, LanSyncedEvent, PROTOCOL_V2, PendingApproval, Profile, TIMEOUT,
-    WEBDAV_CONFIG_LIMIT, discovery,
+    LanAccountPullInfo, LanApprovalInfo, LanSyncMode, LanSyncedEvent, PROTOCOL_V2,
+    PendingAccountPull, PendingApproval, Profile, TIMEOUT, WEBDAV_CONFIG_LIMIT, discovery,
 };
 use crate::{backup::Backup, engine};
 use http_body_util::{BodyExt, Full};
@@ -44,6 +44,7 @@ pub(super) struct ServerState {
     pub(super) ask_before_write: Arc<AtomicBool>,
     pub(super) events: Arc<Mutex<VecDeque<LanSyncedEvent>>>,
     pub(super) approvals: Arc<Mutex<VecDeque<PendingApproval>>>,
+    pub(super) account_pulls: Arc<Mutex<VecDeque<PendingAccountPull>>>,
 }
 
 #[derive(serde::Deserialize)]
@@ -72,6 +73,78 @@ fn failure(status: StatusCode) -> Reply {
         status,
         json!({"status": false, "message": "无法接收此同步请求"}),
     )
+}
+
+async fn handle_account_pull(
+    mut body: Body,
+    source: Ipv4Addr,
+    site: &str,
+    state: ServerState,
+) -> Result<Reply, Infallible> {
+    let mut data = Vec::new();
+    while let Some(frame) = body.frame().await {
+        let Ok(frame) = frame else {
+            return Ok(failure(StatusCode::BAD_REQUEST));
+        };
+        if let Some(bytes) = frame.data_ref() {
+            if bytes.len() > 2048_usize.saturating_sub(data.len()) {
+                return Ok(failure(StatusCode::PAYLOAD_TOO_LARGE));
+            }
+            data.extend_from_slice(bytes);
+        }
+    }
+    let device_name = serde_json::from_slice::<Value>(&data)
+        .ok()
+        .and_then(|v| v["deviceName"].as_str().map(str::to_owned))
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| !c.is_control() && *c != '\u{202e}')
+        .take(48)
+        .collect::<String>();
+    let device_name = if device_name.trim().is_empty() {
+        "Simple Live".to_owned()
+    } else {
+        device_name.trim().to_owned()
+    };
+    let (tx, rx) = oneshot::channel();
+    {
+        let mut queue = state.account_pulls.lock().unwrap();
+        if queue.len() >= 4 {
+            return Ok(failure(StatusCode::SERVICE_UNAVAILABLE));
+        }
+        queue.push_back(PendingAccountPull {
+            info: LanAccountPullInfo {
+                source,
+                device_name,
+                site: site.to_owned(),
+            },
+            respond: tx,
+        });
+    }
+    match timeout(EXCHANGE_V2_TIMEOUT, rx).await {
+        Ok(Ok(Some(cookie))) => {
+            let mut body = zeroize::Zeroizing::new(
+                json!({ "status": true, "cookie": cookie.as_str() }).to_string(),
+            );
+            let out = Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
+                .header(header::CACHE_CONTROL, "no-store")
+                .body(Full::from(std::mem::take(&mut *body)))
+                .expect("static response headers");
+            Ok(out)
+        }
+        Ok(Ok(None)) => Ok(failure(StatusCode::FORBIDDEN)),
+        Ok(Err(_)) => Ok(failure(StatusCode::FORBIDDEN)),
+        Err(_) => {
+            state
+                .account_pulls
+                .lock()
+                .unwrap()
+                .retain(|p| !p.respond.is_closed());
+            Ok(failure(StatusCode::REQUEST_TIMEOUT))
+        }
+    }
 }
 
 async fn handle_exchange_v2(
@@ -294,6 +367,7 @@ async fn handle(
             "bidirectional",
             "tombstone",
             "accounts_v2",
+            "account_pull_v2",
             "webdav_config"
         ]);
         return Ok(reply(StatusCode::OK, info));
@@ -309,6 +383,14 @@ async fn handle(
     }
     if head.method == Method::POST && path == "/sync/v2/exchange" {
         return handle_exchange_v2(body, source, state).await;
+    }
+    if head.method == Method::POST
+        && let Some(site) = path
+            .strip_prefix("/sync/account/")
+            .and_then(|s| s.strip_suffix("/pull"))
+        && Kind::account_kind(site).is_some()
+    {
+        return handle_account_pull(body, source, site, state).await;
     }
     let kind = [
         Kind::Favorites,

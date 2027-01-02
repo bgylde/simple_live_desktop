@@ -106,6 +106,7 @@ private fun DavActions(app: MobileApp, dav: WebDav, refreshTick: Int, onUpdated:
 internal fun SyncPage(app: MobileApp, exchange: Exchange, dav: WebDav, back: () -> Unit) {
     var route by remember { mutableStateOf<SyncRoute>(SyncRoute.Home) }
     var davTick by remember { mutableIntStateOf(0) }
+    val lanController = remember(app) { LocalLanController(app) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
 
     fun navigate(next: SyncRoute) {
@@ -116,12 +117,25 @@ internal fun SyncPage(app: MobileApp, exchange: Exchange, dav: WebDav, back: () 
         route = next
     }
 
-    DisposableEffect(lifecycle) {
+    LaunchedEffect(route) {
+        if (route is SyncRoute.Home) {
+            lanController.stop()
+        } else if (!lanController.manualPaused) {
+            lanController.start()
+        }
+    }
+
+    DisposableEffect(lifecycle, lanController) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) {
+                lanController.stop()
                 exchange.stop()
                 dav.stop()
                 if (route is SyncRoute.Device) navigate(SyncRoute.Home)
+            } else if (event == Lifecycle.Event.ON_START) {
+                if (route !is SyncRoute.Home && !lanController.manualPaused) {
+                    lanController.start()
+                }
             } else if (event == Lifecycle.Event.ON_RESUME) {
                 davTick++
             }
@@ -130,6 +144,7 @@ internal fun SyncPage(app: MobileApp, exchange: Exchange, dav: WebDav, back: () 
         onDispose {
             lifecycle.removeObserver(observer)
             (route as? SyncRoute.Device)?.peer?.close()
+            lanController.stop()
             exchange.stop()
             dav.stop()
         }
@@ -138,12 +153,15 @@ internal fun SyncPage(app: MobileApp, exchange: Exchange, dav: WebDav, back: () 
     when (val current = route) {
         is SyncRoute.Device -> SyncDeviceScreen(
             app = app,
+            exchange = exchange,
+            controller = lanController,
             peer = current.peer,
             back = { navigate(SyncRoute.Local()) },
         )
         is SyncRoute.Local -> LocalSyncScreen(
             app = app,
             exchange = exchange,
+            controller = lanController,
             initialAddress = current.initialAddress,
             onConnected = { peer -> navigate(SyncRoute.Device(peer)) },
             back = { navigate(SyncRoute.Home) },

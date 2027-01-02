@@ -21,6 +21,7 @@ import org.simplelive.bridge.Library
 import org.simplelive.bridge.RequestSlot
 import org.simplelive.bridge.WebDavStore
 import uniffi.simple_live_ffi.AccountStateKind
+import uniffi.simple_live_ffi.LanAccountPullInfoFfi
 import uniffi.simple_live_ffi.LanApprovalInfoFfi
 import uniffi.simple_live_ffi.LanIncomingV3
 import uniffi.simple_live_ffi.LanPeer
@@ -54,6 +55,7 @@ internal class SyncPanel(
     private var lastAddressKey = ""
     private var currentPending: LanPendingInfo? = null
     private var currentApproval: LanApprovalInfoFfi? = null
+    private var currentAccountPull: LanAccountPullInfoFfi? = null
     private var askBeforeWrite = prefs.getBoolean(KEY_ASK, false)
     private var lastNote = "等待接收数据…"
 
@@ -404,11 +406,32 @@ internal class SyncPanel(
         val hadApproval = currentApproval != null
         currentApproval = approval
 
+        val pull = runCatching { session.peekAccountPull() }.getOrNull()
+        val hadPull = currentAccountPull != null
+        currentAccountPull = pull
+
         val pending = runCatching { session.peekPending() }.getOrNull()
         val hadPending = currentPending != null
         currentPending = pending
 
-        if (approval != null) {
+        if (pull != null) {
+            val siteName = when (pull.site) {
+                "bilibili" -> "哔哩哔哩账号"
+                "douyu" -> "斗鱼账号"
+                "huya" -> "虎牙账号"
+                "douyin" -> "抖音账号"
+                else -> "${pull.site} 账号"
+            }
+            inboxBody.text = "${pull.deviceName}（${pull.sourceIp}）请求同步本机的$siteName，是否允许？"
+            reviewButton.text = "允许"
+            ignoreButton.text = "拒绝"
+            inboxActions.visibility = VISIBLE
+            reviewButton.isEnabled = true
+            ignoreButton.isEnabled = true
+            if (!hadPull && dialogs.visibleDialog?.isShowing != true && host.sync.visibleDialog == null) {
+                if (hasFocus()) reviewButton.requestFocus()
+            }
+        } else if (approval != null) {
             val desc = if (approval.mode == LanSyncModeFfi.PUSH_OVERLAY) "请求覆盖本机列表" else "请求与本机双向同步"
             inboxBody.text = "来自 ${approval.deviceName}（${approval.sourceIp}）$desc"
             reviewButton.text = "允许并同步"
@@ -441,7 +464,12 @@ internal class SyncPanel(
     }
 
     private fun handlePrimaryInboxAction() {
-        if (currentApproval != null) {
+        if (currentAccountPull != null) {
+            val sent = runCatching { receiver?.respondAccountPull(true) == true }.getOrDefault(false)
+            currentAccountPull = null
+            note(if (sent) "已允许并将账号同步给对方" else "本机未登录该平台账号")
+            poll()
+        } else if (currentApproval != null) {
             runCatching { receiver?.respondApproval(true) }
             currentApproval = null
             note("已允许此次局域网同步")
@@ -452,7 +480,12 @@ internal class SyncPanel(
     }
 
     private fun handleIgnoreInboxAction() {
-        if (currentApproval != null) {
+        if (currentAccountPull != null) {
+            runCatching { receiver?.respondAccountPull(false) }
+            currentAccountPull = null
+            note("已拒绝账号同步请求")
+            poll()
+        } else if (currentApproval != null) {
             runCatching { receiver?.respondApproval(false) }
             currentApproval = null
             note("已拒绝此次同步")
@@ -620,9 +653,18 @@ internal class SyncPanel(
                 val loggedIn = snap.state == AccountStateKind.AUTHENTICATED
                 add(
                     ChoiceItem(
-                        title = "同步$label",
+                        title = "推送$label",
                         subtitle = if (loggedIn) snap.displayName ?: "已登录" else "未登录",
                         siteIcon = site,
+                    )
+                )
+            }
+            add(ChoiceItem("拉取对方账号", isHeader = true))
+            accounts.forEach { (_, label) ->
+                add(
+                    ChoiceItem(
+                        title = "从对方拉取$label",
+                        subtitle = "需对方确认后回传",
                     )
                 )
             }
@@ -635,16 +677,41 @@ internal class SyncPanel(
             onDismiss = { if (!accepted) peer.close() },
         ) { index ->
             accepted = true
+            val offset = if (davConfigured) 3 else 2
             when {
                 index == 0 -> runV2(peer, LanSyncModeFfi.BIDIRECTIONAL)
                 index == 1 -> runV2(peer, LanSyncModeFfi.PUSH_OVERLAY)
                 davConfigured && index == 2 -> pushWebDav(peer)
-                else -> {
-                    val offset = if (davConfigured) 3 else 2
+                index < offset + accounts.size -> {
                     val (site, label) = accounts[index - offset]
                     sendSiteAccount(peer, site, label)
                 }
+                else -> {
+                    val (site, label) = accounts[index - offset - accounts.size]
+                    pullSiteAccount(peer, site, label)
+                }
             }
+        }
+    }
+
+    private fun pullSiteAccount(peer: LanPeer, site: String, label: String) {
+        note("正在等待对方确认$label…")
+        val model = Build.MODEL.orEmpty().ifBlank { "Simple Live TV" }
+        sendSlot.run(
+            work = { req -> req.pullSiteAccount(peer, site, model) },
+            failed = { error ->
+                val msg = when (error) {
+                    is LiveException.Timeout -> "等待对方确认超时"
+                    is LiveException.Expired -> "设备已变化，请重连"
+                    else -> "对方未登录或拒绝了$label"
+                }
+                note(msg)
+                host.notice(msg)
+            },
+            discard = { it.close() },
+            release = { peer.close() },
+        ) { account ->
+            host.sync.confirmSiteAccount(account)
         }
     }
 

@@ -7,7 +7,9 @@ mod server;
 mod tests;
 
 use crate::engine::SyncReport;
-pub use client::{connect, exchange_v2, send, send_account, send_bili_account, send_webdav_config};
+pub use client::{
+    connect, exchange_v2, pull_account, send, send_account, send_bili_account, send_webdav_config,
+};
 use serde_json::Value;
 use simple_live_exchange::List;
 use simple_live_exchange::valid_tags;
@@ -233,9 +235,21 @@ pub struct LanApprovalInfo {
     pub scope: SyncScope,
 }
 
+#[derive(Clone, Debug)]
+pub struct LanAccountPullInfo {
+    pub source: Ipv4Addr,
+    pub device_name: String,
+    pub site: String,
+}
+
 struct PendingApproval {
     info: LanApprovalInfo,
     respond: oneshot::Sender<bool>,
+}
+
+struct PendingAccountPull {
+    info: LanAccountPullInfo,
+    respond: oneshot::Sender<Option<Zeroizing<String>>>,
 }
 
 pub struct IncomingWebDavConfig {
@@ -420,6 +434,7 @@ pub struct Session {
     inbox: Mutex<mpsc::Receiver<Incoming>>,
     events: Arc<Mutex<VecDeque<LanSyncedEvent>>>,
     approvals: Arc<Mutex<VecDeque<PendingApproval>>>,
+    account_pulls: Arc<Mutex<VecDeque<PendingAccountPull>>>,
     ask_before_write: Arc<AtomicBool>,
     receiving: bool,
 }
@@ -494,6 +509,7 @@ impl Session {
         let devices = Devices::default();
         let events: Arc<Mutex<VecDeque<LanSyncedEvent>>> = Arc::default();
         let approvals: Arc<Mutex<VecDeque<PendingApproval>>> = Arc::default();
+        let account_pulls: Arc<Mutex<VecDeque<PendingAccountPull>>> = Arc::default();
         let refresh = socket.map(|socket| {
             let (tx, rx) = channel::channel(1);
             runtime.spawn(discovery::listen(
@@ -516,6 +532,7 @@ impl Session {
                 ask_before_write: ask_before_write.clone(),
                 events: events.clone(),
                 approvals: approvals.clone(),
+                account_pulls: account_pulls.clone(),
             };
             runtime.spawn(server::listen(listener, state));
         }
@@ -534,6 +551,7 @@ impl Session {
             inbox: Mutex::new(rx),
             events,
             approvals,
+            account_pulls,
             ask_before_write,
         };
         session.refresh();
@@ -590,6 +608,23 @@ impl Session {
     pub fn respond_approval(&self, allow: bool) -> bool {
         if let Some(pending) = self.approvals.lock().unwrap().pop_front() {
             let _ = pending.respond.send(allow);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn peek_account_pull(&self) -> Option<LanAccountPullInfo> {
+        self.account_pulls
+            .lock()
+            .unwrap()
+            .front()
+            .map(|p| p.info.clone())
+    }
+
+    pub fn respond_account_pull(&self, cookie: Option<Zeroizing<String>>) -> bool {
+        if let Some(pending) = self.account_pulls.lock().unwrap().pop_front() {
+            let _ = pending.respond.send(cookie);
             true
         } else {
             false

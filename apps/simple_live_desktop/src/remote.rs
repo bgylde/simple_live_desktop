@@ -8,7 +8,9 @@ use simple_live_sites::SiteId;
 use simple_live_store::{List, Preview, Store, SyncScope};
 use simple_live_sync::{
     engine::webdav::{WebDavConfig, WebDavSyncMode},
-    lan::{self, Device, Incoming, Kind, LanApprovalInfo, LanSyncMode, Session},
+    lan::{
+        self, Device, Incoming, Kind, LanAccountPullInfo, LanApprovalInfo, LanSyncMode, Session,
+    },
     webdav,
 };
 use std::{collections::VecDeque, net::Ipv4Addr};
@@ -96,8 +98,10 @@ pub(super) enum Command {
     Decline,
     Receive,
     ApproveSync(bool),
+    ApproveAccountPull(bool),
     LanSyncV2(LanSyncMode),
     SendAccount(SiteId),
+    PullAccount(SiteId),
     DeliverAccount(SiteId),
     AcceptAccount,
     SendWebDavConfig,
@@ -168,6 +172,7 @@ pub(super) struct Remote {
     qr: Option<Arc<QrCode>>,
     inbox: VecDeque<Incoming>,
     lan_approval: Option<LanApprovalInfo>,
+    lan_account_pull: Option<LanAccountPullInfo>,
 
     pending: Pending,
     note: String,
@@ -208,6 +213,7 @@ impl Default for Remote {
             qr: None,
             inbox: VecDeque::new(),
             lan_approval: None,
+            lan_account_pull: None,
             pending: Pending::default(),
             note: String::new(),
             can_undo_note: false,
@@ -313,6 +319,17 @@ impl Remote {
                 .is_some_and(|(a, b)| a.source != b.source || a.mode != b.mode)
         {
             self.lan_approval = approval;
+            changed = true;
+        }
+        let pull = session.peek_account_pull();
+        if self.lan_account_pull.is_some() != pull.is_some()
+            || self
+                .lan_account_pull
+                .as_ref()
+                .zip(pull.as_ref())
+                .is_some_and(|(a, b)| a.source != b.source || a.site != b.site)
+        {
+            self.lan_account_pull = pull;
             changed = true;
         }
         let events = session.poll_synced_events();
@@ -884,6 +901,31 @@ impl Home {
                     "已拒绝此次局域网同步".into()
                 };
             }
+            Command::ApproveAccountPull(allow) if !dav => {
+                let mut note = "已拒绝账号同步请求";
+                if let Some(session) = &self.remote.session {
+                    if allow {
+                        let cookie = self
+                            .remote
+                            .lan_account_pull
+                            .as_ref()
+                            .and_then(|req| SiteId::parse(&req.site))
+                            .and_then(|site| self.account.session(site))
+                            .and_then(|acc| acc.sync_cookie().ok());
+                        let has_cookie = cookie.is_some();
+                        session.respond_account_pull(cookie);
+                        note = if has_cookie {
+                            "已允许并将账号同步给对方"
+                        } else {
+                            "本机未登录该平台账号"
+                        };
+                    } else {
+                        session.respond_account_pull(None);
+                    }
+                }
+                self.remote.lan_account_pull = None;
+                self.remote.note = note.into();
+            }
             Command::Decline if !dav => {
                 self.remote.take_incoming();
                 self.remote.note = "已忽略收到的数据".into();
@@ -951,6 +993,14 @@ impl Home {
                 let scope = self.remote.lan_scope;
                 self.job(cx, move |db, stop| {
                     transfer::lan_sync_v2(db, stop, device, scope, mode)
+                });
+            }
+            Command::PullAccount(site) if !dav && self.remote.peer.is_some() => {
+                let Some(device) = self.remote.peer.clone() else {
+                    return;
+                };
+                self.job(cx, move |_, stop| {
+                    transfer::pull_account(site, device, stop)
                 });
             }
             Command::SendAccount(site) if !dav && self.remote.peer.is_some() => {

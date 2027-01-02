@@ -649,6 +649,13 @@ pub struct LanApprovalInfoFfi {
     pub scope: crate::webdav::SyncScopeFfi,
 }
 
+#[derive(Clone, uniffi::Record)]
+pub struct LanAccountPullInfoFfi {
+    pub source_ip: String,
+    pub device_name: String,
+    pub site: String,
+}
+
 #[derive(uniffi::Object)]
 pub struct LanWebDavConfig {
     source_ip: String,
@@ -942,6 +949,29 @@ impl SiteRequest {
         lan::send_account(&peer.0, kind, &cookie, &self.cancel).map_err(network)
     }
 
+    /// 请求从对端拉取指定平台账号（需对端用户确认后回传，返回待确认账号句柄）。
+    pub fn pull_site_account(
+        &self,
+        peer: &LanPeer,
+        site: String,
+        local_name: String,
+    ) -> Result<Arc<LanAccount>, LiveError> {
+        if peer.0.version.is_empty() {
+            return Err(LiveError::Expired);
+        }
+        let site_id = simple_live_sites::SiteId::parse(&site).ok_or(LiveError::InvalidInput)?;
+        let kind = lan::Kind::account_kind(site_id.as_str()).ok_or(LiveError::InvalidInput)?;
+        let cookie =
+            lan::pull_account(&peer.0, kind, &local_name, &self.cancel).map_err(network)?;
+        let mut bytes = Vec::with_capacity(cookie.len());
+        bytes.extend_from_slice(cookie.as_bytes());
+        Ok(Arc::new(LanAccount {
+            site: site_id.as_str().to_owned(),
+            source_ip: peer.0.address.to_string(),
+            cookie: Mutex::new(Some(bytes)),
+        }))
+    }
+
     /// 发起局域网 V2 双向/批量同步；对端为旧版时自动降级为顺序 V1 推送。
     #[allow(clippy::too_many_arguments)]
     pub fn lan_sync_v2(
@@ -1198,6 +1228,37 @@ impl LanReceiver {
                 report: ev.report.into(),
             })
             .collect())
+    }
+
+    pub fn peek_account_pull(&self) -> Result<Option<LanAccountPullInfoFfi>, LiveError> {
+        let guard = self.0.lock().map_err(storage)?;
+        let session = &guard.as_ref().ok_or(LiveError::Cancelled)?.session;
+        Ok(session
+            .peek_account_pull()
+            .map(|info| LanAccountPullInfoFfi {
+                source_ip: info.source.to_string(),
+                device_name: info.device_name,
+                site: info.site,
+            }))
+    }
+
+    /// 响应对端发起的账号拉取请求；允许时自动读取当前已登录凭证回传，不向 UI 暴露明文 Cookie。
+    pub fn respond_account_pull(&self, allow: bool) -> Result<bool, LiveError> {
+        let guard = self.0.lock().map_err(storage)?;
+        let session = &guard.as_ref().ok_or(LiveError::Cancelled)?.session;
+        if !allow {
+            return Ok(session.respond_account_pull(None));
+        }
+        let Some(info) = session.peek_account_pull() else {
+            return Ok(false);
+        };
+        let Some(site_id) = simple_live_sites::SiteId::parse(&info.site) else {
+            return Ok(session.respond_account_pull(None));
+        };
+        let cookie = crate::login::hub_session(site_id).and_then(|s| s.sync_cookie().ok());
+        let sent = cookie.is_some();
+        session.respond_account_pull(cookie);
+        Ok(sent)
     }
 
     pub fn peek_approval(&self) -> Result<Option<LanApprovalInfoFfi>, LiveError> {

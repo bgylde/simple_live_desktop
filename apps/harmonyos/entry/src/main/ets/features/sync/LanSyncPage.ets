@@ -38,6 +38,7 @@ export struct LanSyncPage {
   private receiver: number = 0;
   private receiverVersion: number = 0;
   private pollTimer: number = -1;
+  private accountPullShown: boolean = false;
 
   aboutToAppear(): void {
     SyncCoordinator.shared().setLanVisibilityListener((visible: boolean) => {
@@ -146,6 +147,46 @@ export struct LanSyncPage {
         return;
       }
       this.approval = app;
+
+      const pull = await NativeBridge.lanPeekAccountPull(r);
+      if (this.receiver !== r) {
+        return;
+      }
+      if (pull !== null && !this.accountPullShown) {
+        this.accountPullShown = true;
+        const dev = String(pull['deviceName'] ?? '局域网设备');
+        const ip = String(pull['sourceIp'] ?? '');
+        const site = String(pull['site'] ?? '');
+        this.getUIContext().showAlertDialog({
+          title: '账号同步请求',
+          cancel: () => {
+            this.accountPullShown = false;
+            NativeBridge.lanRespondAccountPull(r, false).catch(() => {});
+          },
+          message: `${dev}（${ip}）请求同步你的 ${site} 账号，是否允许？`,
+          primaryButton: {
+            value: '拒绝',
+            action: () => {
+              this.accountPullShown = false;
+              NativeBridge.lanRespondAccountPull(r, false).catch(() => {});
+            },
+          },
+          secondaryButton: {
+            value: '允许回传',
+            action: async () => {
+              this.accountPullShown = false;
+              try {
+                const sent = await NativeBridge.lanRespondAccountPull(r, true);
+                showToast(this.getUIContext(), sent ? '已允许并回传账号' : '本机未登录该平台账号');
+              } catch {
+                showToast(this.getUIContext(), '回传账号失败');
+              }
+            },
+          },
+        });
+      } else if (pull === null) {
+        this.accountPullShown = false;
+      }
 
       const incoming = await NativeBridge.lanReceiveNextV3(r, SyncCoordinator.shared().library());
       if (incoming !== null) {
@@ -346,6 +387,27 @@ export struct LanSyncPage {
     }
   }
 
+  private async pullAccountFromPeer(peer: LanPeerInfo, site: string): Promise<void> {
+    const label = site === 'bilibili' ? 'B站' : site === 'douyin' ? '抖音' : site;
+    const req = NativeBridge.reqNew();
+    const name = deviceInfo.marketName.length > 0 ? deviceInfo.marketName : 'HarmonyOS';
+    showToast(this.getUIContext(), `已向 ${peer.info.name} 请求同步 ${label} 账号，等待对方确认…`);
+    try {
+      const res = await NativeBridge.lanPullSiteAccount(req, peer.handle, site, name);
+      const handle = Number(res['account'] ?? 0);
+      if (handle > 0) {
+        this.promptAcceptAccount(handle, String(res['site'] ?? site));
+      } else {
+        showToast(this.getUIContext(), `对端未返回可用的 ${label} 账号`);
+      }
+    } catch (e) {
+      const code = e instanceof BridgeError ? e.code : 'Network';
+      showToast(this.getUIContext(), `拉取 ${label} 账号失败：${errorLabel(code)}`);
+    } finally {
+      NativeBridge.releaseHandle(req);
+    }
+  }
+
   @Builder
   RefreshAction() {
     IconCircleButton({
@@ -526,34 +588,69 @@ export struct LanSyncPage {
               .width('100%')
           } else {
             ForEach(this.devices, (peer: LanPeerInfo) => {
-              Row({ space: 10 }) {
-                Column({ space: 2 }) {
-                  Text(peer.info.name)
-                    .fontSize(14.5)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor($r('app.color.sl_text_primary'))
-                  Text(`${peer.info.address} · ${peer.info.platform} ${peer.info.version}`)
-                    .fontSize(11.5)
-                    .fontColor($r('app.color.sl_text_secondary'))
-                }
-                .layoutWeight(1)
-                .alignItems(HorizontalAlign.Start)
+              Column({ space: 10 }) {
+                Row({ space: 10 }) {
+                  Column({ space: 2 }) {
+                    Text(peer.info.name)
+                      .fontSize(14.5)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor($r('app.color.sl_text_primary'))
+                    Text(`${peer.info.address} · ${peer.info.platform} ${peer.info.version}`)
+                      .fontSize(11.5)
+                      .fontColor($r('app.color.sl_text_secondary'))
+                  }
+                  .layoutWeight(1)
+                  .alignItems(HorizontalAlign.Start)
 
-                Button('一键同步')
-                  .fontSize(12)
-                  .height(32)
-                  .padding({ left: 14, right: 14 })
-                  .borderRadius(16)
-                  .backgroundColor(AppSettings.shared().accentColor)
-                  .fontColor('#FFFFFF')
-                  .onClick(() => {
-                    // ForEach 按设备复用行，旧闭包里的句柄可能已在上次轮询后释放。
-                    const current = this.devices.find((p: LanPeerInfo) =>
-                      p.info.id === peer.info.id && p.info.address === peer.info.address);
-                    if (current !== undefined) {
-                      this.syncWithPeer(current);
-                    }
-                  })
+                  Button('一键同步')
+                    .fontSize(12)
+                    .height(32)
+                    .padding({ left: 14, right: 14 })
+                    .borderRadius(16)
+                    .backgroundColor(AppSettings.shared().accentColor)
+                    .fontColor('#FFFFFF')
+                    .onClick(() => {
+                      // ForEach 按设备复用行，旧闭包里的句柄可能已在上次轮询后释放。
+                      const current = this.devices.find((p: LanPeerInfo) =>
+                        p.info.id === peer.info.id && p.info.address === peer.info.address);
+                      if (current !== undefined) {
+                        this.syncWithPeer(current);
+                      }
+                    })
+                }
+                .width('100%')
+
+                Row({ space: 8 }) {
+                  Button('拉取B站账号')
+                    .fontSize(11.5)
+                    .height(28)
+                    .padding({ left: 12, right: 12 })
+                    .borderRadius(14)
+                    .backgroundColor($r('app.color.sl_card_elevated'))
+                    .fontColor($r('app.color.sl_text_primary'))
+                    .onClick(() => {
+                      const current = this.devices.find((p: LanPeerInfo) =>
+                        p.info.id === peer.info.id && p.info.address === peer.info.address);
+                      if (current !== undefined) {
+                        this.pullAccountFromPeer(current, 'bilibili');
+                      }
+                    })
+                  Button('拉取抖音账号')
+                    .fontSize(11.5)
+                    .height(28)
+                    .padding({ left: 12, right: 12 })
+                    .borderRadius(14)
+                    .backgroundColor($r('app.color.sl_card_elevated'))
+                    .fontColor($r('app.color.sl_text_primary'))
+                    .onClick(() => {
+                      const current = this.devices.find((p: LanPeerInfo) =>
+                        p.info.id === peer.info.id && p.info.address === peer.info.address);
+                      if (current !== undefined) {
+                        this.pullAccountFromPeer(current, 'douyin');
+                      }
+                    })
+                }
+                .width('100%')
               }
               .padding(14)
               .borderRadius(14)

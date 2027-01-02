@@ -319,6 +319,30 @@ fn entry_json(e: RoomEntry) -> Value {
     })
 }
 
+fn base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(chunk.get(1).copied().unwrap_or(0));
+        let b2 = u32::from(chunk.get(2).copied().unwrap_or(0));
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
 fn chat_item_json(item: &ChatItem) -> Value {
     json!({
         "text": item.text,
@@ -693,10 +717,28 @@ fn dispatch(method: &str, p: &Value) -> RpcResult {
         }
         "site_follow_status" => {
             let req = req_req(p)?;
+            let id = req_str(p, "id")?;
             let st = req
-                .follow_status(&req_str(p, "site")?, &req_str(p, "id")?)
+                .follow_status(&req_str(p, "site")?, &id)
                 .map_err(RpcErr::live)?;
-            Ok(json!({ "live": st.live, "startedAt": st.started_at }))
+            let cover_ref = req
+                .take_card_cover(id)
+                .ok()
+                .flatten()
+                .map(|cover| {
+                    let key = cover.cache_key();
+                    let handle = handles::insert(HandleValue::CardCover(cover));
+                    json!({ "handle": handle, "cacheKey": key })
+                })
+                .unwrap_or(Value::Null);
+            Ok(json!({
+                "live": st.live,
+                "startedAt": st.started_at,
+                "title": st.title,
+                "cover": st.cover,
+                "online": st.online,
+                "coverRef": cover_ref,
+            }))
         }
         "site_open_room" => {
             let req = req_req(p)?;
@@ -766,14 +808,52 @@ fn dispatch(method: &str, p: &Value) -> RpcResult {
         }
         "chat_next_update" => {
             let c = handles::chat(req_u64(p, "chat")?).ok_or_else(|| RpcErr::bad_arg("chat"))?;
-            let update = c.next_update().map_err(RpcErr::live)?;
+            let rich = c.next_rich_update().map_err(RpcErr::live)?;
+            let update = rich.update;
             let rows: Vec<Value> = update.rows.into_iter().map(chat_detail_json).collect();
+            let decorations: Vec<Value> = rich
+                .decorations
+                .into_iter()
+                .map(|d| {
+                    json!({
+                        "index": d.index,
+                        "blockable": d.blockable,
+                        "spans": d.spans.into_iter().map(|s| json!({
+                            "startUtf16": s.start_utf16,
+                            "endUtf16": s.end_utf16,
+                            "image": s.image,
+                        })).collect::<Vec<_>>(),
+                    })
+                })
+                .collect();
+            let images: Vec<Value> = rich
+                .images
+                .into_iter()
+                .filter(|img| {
+                    img.width > 0
+                        && img.height > 0
+                        && img.width <= 64
+                        && img.height <= 64
+                        && img.rgba.len() <= 16_384
+                })
+                .take(16)
+                .map(|img| {
+                    json!({
+                        "id": img.id,
+                        "width": img.width,
+                        "height": img.height,
+                        "rgbaBase64": base64_encode(&img.rgba),
+                    })
+                })
+                .collect();
             Ok(json!({
                 "items": update.batch.items.iter().map(chat_item_json).collect::<Vec<_>>(),
                 "dropped": update.batch.dropped,
                 "reconnecting": update.reconnecting,
                 "revision": update.revision,
                 "rows": rows,
+                "decorations": decorations,
+                "images": images,
             }))
         }
         "chat_cancel" => {
@@ -1200,6 +1280,26 @@ fn dispatch(method: &str, p: &Value) -> RpcResult {
                     .map_err(RpcErr::live)?
             ))
         }
+        "lan_peek_account_pull" => {
+            let rx = handles::lan_receiver(req_u64(p, "receiver")?)
+                .ok_or_else(|| RpcErr::bad_arg("receiver"))?;
+            Ok(match rx.peek_account_pull().map_err(RpcErr::live)? {
+                None => Value::Null,
+                Some(info) => json!({
+                    "sourceIp": info.source_ip,
+                    "deviceName": info.device_name,
+                    "site": info.site,
+                }),
+            })
+        }
+        "lan_respond_account_pull" => {
+            let rx = handles::lan_receiver(req_u64(p, "receiver")?)
+                .ok_or_else(|| RpcErr::bad_arg("receiver"))?;
+            Ok(json!(
+                rx.respond_account_pull(req_bool(p, "allow")?)
+                    .map_err(RpcErr::live)?
+            ))
+        }
         "lan_peek_pending" => {
             let rx = handles::lan_receiver(req_u64(p, "receiver")?)
                 .ok_or_else(|| RpcErr::bad_arg("receiver"))?;
@@ -1343,6 +1443,22 @@ fn dispatch(method: &str, p: &Value) -> RpcResult {
             req.send_site_account(&peer, req_str(p, "site")?)
                 .map_err(RpcErr::live)?;
             Ok(Value::Null)
+        }
+        "lan_pull_site_account" => {
+            let req = req_req(p)?;
+            let peer =
+                handles::lan_peer(req_u64(p, "peer")?).ok_or_else(|| RpcErr::bad_arg("peer"))?;
+            let account = req
+                .pull_site_account(&peer, req_str(p, "site")?, req_str(p, "localName")?)
+                .map_err(RpcErr::live)?;
+            let site = account.site();
+            let source_ip = account.source_ip();
+            let handle = handles::insert(HandleValue::LanAccount(account));
+            Ok(json!({
+                "site": site,
+                "sourceIp": source_ip,
+                "account": handle,
+            }))
         }
         "lan_send_webdav_config" => {
             let req = req_req(p)?;
@@ -1980,4 +2096,18 @@ pub unsafe extern "C" fn sl_ohos_media_stats(
         };
     }
     0
+}
+
+#[cfg(test)]
+mod base64_tests {
+    use super::base64_encode;
+
+    #[test]
+    fn encodes_empty_padded_and_rgba_bytes() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(&[255, 0, 128, 255]), "/wCA/w==");
+    }
 }

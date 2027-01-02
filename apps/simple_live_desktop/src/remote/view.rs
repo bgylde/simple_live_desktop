@@ -339,6 +339,28 @@ impl Home {
         let btn = |name, op| self.sync_btn(name, op, cx);
         let ask = r.lan_ask_before_write.load(Ordering::Acquire);
 
+        if let Some(pull) = &r.lan_account_pull {
+            let site_name = SiteId::parse(&pull.site)
+                .map_or_else(|| pull.site.clone(), |s| s.display_name().to_owned());
+            root = root.child(
+                self.sync_card()
+                    .child(format!("账号同步请求 · {}", pull.device_name))
+                    .child(self.sync_hint(format!(
+                        "{} 请求同步你的{site_name}账号，是否允许？",
+                        pull.source
+                    )))
+                    .child(
+                        row()
+                            .child(self.sync_primary_btn(
+                                "允许回传",
+                                Command::ApproveAccountPull(true),
+                                cx,
+                            ))
+                            .child(btn("拒绝", Command::ApproveAccountPull(false))),
+                    ),
+            );
+        }
+
         if let Some(approval) = &r.lan_approval {
             let action_text = if approval.mode == LanSyncMode::PushOverlay {
                 "请求用其数据覆盖本机对应列表"
@@ -464,13 +486,15 @@ impl Home {
                     .when(r.has_dav_config(), |el| {
                         el.child(btn("推送 WebDAV 配置", Command::SendWebDavConfig))
                     });
-                for (site, name) in [
-                    (SiteId::Bilibili, "发送 B站账号"),
-                    (SiteId::Douyu, "发送斗鱼账号"),
-                    (SiteId::Huya, "发送虎牙账号"),
-                    (SiteId::Douyin, "发送抖音账号"),
+                for (site, send_label, pull_label) in [
+                    (SiteId::Bilibili, "发送 B站账号", "拉取 B站账号"),
+                    (SiteId::Douyu, "发送斗鱼账号", "拉取斗鱼账号"),
+                    (SiteId::Huya, "发送虎牙账号", "拉取虎牙账号"),
+                    (SiteId::Douyin, "发送抖音账号", "拉取抖音账号"),
                 ] {
-                    more = more.child(btn(name, Command::SendAccount(site)));
+                    more = more
+                        .child(btn(send_label, Command::SendAccount(site)))
+                        .child(btn(pull_label, Command::PullAccount(site)));
                 }
                 card = card.child(more);
             }

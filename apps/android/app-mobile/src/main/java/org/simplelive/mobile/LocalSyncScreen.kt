@@ -38,6 +38,7 @@ import org.simplelive.bridge.AccountStore
 import org.simplelive.bridge.RequestSlot
 import org.simplelive.bridge.WebDavStore
 import uniffi.simple_live_ffi.AccountStateKind
+import uniffi.simple_live_ffi.LanAccountPullInfoFfi
 import uniffi.simple_live_ffi.LanApprovalInfoFfi
 import uniffi.simple_live_ffi.LanDeviceInfo
 import uniffi.simple_live_ffi.LanIncomingV3
@@ -61,8 +62,8 @@ private fun platformIcon(platform: String): ImageVector = when (platform.lowerca
     else -> Icons.Outlined.Devices
 }
 
-/** 局域网 V2 双向同步会话：进页即开，离页或退后台立即释放端口。 */
-private class LocalLanController(private val app: MobileApp) {
+/** 局域网 V2 双向同步会话：在局域网同步流程内保持监听，离页或退后台立即释放端口。 */
+internal class LocalLanController(private val app: MobileApp) {
     private val slot = RequestSlot()
     private val connectSlot = RequestSlot()
     private val main = Handler(Looper.getMainLooper())
@@ -72,6 +73,8 @@ private class LocalLanController(private val app: MobileApp) {
     private var reading = false
     private var generation = 0
 
+    var manualPaused by mutableStateOf(false)
+        private set
     var askBeforeWrite by mutableStateOf(prefs.getBoolean(KEY_ASK_BEFORE_WRITE, false))
         private set
     var status by mutableStateOf<LanStatus?>(null)
@@ -84,6 +87,8 @@ private class LocalLanController(private val app: MobileApp) {
     var pending by mutableStateOf<LanPendingInfo?>(null)
         private set
     var approval by mutableStateOf<LanApprovalInfoFfi?>(null)
+        private set
+    var accountPull by mutableStateOf<LanAccountPullInfoFfi?>(null)
         private set
     var syncedBanner by mutableStateOf<Pair<String, Boolean>?>(null)
         private set
@@ -104,10 +109,27 @@ private class LocalLanController(private val app: MobileApp) {
         runCatching { receiver?.setAskBeforeWrite(ask) }
     }
 
+    fun toggleListening(enabled: Boolean) {
+        manualPaused = !enabled
+        if (enabled) start() else stop()
+    }
+
     fun respondApproval(allow: Boolean) {
         runCatching { receiver?.respondApproval(allow) }
         approval = null
         app.notice(if (allow) "已允许此次局域网同步" else "已拒绝此次同步")
+    }
+
+    fun respondAccountPull(allow: Boolean) {
+        val sent = runCatching { receiver?.respondAccountPull(allow) == true }.getOrDefault(false)
+        accountPull = null
+        app.notice(
+            when {
+                !allow -> "已拒绝账号同步请求"
+                sent -> "已允许并将账号同步给对方"
+                else -> "本机未登录该平台账号"
+            }
+        )
     }
 
     fun undoLast() {
@@ -178,6 +200,7 @@ private class LocalLanController(private val app: MobileApp) {
         devices = emptyList()
         pending = null
         approval = null
+        accountPull = null
         status = null
     }
 
@@ -190,6 +213,7 @@ private class LocalLanController(private val app: MobileApp) {
         devices = nextHandles.map { it.info() }
         pending = runCatching { session.peekPending() }.getOrNull()
         approval = runCatching { session.peekApproval() }.getOrNull()
+        accountPull = runCatching { session.peekAccountPull() }.getOrNull()
         val events = runCatching { session.pollSyncedEvents() }.getOrDefault(emptyList())
         events.lastOrNull()?.let { ev ->
             if (ev.report.localChanged) LibraryUpdates.revision++
@@ -297,35 +321,17 @@ private class LocalLanController(private val app: MobileApp) {
 internal fun LocalSyncScreen(
     app: MobileApp,
     exchange: Exchange,
+    controller: LocalLanController,
     initialAddress: String?,
     onConnected: (LanPeer) -> Unit,
     back: () -> Unit,
 ) {
-    val controller = remember(app) { LocalLanController(app) }
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
     var address by remember(initialAddress) { mutableStateOf(initialAddress.orEmpty()) }
     var showInfo by remember { mutableStateOf(false) }
     var autoConnected by remember(initialAddress) { mutableStateOf(false) }
     val scan = rememberLanQrScanner { scanned ->
         address = scanned
         controller.connectAddress(scanned, onConnected)
-    }
-
-    DisposableEffect(controller, lifecycle) {
-        controller.start()
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) {
-                showInfo = false
-                controller.stop()
-            } else if (event == Lifecycle.Event.ON_START) {
-                controller.start()
-            }
-        }
-        lifecycle.addObserver(observer)
-        onDispose {
-            lifecycle.removeObserver(observer)
-            controller.stop()
-        }
     }
 
     LaunchedEffect(initialAddress, controller.status) {
@@ -364,6 +370,54 @@ internal fun LocalSyncScreen(
                         Text(text, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                         if (canUndo) {
                             TextButton(onClick = { controller.undoLast() }) { Text("撤销") }
+                        }
+                    }
+                }
+            }
+
+            OptionGroup("本机局域网服务") {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        val running = controller.status?.receiving == true
+                        val addr = controller.status?.addresses?.firstOrNull()
+                        Text(
+                            when {
+                                controller.manualPaused -> "服务已暂停"
+                                running -> "服务已开启"
+                                controller.startError != null -> "服务启动失败"
+                                else -> "正在启动服务…"
+                            },
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        Text(
+                            when {
+                                controller.manualPaused -> "开启后可被其他设备发现与连接"
+                                running && addr != null -> "$addr:23234（仅在本页面期间监听）"
+                                controller.startError != null -> controller.startError!!
+                                else -> "正在绑定局域网端口 23234…"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = !controller.manualPaused,
+                        onCheckedChange = controller::toggleListening,
+                    )
+                }
+            }
+
+            controller.accountPull?.let { req ->
+                val label = ACCOUNT_SYNC_ITEMS.firstOrNull { it.first == req.site }?.second ?: "${req.site} 账号"
+                OptionGroup("账号同步请求") {
+                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("${req.deviceName}（${req.sourceIp}）请求同步你的$label，是否允许？", style = MaterialTheme.typography.titleSmall)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = { controller.respondAccountPull(true) }) { Text("允许回传") }
+                            OutlinedButton(onClick = { controller.respondAccountPull(false) }) { Text("拒绝") }
                         }
                     }
                 }
@@ -573,6 +627,8 @@ private val ACCOUNT_SYNC_ITEMS = listOf(
 @Composable
 internal fun SyncDeviceScreen(
     app: MobileApp,
+    exchange: Exchange,
+    controller: LocalLanController,
     peer: LanPeer,
     back: () -> Unit,
 ) {
@@ -663,6 +719,29 @@ internal fun SyncDeviceScreen(
         ) {
             busy = false
             app.notice("已推送 WebDAV 配置，请在对方设备确认保存")
+        }
+    }
+
+    fun pullAccount(site: String, label: String) {
+        if (busy) return
+        busy = true
+        val model = Build.MODEL.orEmpty().ifBlank { "Simple Live Android" }
+        request.run(
+            work = { req -> req.pullSiteAccount(peer, site, model) },
+            failed = { error ->
+                busy = false
+                app.notice(
+                    when (error) {
+                        is LiveException.Timeout -> "等待对方确认超时"
+                        is LiveException.Expired -> "设备已变化，请返回重连"
+                        else -> "对方未登录或拒绝了$label"
+                    }
+                )
+            },
+            discard = { it.close() },
+        ) { account ->
+            busy = false
+            exchange.confirmSiteAccount(account)
         }
     }
 
@@ -768,16 +847,36 @@ internal fun SyncDeviceScreen(
                 }
                 ACCOUNT_SYNC_ITEMS.forEach { (site, label) ->
                     HorizontalDivider()
-                    MenuLink(Icons.Outlined.AccountCircle, "同步$label", enabled = !busy) {
-                        if (AccountStore.snapshot(site).state != AccountStateKind.AUTHENTICATED) {
-                            app.notice("未登录$label")
-                        } else {
-                            confirmAccount = site to label
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                        TextButton(enabled = !busy, onClick = { pullAccount(site, label) }) {
+                            Text("从对方拉取")
                         }
+                        TextButton(enabled = !busy, onClick = {
+                            if (AccountStore.snapshot(site).state != AccountStateKind.AUTHENTICATED) {
+                                app.notice("未登录$label")
+                            } else {
+                                confirmAccount = site to label
+                            }
+                        }) { Text("推送") }
                     }
                 }
             }
         }
+    }
+
+    controller.accountPull?.let { req ->
+        val label = ACCOUNT_SYNC_ITEMS.firstOrNull { it.first == req.site }?.second ?: "${req.site} 账号"
+        AlertDialog(
+            onDismissRequest = { controller.respondAccountPull(false) },
+            title = { Text("账号同步请求") },
+            text = { Text("${req.deviceName}（${req.sourceIp}）请求同步你的$label，是否允许？") },
+            dismissButton = { TextButton(onClick = { controller.respondAccountPull(false) }) { Text("拒绝") } },
+            confirmButton = { TextButton(onClick = { controller.respondAccountPull(true) }) { Text("允许") } },
+        )
     }
 
     if (confirmOverlay) {

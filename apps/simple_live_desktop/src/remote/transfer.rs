@@ -68,6 +68,28 @@ pub(super) fn lan_sync_v2(
     Ok(Completed::Synced(msg, report.local_changed))
 }
 
+pub(super) fn pull_account(
+    site: simple_live_sites::SiteId,
+    device: Device,
+    cancel: &AtomicBool,
+) -> Result<Completed, String> {
+    let kind = lan::Kind::account_kind(site.as_str()).ok_or("不支持的账号平台")?;
+    let local_name = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_else(|_| "Simple Live Desktop".into());
+    let source = device.address.to_string();
+    let mut cookie =
+        lan::pull_account(&device, kind, &local_name, cancel).map_err(|e| match e {
+            lan::Error::Timeout => "等待对方确认超时".into(),
+            lan::Error::Rejected => format!("对方未登录或拒绝了{}账号", site.display_name()),
+            _ => e.to_string(),
+        })?;
+    let bytes = std::mem::take(&mut *cookie).into_bytes();
+    let session = simple_live_sites::account::AccountSession::from_cookie(site, bytes, cancel)
+        .map_err(|e| e.to_string())?;
+    Ok(Completed::Account(source, session))
+}
+
 pub(super) fn send_account(
     session: simple_live_sites::account::AccountSession,
     device: Device,

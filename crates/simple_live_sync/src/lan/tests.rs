@@ -161,6 +161,7 @@ async fn server_with_profile(profile: Profile) -> (SocketAddrV4, mpsc::Receiver<
         ask_before_write: Arc::new(AtomicBool::new(false)),
         events: Arc::default(),
         approvals: Arc::default(),
+        account_pulls: Arc::default(),
     };
     tokio::spawn(server::listen(listener, state));
     (address, rx)
@@ -409,6 +410,7 @@ async fn lan_v2_exchange_merges_bidirectionally_and_validates_webdav_config() {
         ask_before_write: Arc::new(AtomicBool::new(false)),
         events: Arc::clone(&events),
         approvals,
+        account_pulls: Arc::default(),
     };
     tokio::spawn(server::listen(listener, state));
 
@@ -458,4 +460,80 @@ async fn lan_v2_exchange_merges_bidirectionally_and_validates_webdav_config() {
     assert_eq!(server_db.lock().unwrap().favorites(0, 10).unwrap().len(), 2);
     assert_eq!(events.lock().unwrap().len(), 1);
     drop(rx);
+}
+
+#[tokio::test]
+async fn account_pull_requires_approval_and_returns_cookie_once() {
+    let listener = TcpListener::bind(LOOPBACK).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (tx, _rx) = mpsc::sync_channel(4);
+    let account_pulls: Arc<Mutex<VecDeque<PendingAccountPull>>> = Arc::default();
+    let state = server::ServerState {
+        id: "srv1".into(),
+        profile: Profile {
+            name: "测试端".into(),
+            platform: "desktop".into(),
+            version: "1.2.2".into(),
+        },
+        inbox: tx,
+        store: None,
+        ask_before_write: Arc::new(AtomicBool::new(false)),
+        events: Arc::default(),
+        approvals: Arc::default(),
+        account_pulls: account_pulls.clone(),
+    };
+    let server_task = tokio::spawn(server::listen(listener, state));
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    // 允许场景：服务端确认后一次性返回凭据。
+    let pulls_clone = account_pulls.clone();
+    let approver = tokio::spawn(async move {
+        for _ in 0..100 {
+            let pending = pulls_clone.lock().unwrap().pop_front();
+            if let Some(pending) = pending {
+                assert_eq!(pending.info.site, "bilibili");
+                assert_eq!(pending.info.device_name, "测试手机");
+                let _ = pending
+                    .respond
+                    .send(Some(Zeroizing::new("SESSDATA=fixture".into())));
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("did not receive account pull request");
+    });
+    let resp = http
+        .post(format!("http://{addr}/sync/account/bilibili/pull"))
+        .body(json!({"deviceName":"测试手机"}).to_string())
+        .send()
+        .await
+        .unwrap();
+    approver.await.unwrap();
+    assert_eq!(resp.status(), 200);
+    let body: Value = serde_json::from_slice(&resp.bytes().await.unwrap()).unwrap();
+    assert_eq!(body["status"], true);
+    assert_eq!(body["cookie"], "SESSDATA=fixture");
+
+    // 拒绝场景：服务端返回 None -> HTTP 403。
+    let pulls_clone = account_pulls.clone();
+    let rejector = tokio::spawn(async move {
+        for _ in 0..100 {
+            let pending = pulls_clone.lock().unwrap().pop_front();
+            if let Some(pending) = pending {
+                let _ = pending.respond.send(None);
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("did not receive account pull request");
+    });
+    let resp = http
+        .post(format!("http://{addr}/sync/account/douyu/pull"))
+        .body(json!({"deviceName":"测试手机"}).to_string())
+        .send()
+        .await
+        .unwrap();
+    rejector.await.unwrap();
+    assert_eq!(resp.status(), 403);
+    server_task.abort();
 }

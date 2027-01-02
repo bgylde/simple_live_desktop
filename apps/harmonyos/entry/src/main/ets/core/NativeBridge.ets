@@ -620,6 +620,32 @@ export class NativeBridge {
     );
   }
 
+  public static lanPeekAccountPull(receiver: number): Promise<Record<string, Object> | null> {
+    return NativeBridge.call<Record<string, Object> | null>(
+      'lan_peek_account_pull',
+      rpcArgs().set('receiver', receiver)
+    );
+  }
+
+  public static lanRespondAccountPull(receiver: number, allow: boolean): Promise<boolean> {
+    return NativeBridge.call<boolean>(
+      'lan_respond_account_pull',
+      rpcArgs().set('receiver', receiver).set('allow', allow)
+    );
+  }
+
+  public static lanPullSiteAccount(
+    req: number,
+    peer: number,
+    site: string,
+    localName: string
+  ): Promise<Record<string, Object>> {
+    return NativeBridge.call<Record<string, Object>>(
+      'lan_pull_site_account',
+      rpcArgs().set('req', req).set('peer', peer).set('site', site).set('localName', localName)
+    );
+  }
+
   public static lanPeekPending(receiver: number): Promise<LanPendingInfo | null> {
     return NativeBridge.call<LanPendingInfo | null>('lan_peek_pending', rpcArgs().set('receiver', receiver));
   }

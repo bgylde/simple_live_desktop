@@ -108,17 +108,25 @@ public struct SyncDeviceView: View {
                     }
 
                     ForEach(PlatformInfo.all) { target in
-                        Button {
-                            if app.accounts.snapshot(for: target.id).state == .authenticated {
-                                confirmAccount = target
-                            } else {
-                                app.notice("未登录\(target.name)")
+                        HStack {
+                            Button {
+                                if app.accounts.snapshot(for: target.id).state == .authenticated {
+                                    confirmAccount = target
+                                } else {
+                                    app.notice("未登录\(target.name)")
+                                }
+                            } label: {
+                                Label("推送\(target.name)账号", systemImage: "person.crop.circle")
+                                    .foregroundStyle(.primary)
                             }
-                        } label: {
-                            Label("同步\(target.name)账号", systemImage: "person.crop.circle")
-                                .foregroundStyle(.primary)
+                            .disabled(busy)
+                            Spacer()
+                            Button("拉取") {
+                                pullAccount(target)
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(busy)
                         }
-                        .disabled(busy)
                     }
                 }
             }
@@ -229,6 +237,34 @@ public struct SyncDeviceView: View {
                 app.notice("已推送 WebDAV 配置，请在对方设备确认保存")
             } catch {
                 app.notice("推送 WebDAV 配置失败")
+            }
+        }
+    }
+
+    private func pullAccount(_ target: PlatformInfo) {
+        guard !busy else { return }
+        busy = true
+        let model = UIDevice.current.name
+        Task {
+            defer { busy = false }
+            do {
+                let account = try await requestSlot.run { req in
+                    try req.pullSiteAccount(peer: peer, site: target.id, localName: model)
+                }
+                let pending = try await requestSlot.run { req in
+                    try req.verifyLanAccount(account: account)
+                }
+                try pending.confirm()
+                await app.accounts.refreshAll()
+                app.notice("已拉取并登录\(target.name)账号")
+            } catch let error as LiveError {
+                switch error {
+                case .Timeout: app.notice("等待对方确认超时")
+                case .Expired: app.notice("设备已变化，请返回重连")
+                default: app.notice("对方未登录或拒绝了\(target.name)账号")
+                }
+            } catch {
+                app.notice("拉取\(target.name)账号失败")
             }
         }
     }

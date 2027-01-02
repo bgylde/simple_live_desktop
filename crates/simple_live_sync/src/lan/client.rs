@@ -186,6 +186,74 @@ pub fn send_account(
     run(cancel, transmit(device, target, kind, data, false, cancel))
 }
 
+/// 向对端请求拉取指定平台会话 Cookie（对端弹窗需用户显式允许后才会回传）。
+pub fn pull_account(
+    device: &Device,
+    kind: Kind,
+    local_name: &str,
+    cancel: &AtomicBool,
+) -> Result<zeroize::Zeroizing<String>, Error> {
+    let Some(site) = kind.account_site() else {
+        return Err(Error::InvalidData);
+    };
+    let target = SocketAddrV4::new(device.address, HTTP_PORT);
+    if !local(device.address) {
+        return Err(Error::InvalidAddress);
+    }
+    let body = json!({ "deviceName": local_name }).to_string();
+    run(cancel, async {
+        let client = Client::builder()
+            .no_proxy()
+            .redirect(redirect::Policy::none())
+            .retry(retry::never())
+            .http1_only()
+            .timeout(EXCHANGE_V2_TIMEOUT + std::time::Duration::from_secs(5))
+            .build()
+            .map_err(network)?;
+        let current = info(&client, target).await?;
+        if current.id != device.id || current.platform != device.platform {
+            return Err(Error::DeviceChanged);
+        }
+        let response = client
+            .post(format!("http://{target}/sync/account/{site}/pull"))
+            .header(
+                reqwest::header::CONTENT_TYPE,
+                "application/json; charset=utf-8",
+            )
+            .body(body)
+            .send()
+            .await
+            .map_err(network)?;
+        let status = response.status().as_u16();
+        if status == 408 {
+            return Err(Error::Timeout);
+        }
+        if status != 200 {
+            return Err(Error::Rejected);
+        }
+        let mut raw = Vec::new();
+        let mut response = response;
+        while let Some(chunk) = response.chunk().await.map_err(network)? {
+            if raw.len() + chunk.len() > super::ACCOUNT_LIMIT {
+                return Err(Error::InvalidData);
+            }
+            raw.extend_from_slice(&chunk);
+        }
+        let mut parsed: Value = serde_json::from_slice(&raw).map_err(|_| Error::InvalidData)?;
+        zeroize::Zeroize::zeroize(&mut raw);
+        if parsed["status"] != true {
+            return Err(Error::Rejected);
+        }
+        let cookie = parsed["cookie"]
+            .take()
+            .as_str()
+            .filter(|s| !s.is_empty() && s.len() <= super::ACCOUNT_LIMIT)
+            .map(|s| zeroize::Zeroizing::new(s.to_owned()))
+            .ok_or(Error::InvalidData)?;
+        Ok(cookie)
+    })
+}
+
 /// 发送哔哩哔哩会话 Cookie 至已确认的局域网对端。发送缓冲退出即清零。
 pub fn send_bili_account(device: &Device, cookie: &str, cancel: &AtomicBool) -> Result<(), Error> {
     send_account(device, Kind::BiliAccount, cookie, cancel)
