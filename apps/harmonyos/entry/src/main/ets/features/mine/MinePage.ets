@@ -12,6 +12,11 @@ interface MineItem {
   symbol: Resource;
 }
 
+// 进入二级页面时主 tab 内容会被卸载，"我的"页随之销毁重建。
+// 这里用模块级变量暂存菜单的滚动偏移（仅内存，不写入需要落盘的用户配置），
+// 重建后由 Scroll.initialOffset 在首次布局阶段还原。
+let mineMenuOffset: number = 0;
+
 @Component
 export struct MinePage {
   public onNavigate: (route: string) => void = () => {};
@@ -44,6 +49,7 @@ export struct MinePage {
     { id: 'about', label: '关于与许可', desc: '版本、更新与开源声明', symbol: $r('sys.symbol.info_circle_fill') },
   ];
 
+  private menuScroller: Scroller = new Scroller();
   private settingsListener: () => void = () => {
     this.accentColor = AppSettings.shared().accentColor;
   };
@@ -160,7 +166,7 @@ export struct MinePage {
 
   @Builder
   MenuList() {
-    Scroll() {
+    Scroll(this.menuScroller) {
       Column({ space: 12 }) {
         Text('我的')
           .fontSize(24)
@@ -267,6 +273,17 @@ export struct MinePage {
     .align(Alignment.Top)
     .width('100%')
     .height('100%')
+    // 首次布局时直接定位到上次滚动位置（无动画、无跳动），避免返回后回到顶部
+    .initialOffset({ xOffset: 0, yOffset: mineMenuOffset })
+    .onDidScroll((_xOffset: number, _yOffset: number, scrollState: ScrollState) => {
+      // 只记录用户拖动/滚动条/滚轮（Scroll）与惯性/越界回弹（Fling）阶段的偏移：
+      // Idle 会出现在控制器非动画定位（如首帧 initialOffset 还原）与停止回调中，
+      // 若此时回写会把刚恢复的偏移覆盖成布局阶段的值，故直接忽略；
+      // 顶部越界回弹期间偏移可能为负，钳制到 0，避免下次还原定位异常
+      if (scrollState === ScrollState.Scroll || scrollState === ScrollState.Fling) {
+        mineMenuOffset = Math.max(0, this.menuScroller.currentOffset().yOffset);
+      }
+    })
   }
 
   build() {

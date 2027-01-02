@@ -183,7 +183,7 @@ export struct LiveRoomPage {
     this.originalBrightness = AdaptiveLayout.shared().windowBrightness();
     registerRoomBackHandler(() => {
       if (this.sheetOpen) {
-        this.sheetOpen = false;
+        this.closeSheet();
         return true;
       }
       if (this.fullscreen) {
@@ -376,8 +376,7 @@ export struct LiveRoomPage {
     if (this.ticketHandle <= 0) {
       return;
     }
-    this.activeSheet = '';
-    this.sheetOpen = false;
+    this.closeSheet();
     this.cancelRoomRequest();
     const req = NativeBridge.reqNew();
     this.openReq = req;
@@ -810,6 +809,7 @@ export struct LiveRoomPage {
         this.snapshotPixelMap.release();
       }
       this.snapshotPixelMap = pm;
+      // 直接切到截图面板；若浮层已打开则为原地替换，未打开时会拉起浮层
       this.activeSheet = 'snapshot';
       this.sheetOpen = true;
     } catch {
@@ -1863,6 +1863,17 @@ export struct LiveRoomPage {
     .backgroundColor($r('app.color.sl_page_bg'))
   }
 
+  // 浮层开合只认 sheetOpen：收起动画期间保持面板内容不变，
+  // activeSheet 统一交给 bindSheet 的 onDisappear 清理；同一帧清空面板内容会让半模态收不起来。
+  private closeSheet(): void {
+    this.sheetOpen = false;
+  }
+
+  // 横屏（含横屏全屏）时屏幕可用高度被大幅压缩，MEDIUM 只有半个屏幕，改用 LARGE 并依靠面板内部滚动。
+  private sheetTall(): boolean {
+    return this.isLandscape || (this.fullscreen && !this.portrait);
+  }
+
   @Builder
   SheetHeader(title: string) {
     Row() {
@@ -1881,10 +1892,7 @@ export struct LiveRoomPage {
       .padding(0)
       .type(ButtonType.Circle)
       .backgroundColor($r('app.color.sl_pill_bg'))
-      .onClick(() => {
-        this.sheetOpen = false;
-        this.activeSheet = '';
-      })
+      .onClick(() => this.closeSheet())
     }
     .width('100%')
     .alignItems(VerticalAlign.Center)
@@ -1893,335 +1901,391 @@ export struct LiveRoomPage {
 
   @Builder
   QualitySheetBuilder() {
-    Column({ space: 10 }) {
-      this.SheetHeader('选择画质')
+    Column() {
+      // 标题固定在顶部，列表超出面板高度时只滚动列表区域
+      Column() {
+        this.SheetHeader('选择画质')
+      }
+      .width('100%')
+      .padding({ left: 18, right: 18, top: 18 })
 
-      ForEach(this.qualities, (q: QualityInfo) => {
-        Row() {
-          Text(q.label)
-            .fontSize(15)
-            .fontWeight(this.selectedQualityId === q.id ? FontWeight.Bold : FontWeight.Normal)
-            .fontColor(this.selectedQualityId === q.id ? AppSettings.shared().accentColor : $r('app.color.sl_text_primary'))
-            .layoutWeight(1)
-          if (this.selectedQualityId === q.id) {
-            SymbolGlyph($r('sys.symbol.checkmark_circle_fill'))
-              .fontSize(20)
-              .fontColor([AppSettings.shared().accentColor])
-          }
+      Scroll() {
+        Column({ space: 10 }) {
+          ForEach(this.qualities, (q: QualityInfo) => {
+            Row() {
+              Text(q.label)
+                .fontSize(15)
+                .fontWeight(this.selectedQualityId === q.id ? FontWeight.Bold : FontWeight.Normal)
+                .fontColor(this.selectedQualityId === q.id ? AppSettings.shared().accentColor : $r('app.color.sl_text_primary'))
+                .layoutWeight(1)
+              if (this.selectedQualityId === q.id) {
+                SymbolGlyph($r('sys.symbol.checkmark_circle_fill'))
+                  .fontSize(20)
+                  .fontColor([AppSettings.shared().accentColor])
+              }
+            }
+            .width('100%')
+            .height(48)
+            .padding({ left: 16, right: 16 })
+            .borderRadius(12)
+            .backgroundColor(
+              this.selectedQualityId === q.id
+                ? withAlpha(AppSettings.shared().accentColor, '1A')
+                : $r('app.color.sl_card_elevated')
+            )
+            .onClick(() => this.switchQuality(q.id))
+          }, (q: QualityInfo) => q.id)
         }
         .width('100%')
-        .height(48)
-        .padding({ left: 16, right: 16 })
-        .borderRadius(12)
-        .backgroundColor(
-          this.selectedQualityId === q.id
-            ? withAlpha(AppSettings.shared().accentColor, '1A')
-            : $r('app.color.sl_card_elevated')
-        )
-        .onClick(() => this.switchQuality(q.id))
-      }, (q: QualityInfo) => q.id)
+        .padding({ left: 18, right: 18, top: 10, bottom: 18 })
+      }
+      .layoutWeight(1)
+      .width('100%')
+      .align(Alignment.Top)
+      .scrollBar(BarState.Auto)
+      .edgeEffect(EdgeEffect.Spring)
     }
-    .padding(18)
     .width('100%')
+    .height('100%')
   }
 
   @Builder
   SourceSheetBuilder() {
-    Column({ space: 10 }) {
-      this.SheetHeader('选择播放线路')
+    Column() {
+      // 标题固定在顶部，线路较多时只滚动列表区域
+      Column() {
+        this.SheetHeader('选择播放线路')
+      }
+      .width('100%')
+      .padding({ left: 18, right: 18, top: 18 })
 
-      ForEach(this.sources, (s: SourceInfo, idx: number) => {
-        Row({ space: 8 }) {
-          Text(s.label)
-            .fontSize(14.5)
-            .fontWeight(this.selectedSourceIdx === idx ? FontWeight.Bold : FontWeight.Normal)
-            .fontColor(this.selectedSourceIdx === idx ? AppSettings.shared().accentColor : $r('app.color.sl_text_primary'))
-            .layoutWeight(1)
-          Text(s.hls ? 'HLS' : 'FLV')
-            .fontSize(10.5)
-            .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.sl_text_secondary'))
-            .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-            .borderRadius(6)
-            .backgroundColor($r('app.color.sl_pill_bg'))
-          if (this.selectedSourceIdx === idx) {
-            SymbolGlyph($r('sys.symbol.checkmark_circle_fill'))
-              .fontSize(20)
-              .fontColor([AppSettings.shared().accentColor])
-          }
+      Scroll() {
+        Column({ space: 10 }) {
+          ForEach(this.sources, (s: SourceInfo, idx: number) => {
+            Row({ space: 8 }) {
+              Text(s.label)
+                .fontSize(14.5)
+                .fontWeight(this.selectedSourceIdx === idx ? FontWeight.Bold : FontWeight.Normal)
+                .fontColor(this.selectedSourceIdx === idx ? AppSettings.shared().accentColor : $r('app.color.sl_text_primary'))
+                .layoutWeight(1)
+              Text(s.hls ? 'HLS' : 'FLV')
+                .fontSize(10.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.sl_text_secondary'))
+                .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                .borderRadius(6)
+                .backgroundColor($r('app.color.sl_pill_bg'))
+              if (this.selectedSourceIdx === idx) {
+                SymbolGlyph($r('sys.symbol.checkmark_circle_fill'))
+                  .fontSize(20)
+                  .fontColor([AppSettings.shared().accentColor])
+              }
+            }
+            .width('100%')
+            .height(48)
+            .padding({ left: 16, right: 14 })
+            .borderRadius(12)
+            .backgroundColor(
+              this.selectedSourceIdx === idx
+                ? withAlpha(AppSettings.shared().accentColor, '1A')
+                : $r('app.color.sl_card_elevated')
+            )
+            .onClick(() => {
+              this.closeSheet();
+              this.cancelRoomRequest();
+              this.recovery.selectSource(idx);
+              this.startStream(idx);
+            })
+          }, (s: SourceInfo, idx: number) => `${idx}_${s.label}`)
         }
         .width('100%')
-        .height(48)
-        .padding({ left: 16, right: 14 })
-        .borderRadius(12)
-        .backgroundColor(
-          this.selectedSourceIdx === idx
-            ? withAlpha(AppSettings.shared().accentColor, '1A')
-            : $r('app.color.sl_card_elevated')
-        )
-        .onClick(() => {
-          this.sheetOpen = false;
-          this.activeSheet = '';
-          this.cancelRoomRequest();
-          this.recovery.selectSource(idx);
-          this.startStream(idx);
-        })
-      }, (s: SourceInfo, idx: number) => `${idx}_${s.label}`)
+        .padding({ left: 18, right: 18, top: 10, bottom: 18 })
+      }
+      .layoutWeight(1)
+      .width('100%')
+      .align(Alignment.Top)
+      .scrollBar(BarState.Auto)
+      .edgeEffect(EdgeEffect.Spring)
     }
-    .padding(18)
     .width('100%')
+    .height('100%')
   }
 
   @Builder
   QuickSettingsBuilder() {
-    Scroll() {
-      Column({ space: 14 }) {
+    Column() {
+      // 标题固定在顶部，内容超出面板高度时只滚动下方区域
+      Column() {
         this.SheetHeader('播放快捷设置')
+      }
+      .width('100%')
+      .padding({ left: 18, right: 18, top: 16 })
 
-        // 顶部快捷功能卡片
-        Row({ space: 10 }) {
-          if (this.pipSupported) {
+      Scroll() {
+        Column({ space: 14 }) {
+          // 顶部快捷功能卡片
+          Row({ space: 10 }) {
+            if (this.pipSupported) {
+              Column({ space: 6 }) {
+                SymbolGlyph($r('sys.symbol.play_round_rectangle_fill'))
+                  .fontSize(22)
+                  .fontColor([$r('app.color.sl_text_primary')])
+                Text('画中画').fontSize(12.5).fontWeight(FontWeight.Medium).fontColor($r('app.color.sl_text_primary'))
+              }
+              .layoutWeight(1)
+              .padding({ top: 14, bottom: 12 })
+              .borderRadius(14)
+              .backgroundColor($r('app.color.sl_card_elevated'))
+              .onClick(() => {
+                this.closeSheet();
+                this.enterPiP();
+              })
+            }
+
             Column({ space: 6 }) {
-              SymbolGlyph($r('sys.symbol.play_round_rectangle_fill'))
+              SymbolGlyph($r('sys.symbol.camera_fill'))
                 .fontSize(22)
                 .fontColor([$r('app.color.sl_text_primary')])
-              Text('画中画').fontSize(12.5).fontWeight(FontWeight.Medium).fontColor($r('app.color.sl_text_primary'))
+              Text('画面截图').fontSize(12.5).fontWeight(FontWeight.Medium).fontColor($r('app.color.sl_text_primary'))
             }
             .layoutWeight(1)
             .padding({ top: 14, bottom: 12 })
             .borderRadius(14)
             .backgroundColor($r('app.color.sl_card_elevated'))
             .onClick(() => {
-              this.sheetOpen = false;
-              this.activeSheet = '';
-              this.enterPiP();
+              // 截图面板直接替换当前浮层内容，避免刚收起就重新打开导致半模态状态错乱
+              this.captureSnapshot();
             })
-          }
 
-          Column({ space: 6 }) {
-            SymbolGlyph($r('sys.symbol.camera_fill'))
-              .fontSize(22)
-              .fontColor([$r('app.color.sl_text_primary')])
-            Text('画面截图').fontSize(12.5).fontWeight(FontWeight.Medium).fontColor($r('app.color.sl_text_primary'))
-          }
-          .layoutWeight(1)
-          .padding({ top: 14, bottom: 12 })
-          .borderRadius(14)
-          .backgroundColor($r('app.color.sl_card_elevated'))
-          .onClick(() => {
-            this.sheetOpen = false;
-            this.activeSheet = '';
-            this.captureSnapshot();
-          })
-
-          Column({ space: 6 }) {
-            SymbolGlyph($r('sys.symbol.headphones_fill'))
-              .fontSize(22)
-              .fontColor([this.backgroundListening ? AppSettings.shared().accentColor : $r('app.color.sl_text_primary')])
-            Text(this.backgroundListening ? '关闭后台听' : '后台听')
-              .fontSize(12.5)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.backgroundListening ? AppSettings.shared().accentColor : $r('app.color.sl_text_primary'))
-          }
-          .layoutWeight(1)
-          .padding({ top: 14, bottom: 12 })
-          .borderRadius(14)
-          .backgroundColor(
-            this.backgroundListening
-              ? withAlpha(AppSettings.shared().accentColor, '1A')
-              : $r('app.color.sl_card_elevated')
-          )
-          .enabled(!this.backgroundPending)
-          .onClick(() => this.toggleBackgroundAudio())
-        }
-        .width('100%')
-
-        if (this.fullscreen && this.phonePlayer) {
-          Row({ space: 8 }) {
-            Button(this.portrait ? '切换到横屏' : '切换到竖屏')
-              .layoutWeight(1).fontSize(14).backgroundColor(AppSettings.shared().accentColor)
-              .onClick(() => {
-                this.sheetOpen = false;
-                this.directionOverride = this.portrait ? 'landscape' : 'portrait';
-                this.updateFullscreen();
-              })
-            if (this.sources.length > 0) {
-              Button('切换线路').layoutWeight(1).fontSize(14).backgroundColor(AppSettings.shared().accentColor)
-                .onClick(() => { this.activeSheet = 'source'; })
+            Column({ space: 6 }) {
+              SymbolGlyph($r('sys.symbol.headphones_fill'))
+                .fontSize(22)
+                .fontColor([this.backgroundListening ? AppSettings.shared().accentColor : $r('app.color.sl_text_primary')])
+              Text(this.backgroundListening ? '关闭后台听' : '后台听')
+                .fontSize(12.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.backgroundListening ? AppSettings.shared().accentColor : $r('app.color.sl_text_primary'))
             }
-          }.width('100%')
-          if (this.portrait) {
-            PlaybackChoice({
-              title: '竖屏全屏消息样式', values: ['chat', 'scroll', 'off'],
-              labels: ['聊天列表', '滚动弹幕', '关闭'], selected: this.portraitMessages,
-              onSelect: (value: string) => this.setPortraitMessages(value),
-            })
-            PlaybackChoice({
-              title: '定时关闭', values: ['0', '15', '30', '60'],
-              labels: ['取消', '15 分', '30 分', '60 分'], selected: this.closeAt === 0 ? '0' : '',
-              onSelect: (value: string) => {
-                this.closeAt = value === '0' ? 0 : Date.now() + Number(value) * 60000;
-                showToast(this.getUIContext(), value === '0' ? '已取消定时关闭' : value + ' 分钟后关闭直播间');
-              },
-            })
+            .layoutWeight(1)
+            .padding({ top: 14, bottom: 12 })
+            .borderRadius(14)
+            .backgroundColor(
+              this.backgroundListening
+                ? withAlpha(AppSettings.shared().accentColor, '1A')
+                : $r('app.color.sl_card_elevated')
+            )
+            .enabled(!this.backgroundPending)
+            .onClick(() => this.toggleBackgroundAudio())
           }
-        }
+          .width('100%')
 
-        // 画面比例（标题在上，分段胶囊在下，永不换行）
-        Column({ space: 8 }) {
-          Text('画面比例')
-            .fontSize(13)
-            .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.sl_text_secondary'))
-            .width('100%')
-          Row({ space: 4 }) {
-            ForEach(this.portrait ? ['fill', 'fit'] : VIDEO_SCALES, (sc: string) => {
-              Text(videoScaleLabel(sc))
-                .layoutWeight(1)
-                .textAlign(TextAlign.Center)
-                .height(34)
-                .fontSize(12)
-                .fontWeight(this.currentScale() === sc ? FontWeight.Bold : FontWeight.Normal)
-                .borderRadius(10)
-                .backgroundColor(this.currentScale() === sc ? AppSettings.shared().accentColor : Color.Transparent)
-                .fontColor(this.currentScale() === sc ? '#FFFFFF' : $r('app.color.sl_text_primary'))
+          if (this.fullscreen && this.phonePlayer) {
+            Row({ space: 8 }) {
+              Button(this.portrait ? '切换到横屏' : '切换到竖屏')
+                .layoutWeight(1).fontSize(14).backgroundColor(AppSettings.shared().accentColor)
                 .onClick(() => {
-                  if (this.portrait) {
-                    this.portraitScale = sc;
-                    AppSettings.shared().portraitScale = sc;
-                  } else {
-                    this.videoScale = sc;
-                    AppSettings.shared().videoScale = sc;
-                  }
+                  this.closeSheet();
+                  this.directionOverride = this.portrait ? 'landscape' : 'portrait';
+                  this.updateFullscreen();
+                })
+              if (this.sources.length > 0) {
+                Button('切换线路').layoutWeight(1).fontSize(14).backgroundColor(AppSettings.shared().accentColor)
+                  .onClick(() => { this.activeSheet = 'source'; })
+              }
+            }.width('100%')
+            if (this.portrait) {
+              PlaybackChoice({
+                title: '竖屏全屏消息样式', values: ['chat', 'scroll', 'off'],
+                labels: ['聊天列表', '滚动弹幕', '关闭'], selected: this.portraitMessages,
+                onSelect: (value: string) => this.setPortraitMessages(value),
+              })
+              PlaybackChoice({
+                title: '定时关闭', values: ['0', '15', '30', '60'],
+                labels: ['取消', '15 分', '30 分', '60 分'], selected: this.closeAt === 0 ? '0' : '',
+                onSelect: (value: string) => {
+                  this.closeAt = value === '0' ? 0 : Date.now() + Number(value) * 60000;
+                  showToast(this.getUIContext(), value === '0' ? '已取消定时关闭' : value + ' 分钟后关闭直播间');
+                },
+              })
+            }
+          }
+
+          // 画面比例（标题在上，分段胶囊在下，永不换行）
+          Column({ space: 8 }) {
+            Text('画面比例')
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.sl_text_secondary'))
+              .width('100%')
+            Row({ space: 4 }) {
+              ForEach(this.portrait ? ['fill', 'fit'] : VIDEO_SCALES, (sc: string) => {
+                Text(videoScaleLabel(sc))
+                  .layoutWeight(1)
+                  .textAlign(TextAlign.Center)
+                  .height(34)
+                  .fontSize(12)
+                  .fontWeight(this.currentScale() === sc ? FontWeight.Bold : FontWeight.Normal)
+                  .borderRadius(10)
+                  .backgroundColor(this.currentScale() === sc ? AppSettings.shared().accentColor : Color.Transparent)
+                  .fontColor(this.currentScale() === sc ? '#FFFFFF' : $r('app.color.sl_text_primary'))
+                  .onClick(() => {
+                    if (this.portrait) {
+                      this.portraitScale = sc;
+                      AppSettings.shared().portraitScale = sc;
+                    } else {
+                      this.videoScale = sc;
+                      AppSettings.shared().videoScale = sc;
+                    }
+                    AppSettings.shared().saveAll();
+                  })
+              }, (sc: string) => `${sc}_${this.currentScale() === sc ? 1 : 0}`)
+            }
+            .padding(3)
+            .borderRadius(12)
+            .backgroundColor($r('app.color.sl_card_elevated'))
+            .width('100%')
+          }
+          .width('100%')
+
+          // 缓冲档位
+          Column({ space: 8 }) {
+            Text('缓冲档位')
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.sl_text_secondary'))
+              .width('100%')
+            Row({ space: 4 }) {
+              ForEach(BUFFER_PROFILES, (bp: BufferProfileConfig) => {
+                Text(bp.label)
+                  .layoutWeight(1)
+                  .textAlign(TextAlign.Center)
+                  .height(34)
+                  .fontSize(12)
+                  .fontWeight(this.bufferProfileId === bp.id ? FontWeight.Bold : FontWeight.Normal)
+                  .borderRadius(10)
+                  .backgroundColor(this.bufferProfileId === bp.id ? AppSettings.shared().accentColor : Color.Transparent)
+                  .fontColor(this.bufferProfileId === bp.id ? '#FFFFFF' : $r('app.color.sl_text_primary'))
+                  .onClick(() => {
+                    this.bufferProfileId = bp.id;
+                    AppSettings.shared().bufferProfile = bp.id;
+                    AppSettings.shared().saveAll();
+                    this.applyBufferProfile();
+                  })
+              }, (bp: BufferProfileConfig) => `${bp.id}_${this.bufferProfileId === bp.id ? 1 : 0}`)
+            }
+            .padding(3)
+            .borderRadius(12)
+            .backgroundColor($r('app.color.sl_card_elevated'))
+            .width('100%')
+          }
+          .width('100%')
+
+          // 开关与直链操作组
+          Column() {
+            Row() {
+              Text('播放诊断信息').fontSize(14).fontColor($r('app.color.sl_text_primary')).layoutWeight(1)
+              Toggle({ type: ToggleType.Switch, isOn: this.diagnosticsOn })
+                .selectedColor(AppSettings.shared().accentColor)
+                .onChange((on: boolean) => {
+                  this.diagnosticsOn = on;
+                  AppSettings.shared().diagnosticsEnabled = on;
                   AppSettings.shared().saveAll();
                 })
-            }, (sc: string) => `${sc}_${this.currentScale() === sc ? 1 : 0}`)
+            }
+            .width('100%')
+            .padding({ left: 14, right: 12, top: 8, bottom: 8 })
+
+            Divider().strokeWidth(0.5).color($r('app.color.sl_divider')).margin({ left: 14 })
+
+            Row() {
+              Text('优先软解').fontSize(14).fontColor($r('app.color.sl_text_primary')).layoutWeight(1)
+              Toggle({ type: ToggleType.Switch, isOn: AppSettings.shared().preferSoftwareDecode })
+                .selectedColor(AppSettings.shared().accentColor)
+                .onChange((on: boolean) => {
+                  AppSettings.shared().preferSoftwareDecode = on;
+                  AppSettings.shared().saveAll();
+                  NativeBridge.playerSetPreferSoftware(on);
+                  showToast(this.getUIContext(), '切换线路或重进房间生效');
+                })
+            }
+            .width('100%')
+            .padding({ left: 14, right: 12, top: 8, bottom: 8 })
+
+            Divider().strokeWidth(0.5).color($r('app.color.sl_divider')).margin({ left: 14 })
+
+            Row() {
+              Text('复制播放直链（临时有效）').fontSize(14).fontColor($r('app.color.sl_text_primary')).layoutWeight(1)
+              Button('复制')
+                .height(30)
+                .padding({ left: 14, right: 14 })
+                .fontSize(12)
+                .borderRadius(15)
+                .backgroundColor(AppSettings.shared().accentColor)
+                .fontColor('#FFFFFF')
+                .onClick(() => this.copyTempStreamLink())
+            }
+            .width('100%')
+            .padding({ left: 14, right: 12, top: 10, bottom: 10 })
           }
-          .padding(3)
-          .borderRadius(12)
+          .borderRadius(14)
           .backgroundColor($r('app.color.sl_card_elevated'))
           .width('100%')
         }
         .width('100%')
-
-        // 缓冲档位
-        Column({ space: 8 }) {
-          Text('缓冲档位')
-            .fontSize(13)
-            .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.sl_text_secondary'))
-            .width('100%')
-          Row({ space: 4 }) {
-            ForEach(BUFFER_PROFILES, (bp: BufferProfileConfig) => {
-              Text(bp.label)
-                .layoutWeight(1)
-                .textAlign(TextAlign.Center)
-                .height(34)
-                .fontSize(12)
-                .fontWeight(this.bufferProfileId === bp.id ? FontWeight.Bold : FontWeight.Normal)
-                .borderRadius(10)
-                .backgroundColor(this.bufferProfileId === bp.id ? AppSettings.shared().accentColor : Color.Transparent)
-                .fontColor(this.bufferProfileId === bp.id ? '#FFFFFF' : $r('app.color.sl_text_primary'))
-                .onClick(() => {
-                  this.bufferProfileId = bp.id;
-                  AppSettings.shared().bufferProfile = bp.id;
-                  AppSettings.shared().saveAll();
-                  this.applyBufferProfile();
-                })
-            }, (bp: BufferProfileConfig) => `${bp.id}_${this.bufferProfileId === bp.id ? 1 : 0}`)
-          }
-          .padding(3)
-          .borderRadius(12)
-          .backgroundColor($r('app.color.sl_card_elevated'))
-          .width('100%')
-        }
-        .width('100%')
-
-        // 开关与直链操作组
-        Column() {
-          Row() {
-            Text('播放诊断信息').fontSize(14).fontColor($r('app.color.sl_text_primary')).layoutWeight(1)
-            Toggle({ type: ToggleType.Switch, isOn: this.diagnosticsOn })
-              .selectedColor(AppSettings.shared().accentColor)
-              .onChange((on: boolean) => {
-                this.diagnosticsOn = on;
-                AppSettings.shared().diagnosticsEnabled = on;
-                AppSettings.shared().saveAll();
-              })
-          }
-          .width('100%')
-          .padding({ left: 14, right: 12, top: 8, bottom: 8 })
-
-          Divider().strokeWidth(0.5).color($r('app.color.sl_divider')).margin({ left: 14 })
-
-          Row() {
-            Text('优先软解').fontSize(14).fontColor($r('app.color.sl_text_primary')).layoutWeight(1)
-            Toggle({ type: ToggleType.Switch, isOn: AppSettings.shared().preferSoftwareDecode })
-              .selectedColor(AppSettings.shared().accentColor)
-              .onChange((on: boolean) => {
-                AppSettings.shared().preferSoftwareDecode = on;
-                AppSettings.shared().saveAll();
-                NativeBridge.playerSetPreferSoftware(on);
-                showToast(this.getUIContext(), '切换线路或重进房间生效');
-              })
-          }
-          .width('100%')
-          .padding({ left: 14, right: 12, top: 8, bottom: 8 })
-
-          Divider().strokeWidth(0.5).color($r('app.color.sl_divider')).margin({ left: 14 })
-
-          Row() {
-            Text('复制播放直链（临时有效）').fontSize(14).fontColor($r('app.color.sl_text_primary')).layoutWeight(1)
-            Button('复制')
-              .height(30)
-              .padding({ left: 14, right: 14 })
-              .fontSize(12)
-              .borderRadius(15)
-              .backgroundColor(AppSettings.shared().accentColor)
-              .fontColor('#FFFFFF')
-              .onClick(() => this.copyTempStreamLink())
-          }
-          .width('100%')
-          .padding({ left: 14, right: 12, top: 10, bottom: 10 })
-        }
-        .borderRadius(14)
-        .backgroundColor($r('app.color.sl_card_elevated'))
-        .width('100%')
+        .padding({ left: 18, right: 18, top: 14, bottom: 24 })
       }
-      .padding({ left: 18, right: 18, top: 16, bottom: 24 })
+      .layoutWeight(1)
+      .width('100%')
+      .align(Alignment.Top)
+      .scrollBar(BarState.Auto)
+      .edgeEffect(EdgeEffect.Spring)
     }
-    .align(Alignment.Top)
     .width('100%')
+    .height('100%')
   }
 
   @Builder
   SnapshotBuilder() {
-    Column({ space: 14 }) {
-      this.SheetHeader('画面截图')
-      if (this.snapshotPixelMap !== null) {
-        Image(this.snapshotPixelMap)
-          .width('100%')
-          .aspectRatio(Math.max(0.5, this.videoWidth / Math.max(1, this.videoHeight)))
-          .objectFit(ImageFit.Contain)
-          .borderRadius(14)
-          .border({ width: 0.5, color: $r('app.color.sl_card_border') })
-          .shadow({ radius: 14, color: '#1A000000', offsetY: 4 })
+    Column() {
+      // 标题固定在顶部，截图在横屏下可能高于面板可用高度，交给下方滚动区域
+      Column() {
+        this.SheetHeader('画面截图')
       }
-      Button('关闭')
+      .width('100%')
+      .padding({ left: 18, right: 18, top: 18 })
+
+      Scroll() {
+        Column({ space: 14 }) {
+          if (this.snapshotPixelMap !== null) {
+            Image(this.snapshotPixelMap)
+              .width('100%')
+              .aspectRatio(Math.max(0.5, this.videoWidth / Math.max(1, this.videoHeight)))
+              .objectFit(ImageFit.Contain)
+              .borderRadius(14)
+              .border({ width: 0.5, color: $r('app.color.sl_card_border') })
+              .shadow({ radius: 14, color: '#1A000000', offsetY: 4 })
+          }
+          Button('关闭')
+            .width('100%')
+            .height(42)
+            .borderRadius(21)
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .backgroundColor(AppSettings.shared().accentColor)
+            .fontColor('#FFFFFF')
+            .onClick(() => this.closeSheet())
+        }
         .width('100%')
-        .height(42)
-        .borderRadius(21)
-        .fontSize(14)
-        .fontWeight(FontWeight.Medium)
-        .backgroundColor(AppSettings.shared().accentColor)
-        .fontColor('#FFFFFF')
-        .onClick(() => {
-          this.sheetOpen = false;
-          this.activeSheet = '';
-        })
+        .padding({ left: 18, right: 18, top: 14, bottom: 18 })
+      }
+      .layoutWeight(1)
+      .width('100%')
+      .align(Alignment.Top)
+      .scrollBar(BarState.Auto)
+      .edgeEffect(EdgeEffect.Spring)
     }
-    .padding(18)
     .width('100%')
+    .height('100%')
   }
 
   @Builder
@@ -2290,11 +2354,15 @@ export struct LiveRoomPage {
     .height('100%')
     .backgroundColor($r('app.color.sl_page_bg'))
     .bindSheet($$this.sheetOpen, this.ActiveSheetBuilder(), {
-      height: SheetSize.MEDIUM,
+      // 横屏/横屏全屏下 MEDIUM 只剩很矮的一段，改用 LARGE，内容由面板内部滚动承载
+      height: this.sheetTall() ? SheetSize.LARGE : SheetSize.MEDIUM,
       showClose: false,
       backgroundColor: $r('app.color.sl_card_bg'),
       onDisappear: () => {
-        this.activeSheet = '';
+        // 收起动画结束前若已重新打开新的面板，保留当前内容
+        if (!this.sheetOpen) {
+          this.activeSheet = '';
+        }
         this.followFloating = true;
         if (this.portrait) {
           this.scrollChatToBottom();
