@@ -9,12 +9,16 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.lazy.items as listItems
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.HeartBroken
 import androidx.compose.material3.*
@@ -52,11 +56,26 @@ internal fun FavoritesScreen(
     var editing by remember { mutableStateOf<RoomInfo?>(null) }
     var removing by remember { mutableStateOf<RoomInfo?>(null) }
     var manage by remember { mutableStateOf(false) }
-    val rows by remember(filter, query, feed) {
-        derivedStateOf { feed.filtered(filter, query.orEmpty().trim()) }
+    var previewMode by remember {
+        mutableStateOf(app.followPreferences.getBoolean("followPreviewMode", false))
     }
+    val tabs = remember(feed.tags) {
+        buildList {
+            add("" to "全部")
+            add("live" to "直播中")
+            add("offline" to "未开播")
+            feed.tags.forEach { add("tag/${it.id}" to it.name) }
+        }
+    }
+    val initialPage = tabs.indexOfFirst { it.first == filter }.coerceAtLeast(0)
+    val pager = rememberPagerState(initialPage = initialPage) { tabs.size }
+    val scope = rememberCoroutineScope()
     val grid = rememberLazyGridState()
     var previous by remember { mutableIntStateOf(reselect) }
+    LaunchedEffect(pager.currentPage, tabs) {
+        val next = tabs.getOrNull(pager.currentPage)?.first.orEmpty()
+        if (filter != next) filter = next
+    }
     LaunchedEffect(reselect) {
         if (reselect != previous) {
             previous = reselect
@@ -65,6 +84,8 @@ internal fun FavoritesScreen(
     }
     fun choose(key: String) {
         filter = key
+        val index = tabs.indexOfFirst { it.first == key }.coerceAtLeast(0)
+        scope.launch { pager.animateScrollToPage(index) }
         grid.requestScrollToItem(0)
     }
 
@@ -84,6 +105,15 @@ internal fun FavoritesScreen(
             },
             actions = {
                 if (query == null) {
+                    IconButton(onClick = {
+                        previewMode = !previewMode
+                        app.followPreferences.edit().putBoolean("followPreviewMode", previewMode).apply()
+                    }) {
+                        Icon(
+                            if (previewMode) Icons.AutoMirrored.Filled.ViewList else Icons.Default.GridView,
+                            if (previewMode) "切换为列表视图" else "切换为预览卡片",
+                        )
+                    }
                     IconButton(onClick = { query = "" }) { Icon(Icons.Default.Search, "搜索关注") }
                     FavoriteMenu(app, feed, manage = { manage = true }, onSearch = onSearch)
                 }
@@ -103,17 +133,47 @@ internal fun FavoritesScreen(
         if (feed.error != null) LibraryError(feed.error.orEmpty(), feed::load)
         PullToRefreshBox(isRefreshing = feed.refreshing, onRefresh = { if (!feed.saving && !feed.loading) feed.load() },
             modifier = Modifier.weight(1f)) {
-            LazyVerticalGrid(GridCells.Adaptive(480.dp), state = grid, modifier = Modifier.fillMaxSize(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                items(rows, key = { it.key }) { room ->
-                    FollowRow(room, feed, select = { open(room) }, edit = { editing = room },
-                        remove = { removing = room }, modifier = Modifier.animateItem())
+            HorizontalPager(state = pager, modifier = Modifier.fillMaxSize(), key = { tabs.getOrNull(it)?.first ?: it }) { page ->
+                val pageKey = tabs.getOrNull(page)?.first.orEmpty()
+                val pageRows by remember(pageKey, query, feed) {
+                    derivedStateOf { feed.filtered(pageKey, query.orEmpty().trim()) }
                 }
-            }
-            if (rows.isEmpty() && !feed.loading && feed.error == null) {
-                val empty = feed.size == 0
-                EmptyListMessage(if (empty) "还没有关注的主播" else "没有符合条件的关注", feed::load) {
-                    if (empty) FilledTonalButton(onClick = onSearch) { Text("搜索主播") }
+                val pageGrid = if (page == pager.currentPage) grid else rememberLazyGridState()
+                Box(Modifier.fillMaxSize()) {
+                    if (previewMode) {
+                        LazyVerticalGrid(
+                            GridCells.Adaptive(180.dp),
+                            state = pageGrid,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            items(pageRows, key = { it.key }) { room ->
+                                FollowPreviewCard(
+                                    room = room,
+                                    feed = feed,
+                                    select = { open(room) },
+                                    edit = { editing = room },
+                                    modifier = Modifier.animateItem(),
+                                )
+                            }
+                        }
+                    } else {
+                        LazyVerticalGrid(GridCells.Adaptive(480.dp), state = pageGrid, modifier = Modifier.fillMaxSize(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            items(pageRows, key = { it.key }) { room ->
+                                FollowRow(room, feed, select = { open(room) }, edit = { editing = room },
+                                    remove = { removing = room }, modifier = Modifier.animateItem())
+                            }
+                        }
+                    }
+                    if (pageRows.isEmpty() && !feed.loading && feed.error == null) {
+                        val empty = feed.size == 0
+                        EmptyListMessage(if (empty) "还没有关注的主播" else "没有符合条件的关注", feed::load) {
+                            if (empty) FilledTonalButton(onClick = onSearch) { Text("搜索主播") }
+                        }
+                    }
                 }
             }
         }
@@ -146,8 +206,20 @@ internal fun FavoriteSwitcher(
     modifier: Modifier = Modifier,
     feed: FollowFeed = key(app.session?.followed) { rememberFollowFeed(app) },
 ) {
-    val rows by remember(feed) { derivedStateOf { feed.filtered("live", "") } }
+    var filter by rememberSaveable { mutableStateOf("live") }
+    val rows by remember(feed, filter) { derivedStateOf { feed.filtered(filter, "") } }
     Column(modifier) {
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            item { FollowFilter("直播中", filter == "live") { filter = "live" } }
+            item { FollowFilter("全部", filter.isEmpty()) { filter = "" } }
+            listItems(feed.tags, key = { "sw/${it.id}" }) { tag ->
+                val key = "tag/${tag.id}"
+                FollowFilter(tag.name, filter == key) { filter = key }
+            }
+        }
         feed.error?.let { LibraryError(it, feed::load) }
         if (feed.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
         PullToRefreshBox(feed.refreshing, { if (!feed.loading) feed.load() }, Modifier.weight(1f, fill = false)) {
@@ -160,7 +232,111 @@ internal fun FavoriteSwitcher(
                     TextButton(onClick = feed::load, modifier = Modifier.fillMaxWidth().padding(16.dp)) {
                         Icon(Icons.Default.Refresh, null)
                         Spacer(Modifier.width(8.dp))
-                        Text(if (feed.size == 0) "还没有关注的主播" else "暂无开播的关注，点击刷新")
+                        Text(if (feed.size == 0) "还没有关注的主播" else "暂无符合条件的关注，点击刷新")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FollowPreviewCard(
+    room: RoomInfo,
+    feed: FollowFeed,
+    select: () -> Unit,
+    edit: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val status = feed.status(room)
+    val platform = platforms[room.site]
+    val logo = painterResource(platform?.second ?: R.drawable.logo)
+    val title = feed.previewTitle(room) ?: room.title.ifBlank { room.name }
+    val coverUrlValue = feed.previewCover(room) ?: room.cover
+    val tempCover = feed.previewCardCover(room)
+    val online = feed.previewOnline(room)
+    val model = remember(tempCover, coverUrlValue, room.avatar) {
+        when {
+            tempCover != null -> tempCover.imageRequest(context)
+            coverUrlValue.isNotBlank() -> coverUrl(coverUrlValue)
+            else -> coverUrl(room.avatar)
+        }
+    }
+    Card(
+        modifier = modifier.fillMaxWidth().combinedClickable(
+            onClick = select,
+            onLongClick = edit,
+            onLongClickLabel = "设置标签",
+        ),
+    ) {
+        Column {
+            Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color(0xFF1A202C))) {
+                AsyncImage(
+                    model = model,
+                    contentDescription = title,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop,
+                    error = logo,
+                    fallback = logo,
+                )
+                Surface(
+                    modifier = Modifier.align(Alignment.TopStart).padding(6.dp),
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.68f),
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Box(
+                            Modifier.size(6.dp).background(
+                                if (status == true) Color(0xFF22C55E) else Color(0xFF94A3B8),
+                                CircleShape,
+                            )
+                        )
+                        Text(
+                            when (status) {
+                                true -> "直播中"
+                                false -> "未开播"
+                                null -> "查询中"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                        )
+                    }
+                }
+                if (online != null) {
+                    Surface(
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp),
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.68f),
+                    ) {
+                        Text(
+                            audienceLabel(online),
+                            Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                        )
+                    }
+                }
+            }
+            Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Image(logo, platform?.first, Modifier.size(16.dp))
+                    Text(
+                        room.name,
+                        Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    feed.duration(room)?.let {
+                        Text(it, maxLines = 1, style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }

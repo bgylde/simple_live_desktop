@@ -296,6 +296,65 @@ impl Home {
     ) {
         let result = match result {
             Ok(Ready::Station(Resolution::OffAir(details))) => {
+                if self.prefs.auto_switch_offline && !self.offline {
+                    let db = self.db.clone();
+                    let hub = self.account.hub.clone();
+                    let current_site = SITES[index].0.to_owned();
+                    let current_id = self
+                        .opening
+                        .as_ref()
+                        .and_then(|p| match &p.target.source {
+                            Source::Room(id) => Some(id.clone()),
+                            _ => None,
+                        })
+                        .unwrap_or_default();
+                    let generation = self.switch_generation.wrapping_add(1);
+                    self.switch_generation = generation;
+                    let window_handle = self.window;
+                    cx.spawn(async move |this, cx| {
+                        let next = cx
+                            .background_executor()
+                            .spawn(async move {
+                                let rows = db.lock().ok()?.favorites(0, 200).ok()?;
+                                let stop = AtomicBool::new(false);
+                                for row in rows {
+                                    if row.site == current_site && row.id == current_id {
+                                        continue;
+                                    }
+                                    if let Some(site_idx) = platform(&row.site)
+                                        && let Some(site) = browsing_adapter(site_idx, &hub)
+                                        && site.live_status(&row.id, &stop).unwrap_or(false)
+                                    {
+                                        return Some((site_idx, row.id, row.anchor));
+                                    }
+                                }
+                                None
+                            })
+                            .await;
+                        let _ = window_handle.update(cx, |_, _, cx| {
+                            let _ = this.update(cx, |h, cx| {
+                                if h.switch_generation == generation
+                                    && h.offair.is_some()
+                                    && let Some((site_idx, id, anchor)) = next
+                                {
+                                    h.offair = None;
+                                    h.notice =
+                                        Some(format!("当前主播已下播，已自动切换：{anchor}"));
+                                    h.show_opening(
+                                        Target {
+                                            index: site_idx,
+                                            source: Source::Room(id),
+                                            title: String::new(),
+                                            anchor,
+                                        },
+                                        cx,
+                                    );
+                                }
+                            });
+                        });
+                    })
+                    .detach();
+                }
                 self.opening = None;
                 self.favorites.cancel();
                 if self.covers.is_none() && !self.offline {
@@ -340,6 +399,57 @@ impl Home {
         cx.notify();
     }
 
+    fn switch_room_from_player(
+        &mut self,
+        site: String,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = platform(&site) else {
+            return;
+        };
+        if self.player.is_none() || self.opening.is_some() {
+            return;
+        }
+        self.switch_generation = self.switch_generation.wrapping_add(1);
+        self.player.take();
+        self.after_room_close(cx);
+        self.backdrop.apply(
+            window,
+            Material::Solid,
+            self.palette.dark,
+            self.palette.high_contrast,
+        );
+        let target = Target {
+            index,
+            source: Source::Room(id),
+            title: String::new(),
+            anchor: String::new(),
+        };
+        let handle = self.window;
+        cx.spawn(async move |this, cx| {
+            // 等待上一个播放视图释放视频表面与硬件帧后再挂载新房间。
+            for _ in 0..20 {
+                let ready = this.update(cx, |h, _| h.host.ready()).unwrap_or(false);
+                if ready {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+            }
+            let _ = handle.update(cx, |_, _, cx| {
+                let _ = this.update(cx, |h, cx| {
+                    if h.player.is_none() && h.opening.is_none() {
+                        h.show_opening(target, cx);
+                    }
+                });
+            });
+        })
+        .detach();
+    }
+
     fn mount_station(
         &mut self,
         index: usize,
@@ -362,6 +472,107 @@ impl Home {
         let station = station.with_site_badge(SITES[index].1, self.icons[index].clone());
         #[cfg(windows)]
         let station = station.with_notice_avatars(move |url| avatars.clone().fetch(url));
+        let fav_db = self.db.clone();
+        let live_snapshot = self.favorites.live_status_snapshot();
+        let provider: player_ui::FavoritesProvider = Arc::new(move || {
+            let Ok(store) = fav_db.try_lock() else {
+                return Vec::new();
+            };
+            let Ok(rows) = store.favorites(0, 200) else {
+                return Vec::new();
+            };
+            rows.into_iter()
+                .map(|r| {
+                    let site_label = platform(&r.site)
+                        .map_or(r.site.as_str(), |idx| SITES[idx].1)
+                        .to_owned();
+                    let live = live_snapshot.get(&(r.site.clone(), r.id.clone())).copied();
+                    player_ui::SwitchRoomItem {
+                        site: r.site,
+                        site_label,
+                        id: r.id,
+                        anchor: r.anchor,
+                        title: r.title,
+                        live,
+                    }
+                })
+                .collect()
+        });
+        let (switch_tx, mut switch_rx) = tokio::sync::mpsc::unbounded_channel::<(String, String)>();
+        let on_switch: player_ui::SwitchRoomCallback = Arc::new(move |site, id| {
+            let _ = switch_tx.send((site, id));
+        });
+        let station = station.with_room_switcher(provider, on_switch);
+        let switch_window = self.window;
+        cx.spawn(async move |this, cx| {
+            if let Some((site, id)) = switch_rx.recv().await {
+                let _ = switch_window.update(cx, |_, w, cx| {
+                    let _ = this.update(cx, |h, cx| {
+                        h.switch_room_from_player(site, id, w, cx);
+                    });
+                });
+            }
+        })
+        .detach();
+        let generation = self.switch_generation.wrapping_add(1);
+        self.switch_generation = generation;
+        let interval_min = self.prefs.auto_switch_minutes;
+        if interval_min > 0 && !self.offline {
+            let db = self.db.clone();
+            let hub = self.account.hub.clone();
+            let current_site = SITES[index].0.to_owned();
+            let current_id = self
+                .opening
+                .as_ref()
+                .and_then(|p| match &p.target.source {
+                    Source::Room(id) => Some(id.clone()),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            let timer_window = self.window;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_secs(u64::from(interval_min) * 60))
+                    .await;
+                let still_playing = this
+                    .update(cx, |h, _| {
+                        h.switch_generation == generation && h.player.is_some()
+                    })
+                    .unwrap_or(false);
+                if !still_playing {
+                    return;
+                }
+                let next = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let rows = db.lock().ok()?.favorites(0, 200).ok()?;
+                        let stop = AtomicBool::new(false);
+                        for row in rows {
+                            if row.site == current_site && row.id == current_id {
+                                continue;
+                            }
+                            if let Some(site_idx) = platform(&row.site)
+                                && let Some(site) = browsing_adapter(site_idx, &hub)
+                                && site.live_status(&row.id, &stop).unwrap_or(false)
+                            {
+                                return Some((row.site, row.id));
+                            }
+                        }
+                        None
+                    })
+                    .await;
+                if let Some((site, id)) = next {
+                    let _ = timer_window.update(cx, |_, w, cx| {
+                        let _ = this.update(cx, |h, cx| {
+                            if h.switch_generation == generation {
+                                h.switch_room_from_player(site, id, w, cx);
+                            }
+                        });
+                    });
+                }
+            })
+            .detach();
+        }
         self.backdrop.apply(
             window,
             Material::Solid,

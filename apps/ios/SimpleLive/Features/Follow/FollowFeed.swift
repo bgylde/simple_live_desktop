@@ -10,6 +10,7 @@ public final class FollowFeed {
     private var rawTagsData = Data("[]".utf8)
     private var tagNames: [String: String] = [:]
     private var statuses: [String: FollowStatus] = [:]
+    private var cardCovers: [String: CardCover] = [:]
     private var recentCache: [String: (status: FollowStatus, until: TimeInterval)] = [:]
     private var limitedUntil: TimeInterval = 0
     private var activeRequests: [SiteRequest] = []
@@ -30,6 +31,25 @@ public final class FollowFeed {
 
     public func status(for room: RoomInfo) -> Bool? {
         statuses[room.roomKey]?.live
+    }
+
+    public func previewTitle(for room: RoomInfo) -> String? {
+        guard let title = statuses[room.roomKey]?.title, !title.isEmpty else { return nil }
+        return title
+    }
+
+    public func previewCover(for room: RoomInfo) -> String? {
+        guard let cover = statuses[room.roomKey]?.cover, !cover.isEmpty else { return nil }
+        return cover
+    }
+
+    public func previewOnline(for room: RoomInfo) -> Int64? {
+        guard statuses[room.roomKey]?.live == true, let online = statuses[room.roomKey]?.online, online > 0 else { return nil }
+        return online
+    }
+
+    public func cardCover(for room: RoomInfo) -> CardCover? {
+        cardCovers[room.roomKey]
     }
 
     public func duration(for room: RoomInfo) -> String? {
@@ -203,10 +223,18 @@ public final class FollowFeed {
                             let status = try await FFIWork.run {
                                 try req.followStatus(site: room.site, id: room.id)
                             }
+                            let tempCover = room.site == "douyin"
+                                ? (try? await FFIWork.run { try req.takeCardCover(id: room.id) }) ?? nil
+                                : nil
                             guard !Task.isCancelled else { return }
                             await MainActor.run { [weak self] in
                                 guard let self, self.generation == token else { return }
                                 self.statuses[room.roomKey] = status
+                                if let tempCover {
+                                    self.cardCovers[room.roomKey] = tempCover
+                                } else {
+                                    self.cardCovers.removeValue(forKey: room.roomKey)
+                                }
                                 self.recentCache[room.memberId] = (status, CFAbsoluteTimeGetCurrent() + 60)
                             }
                         } catch let error as LiveError {
@@ -221,7 +249,7 @@ public final class FollowFeed {
                                 return
                             }
                             if error == .Offline {
-                                let offline = FollowStatus(live: false, startedAt: nil)
+                                let offline = FollowStatus(live: false, startedAt: nil, title: nil, cover: nil, online: nil)
                                 await MainActor.run { [weak self] in
                                     guard let self, self.generation == token else { return }
                                     self.statuses[room.roomKey] = offline

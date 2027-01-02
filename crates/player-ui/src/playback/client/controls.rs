@@ -13,6 +13,7 @@ pub(super) enum Pane {
     Route,
     Settings,
     Chat,
+    Favorites,
 }
 
 pub(super) struct Menu {
@@ -21,12 +22,13 @@ pub(super) struct Menu {
     scroll: ScrollHandle,
 }
 
-const COMMANDS: [(&str, Icon, &str); 9] = [
+const COMMANDS: [(&str, Icon, &str); 10] = [
     ("quality-list", Icon::Adjust, "清晰度"),
     ("route-list", Icon::Link, "播放线路"),
     ("comment-settings", Icon::Settings, "画面与弹幕"),
     ("overlay", Icon::Danmaku, "显示弹幕"),
     ("chat", Icon::Chat, "打开互动"),
+    ("favorites", Icon::Star, "关注列表"),
     ("favorite", Icon::Star, "关注主播"),
     ("page-link", Icon::Copy, "复制直播间链接"),
     ("browser", Icon::External, "在浏览器打开"),
@@ -135,6 +137,11 @@ impl Room {
             self.menu = None;
             return;
         }
+        if pane == Pane::Favorites
+            && let Some((provider, _)) = &self.switcher
+        {
+            self.fav_items = provider();
+        }
         let focus = match pane {
             Pane::Quality => self.quality,
             Pane::Route => self.route,
@@ -155,6 +162,7 @@ impl Room {
             Pane::Route => self.station.sources.len(),
             Pane::More => COMMANDS.len(),
             Pane::Settings => FIELDS.len(),
+            Pane::Favorites => self.fav_items.len(),
             Pane::Chat => 0,
         }
     }
@@ -213,6 +221,15 @@ impl Player {
                 FIELDS[i].0.adjust(room, &mut self.brightness, delta);
                 if matches!(FIELDS[i].0, Field::Font | Field::Reset) {
                     room.invalidate_chat(cx);
+                }
+            }
+            Pane::Favorites => {
+                if let Some((_, on_switch)) = &room.switcher
+                    && let Some(it) = room.fav_items.get(i)
+                    && (it.site != room.station.room.site || it.id != room.station.room.id)
+                {
+                    room.menu = None;
+                    on_switch(it.site.clone(), it.id.clone());
                 }
             }
             Pane::Chat => {}
@@ -452,6 +469,7 @@ impl Player {
             Pane::Route => "选择播放线路",
             Pane::More => "更多播放选项",
             Pane::Settings => "画面与弹幕",
+            Pane::Favorites => "关注列表",
             Pane::Chat => "实时互动",
         };
         let close = || {
@@ -652,6 +670,27 @@ impl Player {
                             .child(step("increase", 1, "+"))
                     }
                 };
+            }
+            Pane::Favorites => {
+                let it = &room.fav_items[i];
+                let selected = it.site == room.station.room.site && it.id == room.station.room.id;
+                let label = if it.anchor.trim().is_empty() {
+                    it.id.clone()
+                } else {
+                    it.anchor.clone()
+                };
+                row = row.child(
+                    item("关注")
+                        .aria_label(label.clone())
+                        .aria_selected(selected)
+                        .child(div().min_w_0().flex_1().truncate().child(label))
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(p.dim)
+                                .child(it.site_label.clone()),
+                        ),
+                );
             }
             Pane::Chat => {}
         }

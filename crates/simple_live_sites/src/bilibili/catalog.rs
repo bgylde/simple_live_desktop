@@ -41,6 +41,25 @@ pub(super) fn started_at(value: &Value, live: bool) -> Option<i64> {
         .or_else(|| crate::fields::live_started_at(&value["live_time"], live))
 }
 
+pub(super) fn preview(value: &Value, live: bool) -> crate::FollowPreview {
+    let title = text(&value["title"], 256);
+    // 在播预览优先取 keyframe 实时画面帧，回退至静态封面。
+    let keys: &[&str] = if live {
+        &["keyframe", "user_cover", "cover", "system_cover"]
+    } else {
+        &["user_cover", "cover", "keyframe", "system_cover"]
+    };
+    let cover = keys.iter().find_map(|key| image(&value[*key]));
+    crate::FollowPreview {
+        live,
+        started_at: started_at(value, live),
+        title: (!title.is_empty()).then_some(title),
+        cover,
+        directory_cover: None,
+        online: number(&value["online"]).filter(|_| live),
+    }
+}
+
 fn room(value: &Value, id: u64, live: bool) -> Room {
     let title = text(&value["title"], 256);
     Room {

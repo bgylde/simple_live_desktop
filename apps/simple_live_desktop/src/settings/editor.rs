@@ -151,6 +151,9 @@ impl Home {
                     Row::Gamepad => ("gamepad", &mut self.prefs.gamepad),
                     Row::NewWindow => ("new_window", &mut self.prefs.new_window),
                     Row::Muted => ("muted", &mut self.prefs.muted),
+                    Row::AutoSwitchOffline => {
+                        ("auto_switch_offline", &mut self.prefs.auto_switch_offline)
+                    }
                     Row::AutoUpdateCheck => {
                         ("auto_update_check", &mut self.prefs.auto_update_check)
                     }
@@ -363,10 +366,14 @@ mod tests {
 
     #[test]
     fn keyboard_follows_visible_accounts_in_both_directions() {
-        use Row::{Account, Danmaku, Muted};
+        use Row::{Account, AutoSwitchOffline, Combo, Danmaku, Muted};
+        let interval = Combo(Field::AutoSwitchInterval);
         for (hidden, expected) in [
-            (false, &[Muted, Account, Danmaku][..]),
-            (true, &[Muted, Danmaku]),
+            (
+                false,
+                &[Muted, AutoSwitchOffline, interval, Account, Danmaku][..],
+            ),
+            (true, &[Muted, AutoSwitchOffline, interval, Danmaku]),
         ] {
             let visible = rows(hidden);
             for pair in expected.windows(2) {

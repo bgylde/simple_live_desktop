@@ -51,37 +51,48 @@ public struct RoomPanelView: View {
 
             Divider()
 
-            Group {
-                switch selectedTab {
-                case .chat:
-                    ChatListPanel(
-                        messages: session.danmaku.normalMessages,
-                        pinned: activeSC,
-                        statusText: session.danmaku.chatStatus,
-                        appearance: session.app.settings.chatAppearance,
-                        enabled: session.app.settings.danmaku.messages || session.app.settings.danmaku.superChats
-                    )
-                case .superChat:
-                    if activeSC.isEmpty && history.isEmpty {
-                        EmptyStateView(systemImage: "star", message: "暂无置顶留言")
-                    } else {
-                        ScrollView {
-                            LazyVStack(spacing: AppMetrics.compactSpacing) {
-                                ForEach(activeSC + history) { line in
-                                    SuperChatCardView(line: line)
+            TabView(selection: $selectedTab) {
+                ForEach(tabs) { tab in
+                    Group {
+                        switch tab {
+                        case .chat:
+                            ChatListPanel(
+                                messages: session.danmaku.normalMessages,
+                                pinned: activeSC,
+                                statusText: session.danmaku.chatStatus,
+                                appearance: session.app.settings.chatAppearance,
+                                enabled: session.app.settings.danmaku.messages || session.app.settings.danmaku.superChats
+                            )
+                        case .superChat:
+                            if activeSC.isEmpty && history.isEmpty {
+                                EmptyStateView(systemImage: "star", message: "暂无置顶留言")
+                            } else {
+                                ScrollView {
+                                    LazyVStack(spacing: AppMetrics.compactSpacing) {
+                                        ForEach(activeSC + history) { line in
+                                            SuperChatCardView(line: line)
+                                        }
+                                    }
+                                    .padding(.horizontal, AppMetrics.pagePadding)
+                                    .padding(.vertical, AppMetrics.gridSpacing)
                                 }
                             }
-                            .padding(.horizontal, AppMetrics.pagePadding)
-                            .padding(.vertical, AppMetrics.gridSpacing)
+                        case .favorites:
+                            FavoriteQuickSwitchPanel(session: session)
+                        case .settings:
+                            InRoomSettingsPanel(session: session, onOpenMenu: onOpenMenu)
                         }
                     }
-                case .favorites:
-                    FavoriteQuickSwitchPanel(session: session)
-                case .settings:
-                    InRoomSettingsPanel(session: session, onOpenMenu: onOpenMenu)
+                    .tag(tab)
                 }
             }
+            .tabViewStyle(.page(indexDisplayMode: .never))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onChange(of: session.supportsPinned) { _, supported in
+                if !supported && selectedTab == .superChat {
+                    selectedTab = .chat
+                }
+            }
         }
         .background(Color(.systemBackground))
     }
@@ -293,42 +304,57 @@ public struct SuperChatCardView: View {
 public struct FavoriteQuickSwitchPanel: View {
     @Bindable var session: RoomSession
     @State private var feed: FollowFeed?
+    @State private var filter: String = "live"
 
     public var body: some View {
-        let rows = feed?.filtered(filter: "live", query: "") ?? []
-        Group {
-            if let feed {
-                if feed.loading && rows.isEmpty {
-                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if rows.isEmpty {
-                    EmptyStateView(
-                        systemImage: "heart",
-                        message: feed.totalCount == 0 ? "还没有关注的主播" : "暂无开播的关注",
-                        actionTitle: "刷新",
-                        action: { feed.load(reuseRecent: false) }
-                    )
-                } else {
-                    ScrollView {
-                        LazyVStack(spacing: AppMetrics.compactSpacing) {
-                            ForEach(rows, id: \.roomKey) { room in
-                                FollowRowCard(
-                                    room: room,
-                                    isLive: true,
-                                    loading: feed.loading,
-                                    detail: feed.duration(for: room) ?? feed.tagName(for: room),
-                                    playing: room.roomKey == session.room?.roomKey,
-                                    onTap: { session.switchRoom(room) }
-                                )
-                            }
-                        }
-                        .padding(.horizontal, AppMetrics.pagePadding)
-                        .padding(.vertical, AppMetrics.gridSpacing)
+        let rows = feed?.filtered(filter: filter, query: "") ?? []
+        VStack(spacing: 0) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    quickChip(title: "直播中", id: "live")
+                    quickChip(title: "全部", id: "")
+                    ForEach(feed?.tags ?? []) { tag in
+                        quickChip(title: tag.name, id: "tag/\(tag.id)")
                     }
-                    .background(AppMetrics.pageBackground)
-                    .refreshable { feed.load(reuseRecent: false) }
                 }
-            } else {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.horizontal, AppMetrics.pagePadding)
+                .padding(.vertical, 8)
+            }
+            Divider()
+            Group {
+                if let feed {
+                    if feed.loading && rows.isEmpty {
+                        ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if rows.isEmpty {
+                        EmptyStateView(
+                            systemImage: "heart",
+                            message: feed.totalCount == 0 ? "还没有关注的主播" : "暂无符合条件的关注",
+                            actionTitle: "刷新",
+                            action: { feed.load(reuseRecent: false) }
+                        )
+                    } else {
+                        ScrollView {
+                            LazyVStack(spacing: AppMetrics.compactSpacing) {
+                                ForEach(rows, id: \.roomKey) { room in
+                                    FollowRowCard(
+                                        room: room,
+                                        isLive: feed.status(for: room),
+                                        loading: feed.loading,
+                                        detail: feed.duration(for: room) ?? feed.tagName(for: room),
+                                        playing: room.roomKey == session.room?.roomKey,
+                                        onTap: { session.switchRoom(room) }
+                                    )
+                                }
+                            }
+                            .padding(.horizontal, AppMetrics.pagePadding)
+                            .padding(.vertical, AppMetrics.gridSpacing)
+                        }
+                        .background(AppMetrics.pageBackground)
+                        .refreshable { feed.load(reuseRecent: false) }
+                    }
+                } else {
+                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             }
         }
         .onAppear {
@@ -341,6 +367,25 @@ public struct FavoriteQuickSwitchPanel: View {
         .onDisappear {
             feed?.cancel()
         }
+    }
+
+    private func quickChip(title: String, id: String) -> some View {
+        let active = filter == id
+        return Button {
+            filter = id
+        } label: {
+            Text(title)
+                .font(.caption.weight(active ? .semibold : .regular))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .foregroundStyle(active ? Color.white : Color.primary)
+                .background(active ? Color.accentColor : AppMetrics.cardBackground, in: Capsule())
+                .overlay(
+                    Capsule()
+                        .strokeBorder(active ? Color.accentColor : AppMetrics.cardBorder, lineWidth: 0.5)
+                )
+        }
+        .buttonStyle(.plain)
     }
 }
 

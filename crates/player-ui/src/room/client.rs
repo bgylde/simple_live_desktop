@@ -31,6 +31,10 @@ pub struct PreparedStation {
     settings: Preferences,
     notice_loader: Option<NoticeLoader>,
     badge: Option<(&'static str, Arc<gpui::Image>)>,
+    switcher: Option<(
+        crate::station::FavoritesProvider,
+        crate::station::SwitchRoomCallback,
+    )>,
 }
 
 fn room_caption(title: &str, anchor: &str) -> String {
@@ -49,6 +53,15 @@ impl PreparedStation {
 
     pub fn with_site_badge(mut self, label: &'static str, logo: Arc<gpui::Image>) -> Self {
         self.badge = Some((label, logo));
+        self
+    }
+
+    pub fn with_room_switcher(
+        mut self,
+        provider: crate::station::FavoritesProvider,
+        on_switch: crate::station::SwitchRoomCallback,
+    ) -> Self {
+        self.switcher = Some((provider, on_switch));
         self
     }
 
@@ -76,6 +89,7 @@ impl Station {
             settings,
             notice_loader: None,
             badge: None,
+            switcher: None,
         })
     }
 }
@@ -99,6 +113,7 @@ impl PlayerHost {
             settings,
             notice_loader,
             badge,
+            switcher,
         } = prepared;
         // 直接使用已解析的元数据，GPUI 的平台窗口标题在此时可能仍为空。
         let title = room_caption(&station.room.title, &station.room.anchor);
@@ -192,6 +207,14 @@ impl PlayerHost {
                         p.attach_notice_avatars(loader, cx);
                     }
                     p.paid.enabled = matches!(station.room.site.as_str(), "douyu" | "huya");
+                    if let Some((provider, on_switch)) = switcher {
+                        p.attach_switcher(
+                            provider,
+                            on_switch,
+                            station.room.site.clone(),
+                            station.room.id.clone(),
+                        );
+                    }
                     p.set_station(badge, &station.room.anchor, station.room.online);
                     p.status = if chat.is_none() {
                         "当前房间未提供可用的公开互动入口"

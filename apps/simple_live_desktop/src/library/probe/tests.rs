@@ -31,7 +31,10 @@ fn at_most_three_active_and_old_work_is_not_published() {
                 thread::sleep(Duration::from_millis(1));
             }
             live.fetch_sub(1, Ordering::AcqRel);
-            Ok(true)
+            Ok(FollowPreview {
+                live: true,
+                ..Default::default()
+            })
         }),
     )
     .unwrap();
@@ -64,7 +67,10 @@ fn cooldown_blocks_only_restricted_site_and_failures_are_unknown() {
             match key.site {
                 0 => Err(SiteError::RateLimited),
                 1 => Err(SiteError::Timeout),
-                2 => Ok(false),
+                2 => Ok(FollowPreview {
+                    live: false,
+                    ..Default::default()
+                }),
                 _ => Err(SiteError::Malformed),
             }
         }),
@@ -98,21 +104,32 @@ fn only_consecutive_transient_failures_trigger_backoff_and_never_shorten_cooldow
     };
     for _ in 1..FAILURE_LIMIT {
         assert_eq!(
-            health.observe(Err(SiteError::Timeout), now),
+            health.observe::<FollowPreview>(&Err(SiteError::Timeout), now),
             Status::Unknown
         );
     }
     assert_eq!(health.blocked_until, now);
-    assert_eq!(health.observe(Ok(false), now), Status::Offline);
+    assert_eq!(
+        health
+            .observe_preview(
+                Ok(FollowPreview {
+                    live: false,
+                    ..Default::default()
+                }),
+                now
+            )
+            .0,
+        Status::Offline
+    );
     for _ in 1..FAILURE_LIMIT {
-        health.observe(Err(SiteError::Network), now);
+        health.observe::<FollowPreview>(&Err(SiteError::Network), now);
     }
     assert_eq!(health.blocked_until, now);
-    health.observe(Err(SiteError::Timeout), now);
+    health.observe::<FollowPreview>(&Err(SiteError::Timeout), now);
     assert_eq!(health.blocked_until, now + BACKOFF);
-    health.observe(Err(SiteError::RateLimited), now);
+    health.observe::<FollowPreview>(&Err(SiteError::RateLimited), now);
     for _ in 0..FAILURE_LIMIT {
-        health.observe(Err(SiteError::Timeout), now);
+        health.observe::<FollowPreview>(&Err(SiteError::Timeout), now);
     }
     assert_eq!(health.blocked_until, now + COOLDOWN);
 }
@@ -120,7 +137,16 @@ fn only_consecutive_transient_failures_trigger_backoff_and_never_shorten_cooldow
 #[test]
 fn dispatch_is_paced_and_each_user_batch_is_bounded() {
     let gap = Duration::from_millis(2);
-    let pool = Pool::start(gap, Arc::new(|_, _| Ok(true))).unwrap();
+    let pool = Pool::start(
+        gap,
+        Arc::new(|_, _| {
+            Ok(FollowPreview {
+                live: true,
+                ..Default::default()
+            })
+        }),
+    )
+    .unwrap();
     let start = Instant::now();
     let mut out = pool.submit(
         (0..LIBRARY_PAGE_SIZE + 5).map(|n| job(n, 0)).collect(),

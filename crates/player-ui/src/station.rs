@@ -2,6 +2,19 @@ use simple_live_sites::{LiveSite, Quality, Source as Track};
 use simple_live_store::Store;
 use std::sync::{Arc, Mutex};
 
+#[derive(Clone, Debug)]
+pub struct SwitchRoomItem {
+    pub site: String,
+    pub site_label: String,
+    pub id: String,
+    pub anchor: String,
+    pub title: String,
+    pub live: Option<bool>,
+}
+
+pub type SwitchRoomCallback = Arc<dyn Fn(String, String) + Send + Sync>;
+pub type FavoritesProvider = Arc<dyn Fn() -> Vec<SwitchRoomItem> + Send + Sync>;
+
 pub struct Station {
     pub site: Arc<dyn LiveSite>,
     pub room: simple_live_sites::Room,

@@ -34,6 +34,14 @@ import org.simplelive.player.SourceSelection
 import uniffi.simple_live_ffi.RoomEntry
 import uniffi.simple_live_ffi.RoomInfo
 
+internal fun nextAutoSwitchChannel(channels: List<RoomInfo>, currentKey: String?): RoomInfo? {
+    val live = channels.filter { it.live }
+    if (live.isEmpty()) return null
+    val idx = live.indexOfFirst { it.key == currentKey }
+    val candidate = if (idx >= 0) live[(idx + 1) % live.size] else live.first()
+    return candidate.takeIf { it.key != currentKey }
+}
+
 internal class WatchScreen(
     private val host: MainActivity,
     private val library: Library,
@@ -102,6 +110,12 @@ internal class WatchScreen(
     private var demoState: PlaybackState? = null
     private var lastReport = ""
     private var timerAt = 0L
+    private var autoSwitchCheckedKey: String? = null
+    private val autoSwitchTick = Runnable {
+        if (!closed && !suspended && phase == Phase.PLAYING && prefs.autoSwitchInterval > 0) {
+            autoSwitchToNext("已自动切换至下一个直播间")
+        }
+    }
     private val timer = Runnable { exit() }
     private val hide = Runnable { hideControls() }
     private val hold = Runnable {
@@ -428,6 +442,8 @@ internal class WatchScreen(
             Phase.RECOVERING else event.phase
         pauseButton?.let { if (it.text != pauseLabel) it.text = pauseLabel }
         if (phase == Phase.PLAYING) {
+            autoSwitchCheckedKey = null
+            scheduleAutoSwitch()
             presentedSource = event.sourceIndex
             if (bar.isVisible && event.recovery.qualityRestored) updateControlSummary()
             discardPreviousQuality()
@@ -455,9 +471,15 @@ internal class WatchScreen(
     private fun presentPlayback(text: String) {
         message(text)
         if (phase == Phase.FAILED) {
+            cancelAutoSwitch()
             if (playback.expired && requests.canRefresh) {
                 resolve(RoomLoad.Refresh(ticket?.qualities?.getOrNull(qualityIndex)?.id))
-            } else controls()
+            } else {
+                controls()
+                maybeAutoSwitchOnOffline()
+            }
+        } else if (phase == Phase.PAUSED) {
+            cancelAutoSwitch()
         }
     }
 
@@ -817,6 +839,49 @@ internal class WatchScreen(
 
     private fun available() = channels.ifEmpty { if (freshDirectory) directory.filter { it.live } else emptyList() }
 
+    private fun scheduleAutoSwitch() {
+        cancelAutoSwitch()
+        val minutes = prefs.autoSwitchInterval
+        if (minutes <= 0 || demo != null || closed || suspended || phase != Phase.PLAYING) return
+        postDelayed(autoSwitchTick, minutes * 60_000L)
+    }
+
+    private fun cancelAutoSwitch() {
+        removeCallbacks(autoSwitchTick)
+    }
+
+    private fun autoSwitchToNext(prefix: String) {
+        val next = nextAutoSwitchChannel(available(), room?.key)
+        if (next == null) {
+            host.notice("暂无其他开播的关注直播间")
+            return
+        }
+        host.notice("$prefix：${next.anchor.ifBlank { next.id }}")
+        room = next
+        autoSwitchCheckedKey = null
+        resolve()
+        scan.resume()
+    }
+
+    private fun maybeAutoSwitchOnOffline() {
+        if (!prefs.autoSwitchOnOffline || demo != null || closed || suspended) return
+        val current = room ?: return
+        if (autoSwitchCheckedKey == current.key) return
+        autoSwitchCheckedKey = current.key
+        library.run({
+            val req = uniffi.simple_live_ffi.SiteRequest()
+            try {
+                req.liveStatus(current.site, current.id)
+            } finally {
+                req.close()
+            }
+        }, failed = { /* 网络故障不触发自动换台 */ }) { live ->
+            if (!closed && !suspended && room?.key == current.key && !live) {
+                autoSwitchToNext("当前主播已下播，已自动切换")
+            }
+        }
+    }
+
     private fun noChannels() = host.notice(
         if (freshDirectory) "没有可切换的频道" else "暂无已确认开播的关注，请稍后重试或返回目录刷新"
     )
@@ -1023,6 +1088,7 @@ internal class WatchScreen(
     fun close() {
         if (closed) return
         closed = true
+        cancelAutoSwitch()
         cancelConfirm()
         overlay.onChatStatusChanged = null
         drawers.close(restore = false)

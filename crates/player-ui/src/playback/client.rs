@@ -19,6 +19,10 @@ pub struct PreparedStation {
     station: Station,
     prefs: Preferences,
     badge: Option<Badge>,
+    switcher: Option<(
+        crate::station::FavoritesProvider,
+        crate::station::SwitchRoomCallback,
+    )>,
 }
 
 impl Station {
@@ -31,6 +35,7 @@ impl Station {
             station: self,
             prefs,
             badge: None,
+            switcher: None,
         })
     }
 }
@@ -41,6 +46,14 @@ impl PreparedStation {
     }
     pub fn with_site_badge(mut self, name: &'static str, logo: Arc<Image>) -> Self {
         self.badge = Some((name, logo));
+        self
+    }
+    pub fn with_room_switcher(
+        mut self,
+        provider: crate::station::FavoritesProvider,
+        on_switch: crate::station::SwitchRoomCallback,
+    ) -> Self {
+        self.switcher = Some((provider, on_switch));
         self
     }
 }
@@ -113,6 +126,11 @@ impl Retries {
 
 pub(super) struct Room {
     station: Station,
+    switcher: Option<(
+        crate::station::FavoritesProvider,
+        crate::station::SwitchRoomCallback,
+    )>,
+    fav_items: Vec<crate::station::SwitchRoomItem>,
     avatar: Option<Arc<RenderImage>>,
     badge: Option<Badge>,
     chat: chat::Panel,
@@ -298,6 +316,7 @@ impl PlayerHost {
             station,
             prefs,
             badge,
+            switcher,
         } = prepared;
         ensure!(
             !station.sources.is_empty() && !station.qualities.is_empty(),
@@ -322,6 +341,8 @@ impl PlayerHost {
                 let owner = cx.weak_entity();
                 player.room = Some(Room {
                     station,
+                    switcher,
+                    fav_items: Vec::new(),
                     badge,
                     chat,
                     chat_view: cx.new(|_| ChatView(owner)),
@@ -484,6 +505,7 @@ impl Player {
             "quality-list" => Some(Pane::Quality),
             "route-list" => Some(Pane::Route),
             "comment-settings" => Some(Pane::Settings),
+            "favorites" => Some(Pane::Favorites),
             "chat" if room.compact => Some(Pane::Chat),
             _ => None,
         };

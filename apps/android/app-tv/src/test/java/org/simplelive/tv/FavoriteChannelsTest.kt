@@ -107,6 +107,16 @@ class FavoriteChannelsTest {
         }
     }
 
+    @Test fun nextAutoSwitchChannelSkipsOfflineAndWrapsAround() {
+        val r1 = RoomInfo("huya", "1", "A", "", "", "", 0, true)
+        val r2 = RoomInfo("huya", "2", "B", "", "", "", 0, false)
+        val r3 = RoomInfo("huya", "3", "C", "", "", "", 0, true)
+        assertEquals("huya:3", nextAutoSwitchChannel(listOf(r1, r2, r3), "huya:1")?.key)
+        assertEquals("huya:1", nextAutoSwitchChannel(listOf(r1, r2, r3), "huya:3")?.key)
+        assertNull(nextAutoSwitchChannel(listOf(r1), "huya:1"))
+        assertNull(nextAutoSwitchChannel(listOf(r2), "huya:2"))
+    }
+
     @Test fun wakeSkipsUnavailableRoomOnLastPageAndRechecksEarlierFavorites() {
         scan.refresh(2, setOf("huya:49", "huya:1"))
         source.pages.removeFirst().second(page(2, 49..49, false))

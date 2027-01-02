@@ -534,10 +534,9 @@ fn first_page(doc: &str) -> SiteResult<Page> {
 }
 
 fn has_ttwid(cookie: &HeaderValue) -> bool {
-    cookie.to_str().is_ok_and(|raw| {
-        raw.split(';')
-            .any(|part| part.trim().starts_with("ttwid="))
-    })
+    cookie
+        .to_str()
+        .is_ok_and(|raw| raw.split(';').any(|part| part.trim().starts_with("ttwid=")))
 }
 
 fn merge_ttwid(existing: Option<HeaderValue>, ttwid: &str) -> Option<HeaderValue> {
@@ -1157,6 +1156,28 @@ impl LiveSite for Douyin {
     fn live_status(&self, id: &str, cancel: &AtomicBool) -> SiteResult<bool> {
         let cookie = self.request_cookie();
         live_state(&lookup(id, cancel, false, cookie.as_ref())?["room"], false)
+    }
+
+    fn follow_preview(&self, id: &str, cancel: &AtomicBool) -> SiteResult<crate::FollowPreview> {
+        let cookie = self.request_cookie();
+        let info = lookup(id, cancel, false, cookie.as_ref())?;
+        let live = live_state(&info["room"], false)?;
+        let title = text(&info["room"]["title"], 256);
+        let (cover, directory_cover) = cover::select(&info["room"]["cover"], true);
+        let online = live
+            .then(|| {
+                number(&info["room"]["user_count_str"])
+                    .or_else(|| number(&info["room"]["user_count"]))
+            })
+            .flatten();
+        Ok(crate::FollowPreview {
+            live,
+            started_at: None,
+            title: (!title.is_empty()).then_some(title),
+            cover: (!cover.is_empty()).then_some(cover),
+            directory_cover,
+            online,
+        })
     }
 
     fn start_playback(&self, id: &str, cancel: &AtomicBool) -> SiteResult<Playback> {

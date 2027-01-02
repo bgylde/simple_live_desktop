@@ -36,6 +36,8 @@ public final class RoomSession {
     private var loggedWatch = false
     private var savingFollow = false
     private var timerTask: Task<Void, Never>?
+    private var autoSwitchTask: Task<Void, Never>?
+    private var autoSwitchCheckedKey: String?
     private var autoExpiredRefreshed = false
     private var isCellular = false
     private let pathMonitor = NWPathMonitor()
@@ -67,7 +69,7 @@ public final class RoomSession {
         self.app = app
         self.room = room
         self.demoFilename = demoFilename
-        self.fullscreen = room != nil && app.settings.autoFullscreen
+        self.fullscreen = room != nil && (app.settings.autoFullscreen || app.settings.defaultWatchMode == .portrait)
         self.showDiagnosticsOverlay = demoFilename != nil
 
         pathMonitor.pathUpdateHandler = { [weak self] path in
@@ -92,6 +94,15 @@ public final class RoomSession {
             self.sourceIndex = self.player.sourceIndex
             self.syncIdleTimer()
             if phase != .idle {
+                if phase == .playing {
+                    self.autoSwitchCheckedKey = nil
+                    self.scheduleAutoSwitch()
+                } else if phase == .paused || phase == .failed {
+                    self.cancelAutoSwitch()
+                    if phase == .failed {
+                        self.maybeAutoSwitchOnOffline()
+                    }
+                }
                 self.app.diagnostics.recordState(
                     phase: phase.rawValue.uppercased(),
                     attempt: self.player.attempt,
@@ -378,6 +389,7 @@ public final class RoomSession {
         UIApplication.shared.isIdleTimerDisabled = false
         timerTask?.cancel()
         timerTask = nil
+        cancelAutoSwitch()
         pathMonitor.cancel()
         requestSlot.cancel()
         danmaku.stop()
@@ -443,6 +455,9 @@ public final class RoomSession {
                 app.diagnostics.recordLoadFailed()
                 statusOverride = error.publicMessage
                 openProblem = error.publicMessage
+                if error == .Offline {
+                    maybeAutoSwitchOnOffline()
+                }
             } catch {
                 guard !closed else { return }
                 app.diagnostics.recordLoadFailed()
@@ -529,6 +544,57 @@ public final class RoomSession {
             }
         }
         return true
+    }
+
+    private func cancelAutoSwitch() {
+        autoSwitchTask?.cancel()
+        autoSwitchTask = nil
+    }
+
+    private func scheduleAutoSwitch() {
+        cancelAutoSwitch()
+        let minutes = app.settings.autoSwitchInterval.rawValue
+        guard minutes > 0, demoFilename == nil, !closed, isPlaying else { return }
+        autoSwitchTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(minutes) * 60_000_000_000)
+            guard !Task.isCancelled, let self, !self.closed, self.isPlaying else { return }
+            await self.autoSwitchToNext(prefix: "已自动切换至下一个直播间")
+        }
+    }
+
+    private func maybeAutoSwitchOnOffline() {
+        guard app.settings.autoSwitchOnOffline, demoFilename == nil, !closed, let current = room else { return }
+        guard autoSwitchCheckedKey != current.roomKey else { return }
+        autoSwitchCheckedKey = current.roomKey
+        Task { [weak self] in
+            let stillLive = await FFIWork.run { () -> Bool? in
+                let req = SiteRequest()
+                return try? req.liveStatus(site: current.site, id: current.id)
+            }
+            guard let self, !self.closed, self.room?.roomKey == current.roomKey, stillLive == false else { return }
+            await self.autoSwitchToNext(prefix: "当前主播已下播，已自动切换")
+        }
+    }
+
+    private func autoSwitchToNext(prefix: String) async {
+        guard let current = room, !closed else { return }
+        let favorites = (try? await app.library.favorites()) ?? []
+        let next = await FFIWork.run { () -> RoomInfo? in
+            let req = SiteRequest()
+            for candidate in favorites where candidate.roomKey != current.roomKey {
+                if (try? req.liveStatus(site: candidate.site, id: candidate.id)) == true {
+                    return candidate
+                }
+            }
+            return nil
+        }
+        guard !closed, room?.roomKey == current.roomKey else { return }
+        if let next {
+            app.notice("\(prefix)：\(next.displayName)")
+            switchRoom(next)
+        } else {
+            app.notice("暂无其他开播的关注直播间")
+        }
     }
 
     private func refreshExpiredOnce() {

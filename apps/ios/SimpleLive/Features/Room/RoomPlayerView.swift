@@ -143,8 +143,9 @@ public struct RoomPlayerView: View {
             let immersive = (arrangement == .immersive)
             let showPanel = !pipActive && !immersive
             let phone = UIDevice.current.userInterfaceIdiom == .phone && !isWideOrDuo
+            let defaultPortrait = session.app.settings.defaultWatchMode == .portrait
             let direction: FullscreenDirection = phone && session.fullscreen && !pipActive
-                ? (directionOverride ?? session.app.settings.fullscreenDirection.resolved(aspect: session.player.measuredAspect))
+                ? (directionOverride ?? (defaultPortrait ? .portrait : session.app.settings.fullscreenDirection.resolved(aspect: session.player.measuredAspect)))
                 : .auto
             let vertical = direction == .portrait
             let showChat = showPanel || (vertical && (session.app.settings.portraitMessages == .chat || activeMenu == .chat))
@@ -670,7 +671,14 @@ public struct RoomPlayerView: View {
                         } else if portrait {
                             PortraitRoomControls(
                                 session: session, safeInsets: controlsSafeInsets, showSc: scOnVideo,
-                                openMenu: openMenu, exit: { exitImmersive(isWideOrDuo: isWideOrDuo) }
+                                openMenu: openMenu,
+                                onLandscape: {
+                                    directionOverride = .landscape
+                                    session.fullscreen = true
+                                    showControls = true
+                                    resetHideTimer()
+                                },
+                                exit: { exitImmersive(isWideOrDuo: isWideOrDuo) }
                             )
                         } else {
                             videoControlsOverlay(
@@ -891,6 +899,18 @@ public struct RoomPlayerView: View {
     }
 
     private func exitImmersive(isWideOrDuo: Bool) {
+        let defaultPortrait = session.app.settings.defaultWatchMode == .portrait
+        if defaultPortrait && !isWideOrDuo && session.fullscreen {
+            if directionOverride == .landscape {
+                directionOverride = .portrait
+                OrientationController.shared.exitFullscreen(isWideOrDuo: isWideOrDuo)
+                showControls = true
+                resetHideTimer()
+                return
+            }
+            session.app.closeRoom(session)
+            return
+        }
         session.fullscreen = false
         directionOverride = nil
         session.landscapePanel = false
@@ -1039,6 +1059,7 @@ private struct PortraitRoomControls: View {
     let safeInsets: EdgeInsets
     let showSc: Bool
     let openMenu: (RoomMenuType) -> Void
+    let onLandscape: () -> Void
     let exit: () -> Void
     @State private var previousMode: PortraitMessages = .chat
 
@@ -1140,6 +1161,8 @@ private struct PortraitRoomControls: View {
                     if settings.portraitMessages == .scroll && !settings.danmakuEnabled { session.toggleDanmaku() }
                 }
             }
+            icon("heart", "关注列表") { openMenu(.favorites) }
+            icon("rectangle.expand.vertical", "横屏全屏", onLandscape)
             if let entry = session.entry, entry.ticket != nil {
                 let label = entry.qualities.indices.contains(session.qualityIndex) ? entry.qualities[session.qualityIndex].label : "画质"
                 Button { openMenu(.quality) } label: {

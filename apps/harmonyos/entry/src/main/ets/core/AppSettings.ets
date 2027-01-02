@@ -17,6 +17,7 @@ export interface DanmakuSettings {
   area: number;
   opacity: number;
   fps: number;
+  blockEmotes: boolean;
   color: boolean;
   messages: boolean;
   superChats: boolean;
@@ -55,6 +56,9 @@ export class AppSettings {
   public cellularQuality: string = 'medium';
   public autoListen: boolean = false;
   public autoFullscreen: boolean = false;
+  public defaultWatchMode: string = 'standard';
+  public autoSwitchOnOffline: boolean = false;
+  public autoSwitchIntervalMinutes: number = 0;
   public fullscreenDirection: string = 'auto';
   public portraitMessages: string = 'chat';
   public portraitScale: string = 'fill';
@@ -76,6 +80,7 @@ export class AppSettings {
     area: 50,
     opacity: 85,
     fps: 0,
+    blockEmotes: false,
     color: true,
     messages: true,
     superChats: true,
@@ -169,6 +174,11 @@ export class AppSettings {
 
       this.autoListen = p.getSync('autoListen', false) as boolean;
       this.autoFullscreen = p.getSync('autoFullscreen', false) as boolean;
+      const watchMode = p.getSync('defaultWatchMode', 'standard') as string;
+      this.defaultWatchMode = watchMode === 'portrait' ? 'portrait' : 'standard';
+      this.autoSwitchOnOffline = p.getSync('autoSwitchOnOffline', false) as boolean;
+      const swMin = p.getSync('autoSwitchIntervalMinutes', 0) as number;
+      this.autoSwitchIntervalMinutes = [0, 5, 10, 15, 30, 60].indexOf(swMin) >= 0 ? swMin : 0;
       const direction = p.getSync('fullscreenDirection', 'auto') as string;
       this.fullscreenDirection = direction === 'portrait' || direction === 'landscape' ? direction : 'auto';
       const messages = p.getSync('portraitMessages', 'chat') as string;
@@ -198,6 +208,7 @@ export class AppSettings {
         area: this.clamp(p.getSync('area', 50) as number, 10, 100),
         opacity: this.clamp(p.getSync('opacity', 85) as number, 10, 100),
         fps: Math.max(0, p.getSync('fps', 0) as number),
+        blockEmotes: p.getSync('DanmuBlockRoomEmoji', false) as boolean,
         color: p.getSync('color', true) as boolean,
         messages: p.getSync('messages', true) as boolean,
         superChats: p.getSync('superChats', true) as boolean,
@@ -248,6 +259,9 @@ export class AppSettings {
       p.putSync('mobileQuality', this.cellularQuality);
       p.putSync('autoListen', this.autoListen);
       p.putSync('autoFullscreen', this.autoFullscreen);
+      p.putSync('defaultWatchMode', this.defaultWatchMode);
+      p.putSync('autoSwitchOnOffline', this.autoSwitchOnOffline);
+      p.putSync('autoSwitchIntervalMinutes', this.autoSwitchIntervalMinutes);
       p.putSync('fullscreenDirection', this.fullscreenDirection);
       p.putSync('portraitMessages', this.portraitMessages);
       p.putSync('portraitScale', this.portraitScale);
@@ -267,6 +281,7 @@ export class AppSettings {
       p.putSync('area', this.danmaku.area);
       p.putSync('opacity', this.danmaku.opacity);
       p.putSync('fps', this.danmaku.fps);
+      p.putSync('DanmuBlockRoomEmoji', this.danmaku.blockEmotes);
       p.putSync('color', this.danmaku.color);
       p.putSync('messages', this.danmaku.messages);
       p.putSync('superChats', this.danmaku.superChats);
@@ -310,6 +325,9 @@ export class AppSettings {
     this.cellularQuality = 'medium';
     this.autoListen = false;
     this.autoFullscreen = false;
+    this.defaultWatchMode = 'standard';
+    this.autoSwitchOnOffline = false;
+    this.autoSwitchIntervalMinutes = 0;
     this.fullscreenDirection = 'auto';
     this.portraitMessages = 'chat';
     this.portraitScale = 'fill';
@@ -328,6 +346,7 @@ export class AppSettings {
       area: 50,
       opacity: 85,
       fps: 0,
+      blockEmotes: false,
       color: true,
       messages: true,
       superChats: true,

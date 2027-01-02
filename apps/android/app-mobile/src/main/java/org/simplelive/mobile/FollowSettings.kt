@@ -2,7 +2,13 @@
 
 package org.simplelive.mobile
 
+import android.Manifest
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
@@ -20,8 +26,19 @@ internal fun FollowSettings(app: MobileApp, back: () -> Unit, prefs: SharedPrefe
     var enabled by remember { mutableStateOf(prefs.getBoolean("autoUpdateFollowEnable", true)) }
     var minutes by remember { mutableIntStateOf(prefs.getInt("autoUpdateFollowDuration", 10).coerceIn(1, 1439)) }
     var threads by remember { mutableIntStateOf(prefs.getInt("updateFollowThreadCount", 0).coerceIn(0, MAX_FOLLOW_WORKERS)) }
+    var notifyEnabled by remember { mutableStateOf(prefs.getBoolean("liveNotifyEnabled", false)) }
+    var notifyInterval by remember { mutableIntStateOf(prefs.getInt("liveNotifyIntervalMinutes", 15).coerceIn(15, 60)) }
     var timer by remember { mutableStateOf(false) }
     var configure by remember { mutableStateOf(false) }
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            notifyEnabled = true
+            prefs.edit().putBoolean("liveNotifyEnabled", true).apply()
+            FollowNotifyScheduler.sync(app, true, notifyInterval)
+        } else {
+            app.notice("未授予通知权限，无法推送开播提醒")
+        }
+    }
 
     SettingsPage("关注设置", back) {
         OptionGroup("直播状态") {
@@ -40,6 +57,38 @@ internal fun FollowSettings(app: MobileApp, back: () -> Unit, prefs: SharedPrefe
                 configure = true
             }
             Text("自动按设备核心数选择，或手动设置 1 至 $MAX_FOLLOW_WORKERS 个并发请求。", Modifier.padding(16.dp),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Spacer(Modifier.height(12.dp))
+        OptionGroup("开播通知") {
+            PreferenceSwitch("关注主播开播通知", notifyEnabled) { next ->
+                if (next && Build.VERSION.SDK_INT >= 33 &&
+                    ContextCompat.checkSelfPermission(app, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                } else {
+                    notifyEnabled = next
+                    prefs.edit().putBoolean("liveNotifyEnabled", next).apply()
+                    FollowNotifyScheduler.sync(app, next, notifyInterval)
+                }
+            }
+            if (notifyEnabled) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(15, 30, 60).forEach { value ->
+                        FilterChip(
+                            selected = notifyInterval == value,
+                            onClick = {
+                                notifyInterval = value
+                                prefs.edit().putInt("liveNotifyIntervalMinutes", value).apply()
+                                FollowNotifyScheduler.sync(app, true, value)
+                            },
+                            label = { Text("${value}分钟") },
+                        )
+                    }
+                }
+            }
+            Text("后台定期低并发检查（受系统省电策略影响，最短约 15 分钟），仅在未开播转为开播时提醒。",
+                Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }

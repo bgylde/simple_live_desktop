@@ -33,7 +33,7 @@ pub use playback::{PlayerHost, PreparedStation, opening_surface};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use playback::{headless, run};
 #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "client"))]
-pub use station::Station;
+pub use station::{FavoritesProvider, Station, SwitchRoomCallback, SwitchRoomItem};
 #[cfg(windows)]
 mod decoder;
 #[cfg(windows)]
@@ -91,3 +91,5 @@ pub use room::client::{PlayerHost, PreparedStation, Station};
 pub use room::gamepad::{Button as GamepadButton, watch_gamepad};
 #[cfg(all(windows, feature = "client"))]
 pub use room::opening_surface;
+#[cfg(all(windows, feature = "client"))]
+pub use station::{FavoritesProvider, SwitchRoomCallback, SwitchRoomItem};

@@ -455,7 +455,9 @@ fn pts_gap_and_reanchor() {
 #[test]
 fn reordered_bframe_pts_does_not_double_advance_due() {
     let mut t = Timeline::default();
-    let seq = [0, 66_000, 100_000, 33_000, 166_000, 200_000, 133_000, 266_000];
+    let seq = [
+        0, 66_000, 100_000, 33_000, 166_000, 200_000, 133_000, 266_000,
+    ];
     for pts in seq {
         t.advance(Some(pts), 33_333);
     }

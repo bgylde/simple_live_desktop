@@ -126,11 +126,7 @@ impl<F: FnMut(AudioBlock<'_>) -> bool> Consumer for Audio<'_, F> {
             // 直播模式下放宽 FLV 封装抖动容忍至 40ms，避免手机户外流轻微时间戳抖动反复重建重采样器。
             // seek/resume 精确对齐校验仍保持 2ms 阈值。
             let next = pts.unwrap_or(expected);
-            let tolerance = if self.resume.is_some() {
-                2_000
-            } else {
-                40_000
-            };
+            let tolerance = if self.resume.is_some() { 2_000 } else { 40_000 };
             let jump = next.abs_diff(expected) > tolerance;
             if jump || !old.swr.matches(f) {
                 if self.resume.is_some() && jump && next < expected {

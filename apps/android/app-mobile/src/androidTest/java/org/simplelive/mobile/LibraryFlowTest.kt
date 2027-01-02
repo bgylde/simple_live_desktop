@@ -53,8 +53,8 @@ class LibraryFlowTest {
     private fun tags() = JSONArray(db { it.exportList(Kind.TAGS) }.decodeToString())
 
     private fun favorites(status: (RoomInfo) -> FollowStatus = { room ->
-        if (room.site == a.site) FollowStatus(true, System.currentTimeMillis() / 1000 - 3900)
-        else FollowStatus(false, null)
+        if (room.site == a.site) FollowStatus(true, System.currentTimeMillis() / 1000 - 3900, null, null, null)
+        else FollowStatus(false, null, null, null, null)
     }) {
         db {
             it.follow(a, true)
@@ -176,7 +176,7 @@ class LibraryFlowTest {
         prefs.edit().putInt("updateFollowThreadCount", 1).apply()
         favorites {
             if (count.incrementAndGet() == 1) throw LiveException.RateLimited()
-            FollowStatus(true, null)
+            FollowStatus(true, null, null, null, null)
         }
         ui.waitFor("访问频率受限，请稍后再试")
         assertEquals(1, count.get())
@@ -198,7 +198,7 @@ class LibraryFlowTest {
                 waiting.countDown()
                 resume.await(20, TimeUnit.SECONDS)
             }
-            FollowStatus(true, null)
+            FollowStatus(true, null, null, null, null)
         }
         try {
             ui.show {

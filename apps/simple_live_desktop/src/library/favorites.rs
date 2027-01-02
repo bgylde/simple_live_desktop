@@ -31,6 +31,7 @@ pub(crate) enum Command {
     NextBatch,
     Stop,
     All,
+    TogglePreview,
 }
 
 struct Scan {
@@ -195,6 +196,7 @@ impl Matches {
 struct Seen {
     tried: Option<Instant>,
     known: Option<(Instant, Status)>,
+    preview: Option<simple_live_sites::FollowPreview>,
 }
 
 impl Seen {
@@ -238,6 +240,28 @@ pub(crate) struct Favorites {
 }
 
 impl Favorites {
+    pub(crate) fn live_status_snapshot(&self) -> HashMap<(String, String), bool> {
+        let now = Instant::now();
+        self.cache
+            .iter()
+            .filter_map(|(key, seen)| {
+                let status = seen.known(now)?;
+                let site = SITES.get(key.site)?.0.to_owned();
+                match status {
+                    Status::Live => Some(((site, key.id.clone()), true)),
+                    Status::Offline => Some(((site, key.id.clone()), false)),
+                    _ => None,
+                }
+            })
+            .collect()
+    }
+
+    pub(super) fn preview(&self, room: &Room) -> Option<&simple_live_sites::FollowPreview> {
+        let key = room_key(room)?;
+        let seen = self.cache.get(&key)?;
+        seen.known(Instant::now())?;
+        seen.preview.as_ref()
+    }
     pub(crate) fn cancel(&mut self) {
         self.pending.cancel();
         self.trace_order = None;
@@ -481,16 +505,32 @@ impl Favorites {
         if self.trace_order.is_some() {
             println!("favorites_check reply={}", reply.index);
         }
-        self.labels[reply.index] = self.remember(reply.key, reply.status);
+        self.labels[reply.index] = self.remember_preview(reply.key, reply.status, reply.preview);
         true
     }
 
-    /// 返回应显示的状态。查询失败时沿用仍在时限内的上次结果。
+    #[cfg(test)]
     fn remember(&mut self, key: Key, status: Status) -> Status {
+        self.remember_preview(key, status, None)
+    }
+
+    /// 返回应显示的状态。查询失败时沿用仍在时限内的上次结果。
+    fn remember_preview(
+        &mut self,
+        key: Key,
+        status: Status,
+        preview: Option<simple_live_sites::FollowPreview>,
+    ) -> Status {
         let now = Instant::now();
-        let known = match status {
-            Status::Live | Status::Offline => Some((now, status)),
-            Status::Unknown | Status::Pending => self.cache.get(&key).and_then(|seen| seen.known),
+        let (known, saved_preview) = match status {
+            Status::Live | Status::Offline => (Some((now, status)), preview),
+            Status::Unknown | Status::Pending => {
+                let prev = self.cache.get(&key);
+                (
+                    prev.and_then(|seen| seen.known),
+                    prev.and_then(|seen| seen.preview.clone()),
+                )
+            }
         };
         if self.cache.len() >= CACHE_SIZE
             && !self.cache.contains_key(&key)
@@ -505,6 +545,7 @@ impl Favorites {
         let seen = Seen {
             tried: Some(now),
             known,
+            preview: saved_preview,
         };
         let shown = seen.known(now).unwrap_or(Status::Unknown);
         self.cache.insert(key, seen);
@@ -518,7 +559,7 @@ impl Favorites {
             if self.labels.get(index) == Some(&Status::Pending)
                 && let Some(key) = room_key(room)
             {
-                self.labels[index] = self.remember(key, Status::Unknown);
+                self.labels[index] = self.remember_preview(key, Status::Unknown, None);
             }
         }
     }
@@ -571,6 +612,18 @@ impl Home {
     }
 
     pub(crate) fn favorite_command(&mut self, command: Command, cx: &mut Context<Self>) {
+        if command == Command::TogglePreview {
+            self.prefs.favorite_preview_cards = !self.prefs.favorite_preview_cards;
+            let value = if self.prefs.favorite_preview_cards {
+                "1"
+            } else {
+                "0"
+            };
+            self.save_setting("favorite_preview_cards", value, cx);
+            self.scroll = Default::default();
+            cx.notify();
+            return;
+        }
         if !eligible(
             &self.page,
             self.offline && !self.fixture_favorites(),
@@ -889,6 +942,22 @@ impl Home {
                         )
                     }),
             );
+        let preview_label = if self.prefs.favorite_preview_cards {
+            "列表视图"
+        } else {
+            "预览卡片"
+        };
+        let preview_icon = if self.prefs.favorite_preview_cards {
+            "\u{e8fd}"
+        } else {
+            "\u{f0e2}"
+        };
+        bar = bar.child(tool(
+            preview_label,
+            preview_icon,
+            Action::Favorites(Command::TogglePreview),
+            "",
+        ));
         if let Some(scan) = &status.scan {
             bar = bar.child(
                 tool(

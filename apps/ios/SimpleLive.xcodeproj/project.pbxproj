@@ -91,7 +91,7 @@
 		CDAA86962B6C7B7842400CC1 /* AnnexBConverter.swift in Sources */ = {isa = PBXBuildFile; fileRef = B34BD038630BB8A0C5E87ED2 /* AnnexBConverter.swift */; };
 		D16C137D519ED2327C86C782 /* simple-live-build.json in Resources */ = {isa = PBXBuildFile; fileRef = F0AAAF5A0E4CEB8D8ACF5318 /* simple-live-build.json */; };
 		D1AE790600756AD8B638D784 /* SyncAndLinksTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B3D24C5630EDF29D0DCCF1B /* SyncAndLinksTests.swift */; };
-		D2F0B9FF2AF91377DD937750 /* BiliWebLoginView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF9376797F21442D6542C921 /* BiliWebLoginView.swift */; };
+		D2F0B9FF2AF91377DD937750 /* PlatformWebLoginView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF9376797F21442D6542C921 /* PlatformWebLoginView.swift */; };
 		D51B109EDC3FDCBCBF4B39AD /* FollowFeed.swift in Sources */ = {isa = PBXBuildFile; fileRef = 91530B3577F1EAC7C67CA15D /* FollowFeed.swift */; };
 		D537641DBF86A780CDE94112 /* AppearanceSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8AE19FDC3EEA4E6F664DB1F5 /* AppearanceSettingsView.swift */; };
 		D9DC905244CBC25C3EAD2F26 /* KeywordShieldSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 824804683A4F3806E24CB5EF /* KeywordShieldSheet.swift */; };
@@ -218,7 +218,7 @@
 		F3040B94C39C58E08CC36873 /* TagManagerSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TagManagerSheet.swift; sourceTree = "<group>"; };
 		F9532F66A97B7EE71861F01A /* AudioToolbox.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AudioToolbox.framework; path = System/Library/Frameworks/AudioToolbox.framework; sourceTree = SDKROOT; };
 		FF68BBA23C360B0E064197AE /* MediaPacket.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaPacket.swift; sourceTree = "<group>"; };
-		FF9376797F21442D6542C921 /* BiliWebLoginView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BiliWebLoginView.swift; sourceTree = "<group>"; };
+		FF9376797F21442D6542C921 /* PlatformWebLoginView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlatformWebLoginView.swift; sourceTree = "<group>"; };
 		FFE29E28EB394081D078D981 /* libz.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; name = libz.tbd; path = usr/lib/libz.tbd; sourceTree = SDKROOT; };
 /* End PBXFileReference section */
 
@@ -269,7 +269,7 @@
 			isa = PBXGroup;
 			children = (
 				375CF44F5E88F83022EF247D /* AccountsView.swift */,
-				FF9376797F21442D6542C921 /* BiliWebLoginView.swift */,
+				FF9376797F21442D6542C921 /* PlatformWebLoginView.swift */,
 				14238206A78B64B5685CE2B3 /* LinkToolsView.swift */,
 				C3793FC89C9CF45C23D96D40 /* MineView.swift */,
 			);
@@ -711,7 +711,7 @@
 				575DA6FEAF8CF577C4C2B8DD /* AppSettings.swift in Sources */,
 				D537641DBF86A780CDE94112 /* AppearanceSettingsView.swift in Sources */,
 				BA45DF90745E6CFE355FFA80 /* AudioSessionManager.swift in Sources */,
-				D2F0B9FF2AF91377DD937750 /* BiliWebLoginView.swift in Sources */,
+				D2F0B9FF2AF91377DD937750 /* PlatformWebLoginView.swift in Sources */,
 				2F30C40362DE3616C85A5952 /* CategoryGridView.swift in Sources */,
 				3DCFD8FAA9524AE81B5986F2 /* CommonViews.swift in Sources */,
 				38AC6BDB0E7DC8BEA255298C /* CoreBridge.swift in Sources */,

@@ -167,6 +167,12 @@ impl LiveSite for Bilibili {
         Ok((live, catalog::started_at(&info, live)))
     }
 
+    fn follow_preview(&self, id: &str, cancel: &AtomicBool) -> SiteResult<crate::FollowPreview> {
+        let (id, info) = room_info(id, cancel)?;
+        let live = catalog::status(&info, id)?.1;
+        Ok(catalog::preview(&info, live))
+    }
+
     fn room_detail(&self, id: &str, cancel: &AtomicBool) -> SiteResult<Room> {
         let (id, info) = room_info(id, cancel)?;
         let mut room = catalog::detail(&info, id)?;

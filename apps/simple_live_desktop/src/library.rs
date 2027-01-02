@@ -233,18 +233,26 @@ impl Home {
         {
             self.favorites.report_visible_order(list);
         }
+        let preview_cards = self.page == Page::Favorites && self.prefs.favorite_preview_cards;
         let cols = self.columns;
         let rows = self.entries.len().div_ceil(cols);
         let cell = ((width + 8.) / cols as f32).floor() - 8.;
+        let cover_height = (cell * 9. / 16.).round().max(90.);
+        let card_height = if preview_cards {
+            cover_height + 64.
+        } else {
+            72.
+        };
+        let row_height = card_height + 8.;
         let epoch = self.catalog.epoch;
-        let top = self.catalog.layout(&self.scroll, cols, 80.);
+        let top = self.catalog.layout(&self.scroll, cols, row_height);
         let list = uniform_list(
-            ("library", epoch),
+            SharedString::from(format!("library-{epoch}-{}", u8::from(preview_cards))),
             rows,
             cx.processor(move |h, range: std::ops::Range<usize>, window, cx| {
                 range
                     .map(|row| {
-                        let mut line = div().flex().w_full().h(px(80.)).gap(px(8.));
+                        let mut line = div().flex().w_full().h(px(row_height)).gap(px(8.));
                         let Some(list) = &h.entries.library else {
                             return line;
                         };
@@ -270,6 +278,183 @@ impl Home {
                                 Some(tag) => SharedString::from(format!("{platform} · {tag}")),
                                 None => SharedString::from(platform),
                             });
+                            if preview_cards {
+                                let preview = h.favorites.preview(room);
+                                let live_title = preview
+                                    .and_then(|pv| pv.title.as_deref())
+                                    .filter(|t| !t.trim().is_empty())
+                                    .map(str::to_owned)
+                                    .or_else(|| {
+                                        (!room.title.trim().is_empty()).then(|| room.title.clone())
+                                    })
+                                    .unwrap_or_else(|| name.clone());
+                                let online_text = preview
+                                    .and_then(|pv| pv.online)
+                                    .filter(|_| status == Some(probe::Status::Live))
+                                    .map(heat)
+                                    .unwrap_or_default();
+                                let transient = simple_live_sites::Room {
+                                    site: room.site.clone(),
+                                    id: room.id.clone(),
+                                    cover: preview
+                                        .and_then(|pv| pv.cover.clone())
+                                        .filter(|c| !c.is_empty())
+                                        .unwrap_or_else(|| room.cover.clone()),
+                                    directory_cover: preview
+                                        .and_then(|pv| pv.directory_cover.clone()),
+                                    ..Default::default()
+                                };
+                                let image = h.covers.as_mut().and_then(|c| {
+                                    c.card(&transient, [cell, cover_height], window, cx)
+                                });
+                                let frame = div()
+                                    .w_full()
+                                    .h(px(cover_height))
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .overflow_hidden()
+                                    .rounded_tl(px(6.))
+                                    .rounded_tr(px(6.))
+                                    .bg(p.background);
+                                let mut cover = covers::paint(
+                                    frame,
+                                    image,
+                                    &h.icons[site],
+                                    covers::Shape::Card,
+                                );
+                                if let Some(status) = status {
+                                    cover = cover.child(
+                                        div()
+                                            .absolute()
+                                            .top(px(6.))
+                                            .left(px(6.))
+                                            .px(px(6.))
+                                            .py(px(2.))
+                                            .rounded(px(4.))
+                                            .bg(gpui::rgba(0x000000aa))
+                                            .text_size(px(11.))
+                                            .text_color(if status == probe::Status::Live {
+                                                rgb(0x70db8c)
+                                            } else {
+                                                rgb(0xdddddd)
+                                            })
+                                            .child(status.label()),
+                                    );
+                                }
+                                if !online_text.is_empty() {
+                                    cover = cover.child(
+                                        div()
+                                            .absolute()
+                                            .bottom(px(6.))
+                                            .right(px(6.))
+                                            .px(px(6.))
+                                            .py(px(2.))
+                                            .rounded(px(4.))
+                                            .bg(gpui::rgba(0x000000aa))
+                                            .text_size(px(11.))
+                                            .text_color(rgb(0xffffff))
+                                            .child(online_text),
+                                    );
+                                }
+                                let card = div()
+                                    .id(SharedString::from(format!(
+                                        "{}:pv:{}:{}",
+                                        h.page.key(),
+                                        room.site,
+                                        room.id
+                                    )))
+                                    .group("library-card")
+                                    .flex()
+                                    .flex_col()
+                                    .w(px(cell))
+                                    .h(px(card_height))
+                                    .rounded(px(7.))
+                                    .border_1()
+                                    .border_color(if selected { p.accent } else { p.line })
+                                    .bg(if selected { p.selected } else { p.surface })
+                                    .overflow_hidden()
+                                    .cursor_pointer()
+                                    .hover(move |s| s.border_color(p.accent).bg(p.hover))
+                                    .on_mouse_down(
+                                        MouseButton::Right,
+                                        cx.listener(move |h, e: &MouseDownEvent, w, cx| {
+                                            cx.stop_propagation();
+                                            h.open_library_menu(
+                                                menu_target.clone(),
+                                                e.position,
+                                                w,
+                                                cx,
+                                            );
+                                        }),
+                                    )
+                                    .on_click(cx.listener(move |h, event: &ClickEvent, w, cx| {
+                                        if h.catalog.permits_click(event)
+                                            && let Some(list) = &h.entries.library
+                                            && let Some(index) = open_target.index(&h.page, list)
+                                        {
+                                            h.handle(Action::Open(index), w, cx);
+                                        }
+                                    }))
+                                    .child(cover)
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_1()
+                                            .min_h_0()
+                                            .items_center()
+                                            .px(px(8.))
+                                            .gap(px(6.))
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .flex_1()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap(px(2.))
+                                                    .child(
+                                                        div()
+                                                            .truncate()
+                                                            .text_size(px(13.))
+                                                            .child(live_title),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .truncate()
+                                                            .text_size(px(11.))
+                                                            .text_color(p.dim)
+                                                            .child(format!("{name} · {subtitle}")),
+                                                    ),
+                                            )
+                                            .child(
+                                                simple_live_fluent::button(
+                                                    "more", "更多", p.hover, p.selected,
+                                                )
+                                                .aria_label(format!("更多，{platform} {name}"))
+                                                .px(px(5.))
+                                                .text_color(p.dim)
+                                                .child(simple_live_fluent::glyph("\u{e712}", 15.))
+                                                .on_click(cx.listener(
+                                                    move |h, event: &ClickEvent, w, cx| {
+                                                        cx.stop_propagation();
+                                                        if event.click_count() == 1
+                                                            && h.catalog.permits_click(event)
+                                                        {
+                                                            h.open_library_menu(
+                                                                target.clone(),
+                                                                event.position(),
+                                                                w,
+                                                                cx,
+                                                            );
+                                                        }
+                                                    },
+                                                )),
+                                            ),
+                                    );
+                                line = line.child(card);
+                                continue;
+                            }
                             let mut open = div()
                                 .id("open")
                                 .role(Role::Button)

@@ -4,6 +4,8 @@ import { showToast } from '../common/Feedback';
 import {
   BufferProfileConfig,
   ChatDetailRow,
+  ChatDecoration,
+  ChatImageSpan,
   QualityInfo,
   RoomInfo,
   SourceInfo,
@@ -30,7 +32,7 @@ import { DouyuWsBridge } from '../../core/DouyuWsBridge';
 import { BridgeError, NativeBridge } from '../../core/NativeBridge';
 import { PlaybackRecoveryPlanner } from '../../core/PlaybackRecovery';
 import { SyncCoordinator } from '../../core/SyncCoordinator';
-import { DanmakuFeed, DanmakuOverlayView } from '../../danmaku/DanmakuOverlayView';
+import { DanmakuFeed, DanmakuOverlayView, EmotePixelCache } from '../../danmaku/DanmakuOverlayView';
 
 interface ChatRowItem {
   id: number;
@@ -42,6 +44,13 @@ interface ChatRowItem {
   priceLabel: string;
   messageId?: string;
   placeholder?: boolean;
+  blockable?: boolean;
+  spans?: ChatImageSpan[];
+}
+
+interface InlineChatPart {
+  text?: string;
+  emote?: image.PixelMap;
 }
 
 function isNearWhiteArgb(argb: number): boolean {
@@ -88,6 +97,7 @@ export struct LiveRoomPage {
     live: true,
   };
   public onBack: () => void = () => {};
+  public onSwitchRoom: (room: RoomInfo) => void = () => {};
 
   @StorageProp('sl_phone_player') @Watch('updateFullscreen') phonePlayer: boolean = false;
   @StorageProp('sl_is_landscape') isLandscape: boolean = false;
@@ -153,6 +163,10 @@ export struct LiveRoomPage {
   @State private blockedWords: string[] = [];
   @State private activePanelTab: number = 0;
   @State private chatAutoFollow: boolean = true;
+  @State private followRooms: RoomInfo[] = [];
+  @State private followFilter: string = 'live';
+  @State private followLoading: boolean = false;
+  private followReq: number = 0;
 
   @State private activeSheet: string = '';
   @State private sheetOpen: boolean = false;
@@ -172,6 +186,7 @@ export struct LiveRoomPage {
   private douyuBridge: DouyuWsBridge = new DouyuWsBridge();
   private recovery: PlaybackRecoveryPlanner = new PlaybackRecoveryPlanner();
   private danmakuFeed: DanmakuFeed = new DanmakuFeed();
+  private emoteCache: EmotePixelCache = new EmotePixelCache();
   private chatRowSeq: number = 0;
   private chatRunning: boolean = false;
   private elapsedTimer: number = -1;
@@ -180,28 +195,19 @@ export struct LiveRoomPage {
   private lastVisibleChatEnd: number = 0;
   private userDraggingChat: boolean = false;
   private closed: boolean = false;
+  private playingElapsedSec: number = 0;
+  private autoSwitchChecked: boolean = false;
 
   aboutToAppear(): void {
     this.closed = false;
     this.originalBrightness = AdaptiveLayout.shared().windowBrightness();
-    registerRoomBackHandler(() => {
-      if (this.sheetOpen) {
-        this.closeSheet();
-        return true;
-      }
-      if (this.fullscreen) {
-        this.toggleFullscreen(false);
-        return true;
-      }
-      this.onBack();
-      return true;
-    });
+    registerRoomBackHandler(() => this.handleRoomBack());
     AdaptiveLayout.shared().setKeepScreenOn(true);
     BackgroundMediaManager.shared().activateRoom(this.room,
       () => this.setPaused(false),
       () => this.setPaused(true)
     );
-    if (AppSettings.shared().autoFullscreen && !this.is2in1) {
+    if (!this.is2in1 && (AppSettings.shared().autoFullscreen || AppSettings.shared().defaultWatchMode === 'portrait')) {
       this.toggleFullscreen(true);
     }
     this.applyBufferProfile();
@@ -211,6 +217,16 @@ export struct LiveRoomPage {
     this.elapsedTimer = setInterval(() => {
       this.elapsedSec++;
       this.pruneExpiredSc();
+      if (this.phase === 'playing' && !this.paused) {
+        const intervalMin = AppSettings.shared().autoSwitchIntervalMinutes;
+        if (intervalMin > 0) {
+          this.playingElapsedSec++;
+          if (this.playingElapsedSec >= intervalMin * 60) {
+            this.playingElapsedSec = 0;
+            this.autoSwitchToNext('已自动切换至下一个直播间');
+          }
+        }
+      }
       if (this.closeAt > 0 && Date.now() >= this.closeAt) {
         this.closeAt = 0;
         this.onBack();
@@ -235,6 +251,12 @@ export struct LiveRoomPage {
       this.chatScrollTimer = -1;
     }
     this.stopChat();
+    this.emoteCache.clear();
+    if (this.followReq > 0) {
+      NativeBridge.reqCancel(this.followReq);
+      NativeBridge.releaseHandle(this.followReq);
+      this.followReq = 0;
+    }
     NativeBridge.playerSetEventCallback();
     NativeBridge.playerStop();
     NativeBridge.playerDetachSurface();
@@ -367,6 +389,9 @@ export struct LiveRoomPage {
       const code = e instanceof BridgeError ? e.code : 'Network';
       this.phase = 'failed';
       this.errorText = errorLabel(code);
+      if (code === 'Offline') {
+        this.maybeAutoSwitchOnOffline();
+      }
     } finally {
       if (this.openReq === req) {
         NativeBridge.releaseHandle(req);
@@ -520,6 +545,7 @@ export struct LiveRoomPage {
     } else {
       this.phase = 'failed';
       this.errorText = action.message ?? PlaybackRecoveryPlanner.userMessage(reason);
+      this.maybeAutoSwitchOnOffline();
     }
   }
 
@@ -533,6 +559,12 @@ export struct LiveRoomPage {
 
   private async startChat(): Promise<void> {
     this.stopChat();
+    this.emoteCache.clear();
+    if (this.followReq > 0) {
+      NativeBridge.reqCancel(this.followReq);
+      NativeBridge.releaseHandle(this.followReq);
+      this.followReq = 0;
+    }
     const version = this.chatVersion;
     if (this.ticketHandle <= 0 || this.closed) {
       return;
@@ -566,6 +598,12 @@ export struct LiveRoomPage {
     } catch {
       if (this.chatVersion === version) {
         this.stopChat();
+    this.emoteCache.clear();
+    if (this.followReq > 0) {
+      NativeBridge.reqCancel(this.followReq);
+      NativeBridge.releaseHandle(this.followReq);
+      this.followReq = 0;
+    }
       }
     }
   }
@@ -589,8 +627,30 @@ export struct LiveRoomPage {
         if (!this.chatRunning || this.chatHandle !== handle || this.chatVersion !== version) {
           break;
         }
+        if (update.images !== undefined && update.images.length > 0) {
+          await this.emoteCache.ingest(update.images);
+        }
+        const decoMap = new Map<number, ChatDecoration>();
+        if (update.decorations !== undefined) {
+          for (let d = 0; d < update.decorations.length; d++) {
+            decoMap.set(update.decorations[d].index, update.decorations[d]);
+          }
+        }
         if (update.items.length > 0 && this.scrollingEnabled() && !this.paused) {
-          this.danmakuFeed.push(update.items);
+          const enriched = update.items.map((it, idx) => {
+            const dec = decoMap.get(idx);
+            if (dec !== undefined) {
+              return {
+                text: it.text,
+                color: it.color,
+                placement: it.placement,
+                blockable: dec.blockable,
+                spans: dec.spans,
+              };
+            }
+            return it;
+          });
+          this.danmakuFeed.push(enriched);
           this.danmakuBatchVersion++;
         }
         const next = this.chatRows.slice();
@@ -599,7 +659,11 @@ export struct LiveRoomPage {
           const row: ChatDetailRow = update.rows[i];
           if (row.kind === 'message' && row.index !== undefined) {
             const src = update.items[row.index];
+            const dec = decoMap.get(row.index);
             if (src !== undefined) {
+              if (AppSettings.shared().danmaku.blockEmotes && dec?.blockable === true) {
+                continue;
+              }
               this.chatRowSeq++;
               changed = true;
               next.push({
@@ -610,6 +674,8 @@ export struct LiveRoomPage {
                 useSystemColor: isNearWhiteArgb(src.color),
                 isSc: false,
                 priceLabel: '',
+                blockable: dec?.blockable,
+                spans: dec?.spans,
               });
             }
           } else if (row.kind === 'superChat') {
@@ -747,6 +813,199 @@ export struct LiveRoomPage {
     return Math.max(18, this.safeBottom + 8);
   }
 
+  private handleRoomBack(): boolean {
+    if (this.sheetOpen) {
+      this.closeSheet();
+      return true;
+    }
+    if (this.locked) {
+      this.locked = false;
+      this.showControls = true;
+      return true;
+    }
+    const defaultPortrait = AppSettings.shared().defaultWatchMode === 'portrait';
+    if (this.fullscreen && !this.portrait && this.phonePlayer && defaultPortrait) {
+      this.directionOverride = 'portrait';
+      this.updateFullscreen();
+      return true;
+    }
+    if (this.fullscreen && this.portrait && defaultPortrait) {
+      this.onBack();
+      return true;
+    }
+    if (this.fullscreen) {
+      this.toggleFullscreen(false);
+      return true;
+    }
+    this.onBack();
+    return true;
+  }
+
+  private openFavoritesSheet(): void {
+    this.activeSheet = 'favorites';
+    this.sheetOpen = true;
+    this.loadRoomFavorites();
+  }
+
+  private inlineParts(row: ChatRowItem): InlineChatPart[] {
+    if (AppSettings.shared().danmaku.blockEmotes || row.spans === undefined || row.spans.length === 0) {
+      return [{ text: row.text }];
+    }
+    const sorted = row.spans.slice().sort((a: ChatImageSpan, b: ChatImageSpan) => a.startUtf16 - b.startUtf16);
+    const parts: InlineChatPart[] = [];
+    let cursor = 0;
+    for (let i = 0; i < sorted.length; i++) {
+      const sp = sorted[i];
+      if (sp.startUtf16 < cursor || sp.endUtf16 > row.text.length || sp.endUtf16 <= sp.startUtf16) {
+        continue;
+      }
+      if (sp.startUtf16 > cursor) {
+        parts.push({ text: row.text.substring(cursor, sp.startUtf16) });
+      }
+      const cached = this.emoteCache.get(sp.image);
+      if (cached !== undefined) {
+        parts.push({ emote: cached.pixelMap });
+      } else {
+        parts.push({ text: row.text.substring(sp.startUtf16, sp.endUtf16) });
+      }
+      cursor = sp.endUtf16;
+    }
+    if (cursor < row.text.length) {
+      parts.push({ text: row.text.substring(cursor) });
+    }
+    return parts.length > 0 ? parts : [{ text: row.text }];
+  }
+
+  private async maybeAutoSwitchOnOffline(): Promise<void> {
+    if (!AppSettings.shared().autoSwitchOnOffline || this.closed || this.autoSwitchChecked) {
+      return;
+    }
+    this.autoSwitchChecked = true;
+    const req = NativeBridge.reqNew();
+    try {
+      const st = await NativeBridge.siteFollowStatus(req, this.room.site, this.room.id);
+      if (!this.closed && !st.live) {
+        this.autoSwitchToNext('当前主播已下播，已自动切换');
+      }
+    } catch {
+      // 网络异常时不触发误切台。
+    } finally {
+      NativeBridge.releaseHandle(req);
+    }
+  }
+
+  private async autoSwitchToNext(prefix: string): Promise<void> {
+    if (this.closed) {
+      return;
+    }
+    const req = NativeBridge.reqNew();
+    try {
+      const favs = await SyncCoordinator.shared().loadFavorites();
+      for (let i = 0; i < favs.length; i++) {
+        if (this.closed) {
+          return;
+        }
+        const cand = favs[i];
+        if (cand.site === this.room.site && cand.id === this.room.id) {
+          continue;
+        }
+        try {
+          const st = await NativeBridge.siteFollowStatus(req, cand.site, cand.id);
+          if (st.live) {
+            if (!this.closed) {
+              showToast(this.getUIContext(), `${prefix}：${cand.anchor || cand.id}`);
+              this.switchToRoom(cand);
+            }
+            return;
+          }
+        } catch {
+          // skip failed candidate
+        }
+      }
+      if (!this.closed) {
+        showToast(this.getUIContext(), '暂无其他开播的关注直播间');
+      }
+    } catch {
+      // ignore
+    } finally {
+      NativeBridge.releaseHandle(req);
+    }
+  }
+
+  private switchToRoom(target: RoomInfo): void {
+    if (target.site === this.room.site && target.id === this.room.id) {
+      return;
+    }
+    this.closeSheet();
+    this.onSwitchRoom(target);
+  }
+
+  private async loadRoomFavorites(): Promise<void> {
+    if (this.followReq > 0) {
+      NativeBridge.reqCancel(this.followReq);
+      NativeBridge.releaseHandle(this.followReq);
+      this.followReq = 0;
+    }
+    this.followLoading = true;
+    try {
+      const list = await SyncCoordinator.shared().loadFavorites();
+      if (this.closed) {
+        return;
+      }
+      this.followRooms = list.slice();
+      const req = NativeBridge.reqNew();
+      this.followReq = req;
+      const copy = list.slice();
+      let cursor = 0;
+      const workers = Math.max(1, Math.min(3, copy.length));
+      const run = async (): Promise<void> => {
+        while (this.followReq === req && !this.closed) {
+          const idx = cursor++;
+          if (idx >= copy.length) {
+            return;
+          }
+          const r = copy[idx];
+          try {
+            const st = await NativeBridge.siteFollowStatus(req, r.site, r.id);
+            copy[idx] = {
+              site: r.site,
+              id: r.id,
+              title: (st.title !== undefined && st.title !== null && st.title.length > 0) ? st.title : r.title,
+              anchor: r.anchor,
+              cover: (st.cover !== undefined && st.cover !== null && st.cover.length > 0) ? st.cover : r.cover,
+              avatar: r.avatar,
+              online: (st.online !== undefined && st.online !== null) ? st.online : r.online,
+              live: st.live,
+            };
+          } catch {
+            // keep existing status
+          }
+        }
+      };
+      const tasks: Array<Promise<void>> = [];
+      for (let i = 0; i < workers; i++) {
+        tasks.push(run());
+      }
+      await Promise.all(tasks);
+      if (this.followReq === req && !this.closed) {
+        this.followRooms = copy;
+        NativeBridge.releaseHandle(req);
+        this.followReq = 0;
+      }
+    } catch {
+      // ignore
+    } finally {
+      this.followLoading = false;
+    }
+  }
+
+  private filteredFollowRooms(): RoomInfo[] {
+    if (this.followFilter === 'live') {
+      return this.followRooms.filter((r: RoomInfo) => r.live);
+    }
+    return this.followRooms;
+  }
+
   private toggleFullscreen(force?: boolean): void {
     this.fullscreen = force ?? !this.fullscreen;
     this.directionOverride = '';
@@ -760,7 +1019,8 @@ export struct LiveRoomPage {
     if (this.closed || this.is2in1) {
       return;
     }
-    let direction = this.directionOverride || AppSettings.shared().fullscreenDirection;
+    const defaultPortrait = AppSettings.shared().defaultWatchMode === 'portrait';
+    let direction = this.directionOverride || (defaultPortrait ? 'portrait' : AppSettings.shared().fullscreenDirection);
     if (!this.fullscreen) {
       direction = 'auto';
     } else if (!this.phonePlayer) {
@@ -1071,7 +1331,7 @@ export struct LiveRoomPage {
         Button() {
           SymbolGlyph($r('sys.symbol.xmark')).fontSize(16).fontColor(['#FFFFFF'])
         }.portraitIconButton()
-        .accessibilityText('退出全屏').onClick(() => this.toggleFullscreen(false))
+        .accessibilityText('退出全屏').onClick(() => this.handleRoomBack())
       }
       .width('100%')
       Blank().layoutWeight(1).hitTestBehavior(HitTestMode.None)
@@ -1142,6 +1402,18 @@ export struct LiveRoomPage {
             this.setPortraitMessages(this.portraitMessages === 'off' ? this.previousMessages : this.portraitMessages);
           }
         })
+        Button() {
+          SymbolGlyph($r('sys.symbol.heart')).fontSize(17).fontColor(['#FFFFFF'])
+        }.portraitIconButton()
+        .accessibilityText('关注列表').onClick(() => this.openFavoritesSheet())
+        Button() {
+          SymbolGlyph($r('sys.symbol.arrow_up_left_and_arrow_down_right')).fontSize(15).fontColor(['#FFFFFF'])
+        }.portraitIconButton()
+        .accessibilityText('横屏全屏').onClick(() => {
+          this.directionOverride = 'landscape';
+          this.fullscreen = true;
+          this.updateFullscreen();
+        })
         if (this.qualities.length > 0) {
           Text(this.currentQualityLabel()).fontColor('#FFFFFF').fontSize(12).maxLines(1)
             .padding({ left: 8, right: 8 }).height(38).constraintSize({ maxWidth: 70 })
@@ -1193,6 +1465,7 @@ export struct LiveRoomPage {
         paused: this.paused,
         diagnosticsOn: this.diagnosticsOn,
         feed: this.danmakuFeed,
+        emoteCache: this.emoteCache,
         blockedWords: this.blockedWords,
         config: AppSettings.shared().danmaku,
       })
@@ -1300,7 +1573,7 @@ export struct LiveRoomPage {
               .padding(0)
               .type(ButtonType.Circle)
               .backgroundColor('#80000000')
-              .onClick(() => this.toggleFullscreen(false))
+              .onClick(() => this.handleRoomBack())
 
               Column({ space: 2 }) {
                 Text(this.room.title.length > 0 ? this.room.title : this.room.anchor)
@@ -1324,6 +1597,19 @@ export struct LiveRoomPage {
               }
               .layoutWeight(1)
               .alignItems(HorizontalAlign.Start)
+
+              Button() {
+                SymbolGlyph($r('sys.symbol.heart'))
+                  .fontSize(16)
+                  .fontColor(['#FFFFFF'])
+              }
+              .width(32)
+              .height(32)
+              .padding(0)
+              .type(ButtonType.Circle)
+              .backgroundColor('#80000000')
+              .accessibilityText('关注列表')
+              .onClick(() => this.openFavoritesSheet())
 
               Button() {
                 Row({ space: 4 }) {
@@ -1487,7 +1773,7 @@ export struct LiveRoomPage {
 
               Blank()
 
-              if (this.qualities.length > 0) {
+        if (this.qualities.length > 0) {
                 Button(this.currentQualityLabel())
                   .fontSize(11.5)
                   .fontWeight(FontWeight.Medium)
@@ -1635,6 +1921,22 @@ export struct LiveRoomPage {
           this.activePanelTab = 1;
         })
 
+        Column({ space: 5 }) {
+          Text('关注')
+            .fontSize(14.5)
+            .fontWeight(this.activePanelTab === 2 ? FontWeight.Bold : FontWeight.Medium)
+            .fontColor(this.activePanelTab === 2 ? $r('app.color.sl_text_primary') : $r('app.color.sl_text_secondary'))
+          Row()
+            .width(20)
+            .height(3)
+            .borderRadius(1.5)
+            .backgroundColor(this.activePanelTab === 2 ? AppSettings.shared().accentColor : Color.Transparent)
+        }
+        .onClick(() => {
+          this.activePanelTab = 2;
+          this.loadRoomFavorites();
+        })
+
         Blank()
 
         Row({ space: 4 }) {
@@ -1659,7 +1961,9 @@ export struct LiveRoomPage {
 
       Divider().strokeWidth(0.5).color($r('app.color.sl_divider'))
 
-      if (this.activePanelTab === 0) {
+      if (this.activePanelTab === 2) {
+        this.FavoritesListContent()
+      } else if (this.activePanelTab === 0) {
         if (AppSettings.shared().showPlayerSc && this.pinnedSc.length > 0) {
           Scroll() {
             Row({ space: 8 }) {
@@ -1729,8 +2033,17 @@ export struct LiveRoomPage {
                     Span(row.user.length > 0 ? `${row.user}: ` : '')
                       .fontColor($r('app.color.sl_text_secondary'))
                       .fontWeight(FontWeight.Medium)
-                    Span(row.text)
-                      .fontColor(row.useSystemColor ? $r('app.color.sl_text_primary') : row.color)
+                    ForEach(this.inlineParts(row), (part: InlineChatPart) => {
+                      if (part.emote !== undefined) {
+                        ImageSpan(part.emote)
+                          .height(AppSettings.shared().chatAppearance.size * 1.2)
+                          .objectFit(ImageFit.Contain)
+                          .verticalAlign(ImageSpanAlignment.CENTER)
+                      } else {
+                        Span(part.text ?? '')
+                          .fontColor(row.useSystemColor ? $r('app.color.sl_text_primary') : row.color)
+                      }
+                    })
                   }
                   .fontSize(AppSettings.shared().chatAppearance.size)
                   .lineHeight(AppSettings.shared().chatAppearance.size + 6)
@@ -1883,6 +2196,102 @@ export struct LiveRoomPage {
     .width('100%')
     .height('100%')
     .backgroundColor($r('app.color.sl_page_bg'))
+    .gesture(
+      PanGesture({ direction: PanDirection.Horizontal, distance: 48 })
+        .onActionEnd((ev: GestureEvent) => {
+          if (Math.abs(ev.offsetX) < 56 || Math.abs(ev.offsetX) < Math.abs(ev.offsetY) * 1.4) {
+            return;
+          }
+          const nextTab = ev.offsetX < 0 ? this.activePanelTab + 1 : this.activePanelTab - 1;
+          if (nextTab >= 0 && nextTab <= 2) {
+            this.activePanelTab = nextTab;
+            if (nextTab === 2) {
+              this.loadRoomFavorites();
+            } else if (nextTab === 0 && this.chatAutoFollow) {
+              this.scrollChatToBottom(50);
+            }
+          }
+        })
+    )
+  }
+
+  @Builder
+  FavoritesListContent() {
+    Column({ space: 8 }) {
+      Row({ space: 8 }) {
+        Text('直播中')
+          .fontSize(12)
+          .fontWeight(this.followFilter === 'live' ? FontWeight.Bold : FontWeight.Normal)
+          .padding({ left: 12, right: 12, top: 5, bottom: 5 })
+          .borderRadius(14)
+          .backgroundColor(this.followFilter === 'live' ? AppSettings.shared().accentColor : $r('app.color.sl_card_bg'))
+          .fontColor(this.followFilter === 'live' ? '#FFFFFF' : $r('app.color.sl_text_primary'))
+          .onClick(() => { this.followFilter = 'live'; })
+        Text('全部')
+          .fontSize(12)
+          .fontWeight(this.followFilter === 'all' ? FontWeight.Bold : FontWeight.Normal)
+          .padding({ left: 12, right: 12, top: 5, bottom: 5 })
+          .borderRadius(14)
+          .backgroundColor(this.followFilter === 'all' ? AppSettings.shared().accentColor : $r('app.color.sl_card_bg'))
+          .fontColor(this.followFilter === 'all' ? '#FFFFFF' : $r('app.color.sl_text_primary'))
+          .onClick(() => { this.followFilter = 'all'; })
+        Blank()
+        Text(this.followLoading ? '刷新中…' : '刷新')
+          .fontSize(12)
+          .fontColor(AppSettings.shared().accentColor)
+          .onClick(() => this.loadRoomFavorites())
+      }
+      .width('100%')
+      .padding({ left: 14, right: 14, top: 10 })
+
+      if (this.filteredFollowRooms().length === 0) {
+        Text(this.followRooms.length === 0 ? '还没有关注的主播' : '暂无符合条件的关注，可切换到「全部」')
+          .fontSize(12.5)
+          .fontColor($r('app.color.sl_text_secondary'))
+          .padding(20)
+      } else {
+        List({ space: 8 }) {
+          ForEach(this.filteredFollowRooms(), (r: RoomInfo) => {
+            ListItem() {
+              Row({ space: 10 }) {
+                Image(r.avatar.length > 0 ? r.avatar : platformMediaRes(r.site))
+                  .width(36).height(36).borderRadius(18).objectFit(ImageFit.Cover)
+                Column({ space: 2 }) {
+                  Text(r.anchor || r.id)
+                    .fontSize(13.5).fontWeight(FontWeight.Medium)
+                    .fontColor($r('app.color.sl_text_primary'))
+                    .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                  Text(`${getPlatformInfo(r.site)?.shortName ?? r.site} · ${r.site === this.room.site && r.id === this.room.id ? '正在观看' : (r.live ? '直播中' : '未开播')}`)
+                    .fontSize(11)
+                    .fontColor(r.live ? '#22C55E' : $r('app.color.sl_text_secondary'))
+                    .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                }
+                .layoutWeight(1).alignItems(HorizontalAlign.Start)
+              }
+              .width('100%').padding(10).borderRadius(12)
+              .backgroundColor(r.site === this.room.site && r.id === this.room.id ? withAlpha(AppSettings.shared().accentColor, '1A') : $r('app.color.sl_card_bg'))
+              .border({ width: 0.5, color: r.site === this.room.site && r.id === this.room.id ? AppSettings.shared().accentColor : $r('app.color.sl_card_border') })
+              .onClick(() => this.switchToRoom(r))
+            }
+          }, (r: RoomInfo) => `${r.site}_${r.id}_${r.live ? 1 : 0}`)
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .padding({ left: 12, right: 12, bottom: 14 + this.safeBottom })
+      }
+    }
+    .layoutWeight(1)
+    .width('100%')
+  }
+
+  @Builder
+  FavoritesSheetBuilder() {
+    Column() {
+      this.SheetHeader('关注列表')
+      this.FavoritesListContent()
+    }
+    .width('100%')
+    .height('100%')
   }
 
   // 浮层开合只认 sheetOpen：收起动画期间保持面板内容不变，
@@ -2322,6 +2731,8 @@ export struct LiveRoomPage {
       this.SourceSheetBuilder()
     } else if (this.activeSheet === 'quick') {
       this.QuickSettingsBuilder()
+    } else if (this.activeSheet === 'favorites') {
+      this.FavoritesSheetBuilder()
     } else if (this.activeSheet === 'snapshot') {
       this.SnapshotBuilder()
     }

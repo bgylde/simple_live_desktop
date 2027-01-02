@@ -138,9 +138,21 @@ internal fun Context.resetProfile() {
     for ((file, options) in fields.groupBy { it.file }) {
         val editor = preferences(file).edit()
         for (option in options) editor.remove(option.key)
-        if (file == "watch") editor.remove("autoListen")
+        if (file == "watch") {
+            editor.remove("autoListen")
+                .remove("defaultWatchMode")
+                .remove("autoPipOnExit")
+                .remove("autoSwitchOnOffline")
+                .remove("autoSwitchInterval")
+        }
+        if (file == "follow") {
+            editor.remove("liveNotifyEnabled")
+                .remove("liveNotifyIntervalMinutes")
+                .remove("followPreviewMode")
+        }
         editor.apply()
     }
+    FollowNotifyScheduler.sync(this, false, 15)
 }
 
 private fun String.looksLikePattern() = length >= 2 && startsWith('/') && endsWith('/')

@@ -86,12 +86,18 @@ internal class RoomSession(
 ) {
     private val preferences = app.getSharedPreferences("watch", Context.MODE_PRIVATE)
     val options = WatchOptions(app)
-    val fullscreen = mutableStateOf(initial != null && options.autoFullscreen)
+    val fullscreen = mutableStateOf(initial != null && (options.autoFullscreen || options.defaultWatchMode == DefaultWatchMode.PORTRAIT))
     val lastTimerMinutes get() = preferences.getInt("roomTimerMinutes", 60).coerceIn(1, 1439)
     private val player = LivePlayer(app, muted, ::changed)
     private val requests = RoomRequests()
     private val main = Handler(Looper.getMainLooper())
     private val expire = Runnable { app.exit(this) }
+    private var autoSwitchCheckedKey: String? = null
+    private val autoSwitchRunnable = Runnable {
+        if (!closed && !background && playing && options.autoSwitchInterval.minutes > 0) {
+            autoSwitchToNext("已自动切换至下一个直播间")
+        }
+    }
     private var plane: VideoPlane? = null
     // 同一个 AndroidView 暂时离开窗口时，DanmakuView 也会释放自己的消息源。
     private val window = object : View.OnAttachStateChangeListener {
@@ -280,6 +286,9 @@ internal class RoomSession(
                 openProblem = status
                 phase = Phase.FAILED
                 serviceChanged?.invoke()
+                if (error is uniffi.simple_live_ffi.LiveException.Offline) {
+                    maybeAutoSwitchOnOffline()
+                }
             }
         }) { result ->
             room = result.room
@@ -347,10 +356,70 @@ internal class RoomSession(
             app.library.run({ it.watched(r) }) { app.webDavAutoSync.scheduleAfterChange() }
             if (options.autoListen && !background) enableListening(true)
         }
+        if (phase == Phase.PLAYING) scheduleAutoSwitch()
+        else if (phase == Phase.PAUSED || phase == Phase.FAILED) cancelAutoSwitch()
         if (phase == Phase.FAILED && refreshIfExpired()) return
         if (lower != null) resolve(lower)
+        if (phase == Phase.FAILED) maybeAutoSwitchOnOffline()
         updateChat()
         serviceChanged?.invoke()
+    }
+
+    private fun scheduleAutoSwitch() {
+        cancelAutoSwitch()
+        val minutes = options.autoSwitchInterval.minutes
+        if (minutes <= 0 || sample != null || closed || background || !playing) return
+        main.postDelayed(autoSwitchRunnable, minutes * 60_000L)
+    }
+
+    private fun cancelAutoSwitch() {
+        main.removeCallbacks(autoSwitchRunnable)
+    }
+
+    private fun autoSwitchToNext(prefix: String) {
+        val current = room ?: return
+        app.library.run({ db ->
+            val all = mutableListOf<RoomInfo>()
+            var page = 1
+            do {
+                val res = db.rooms(false, page++)
+                all.addAll(res.rooms)
+            } while (res.hasMore && all.size < 200)
+            val req = uniffi.simple_live_ffi.SiteRequest()
+            try {
+                all.filter { it.key != current.key }.firstOrNull {
+                    runCatching { req.liveStatus(it.site, it.id) }.getOrDefault(false)
+                }
+            } finally {
+                req.close()
+            }
+        }, failed = {}) { next ->
+            if (closed || room?.key != current.key) return@run
+            if (next == null) app.notice("暂无其他开播的关注直播间")
+            else {
+                app.notice("$prefix：${next.name}")
+                switchRoom(next)
+            }
+        }
+    }
+
+    private fun maybeAutoSwitchOnOffline() {
+        if (!options.autoSwitchOnOffline || sample != null || closed || background) return
+        val current = room ?: return
+        if (autoSwitchCheckedKey == current.key) return
+        autoSwitchCheckedKey = current.key
+        app.library.run({
+            val req = uniffi.simple_live_ffi.SiteRequest()
+            try {
+                req.liveStatus(current.site, current.id)
+            } finally {
+                req.close()
+            }
+        }, failed = {}) { live ->
+            if (!closed && !background && room?.key == current.key && !live) {
+                autoSwitchToNext("当前主播已下播，已自动切换")
+            }
+        }
     }
 
     private fun refreshIfExpired(): Boolean {
@@ -581,6 +650,7 @@ internal class RoomSession(
     fun close() {
         if (closed) return
         closed = true
+        cancelAutoSwitch()
         app.playbackLog.stop()
         main.removeCallbacksAndMessages(null)
         requests.cancel()

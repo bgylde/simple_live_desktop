@@ -31,7 +31,7 @@ internal enum class RoomMenu(val title: String) {
 @Composable
 internal fun PlaybackMenu(
     type: RoomMenu, session: RoomSession, actions: RoomActions, pip: (() -> Unit)?, capture: () -> Unit,
-    portrait: Boolean, rotate: (() -> Unit)?, go: (RoomMenu) -> Unit, close: () -> Unit
+    portrait: Boolean, rotate: (() -> Unit)?, exitRoom: () -> Unit, go: (RoomMenu) -> Unit, close: () -> Unit
 ) {
     when (type) {
         RoomMenu.MESSAGES -> {
@@ -79,7 +79,7 @@ internal fun PlaybackMenu(
                 }, Modifier.fillMaxWidth().heightIn(max = 480.dp))
             } else key(type) {
                 Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 8.dp)) {
-                    MenuChoices(type, session, actions, pip, capture, portrait, rotate, go, close)
+                    MenuChoices(type, session, actions, pip, capture, portrait, rotate, exitRoom, go, close)
                 }
             }
         }
@@ -101,7 +101,7 @@ internal fun PlaybackMenu(
 @Composable
 private fun MenuChoices(
     type: RoomMenu, session: RoomSession, actions: RoomActions, pip: (() -> Unit)?, capture: () -> Unit,
-    portrait: Boolean, rotate: (() -> Unit)?, go: (RoomMenu) -> Unit, close: () -> Unit
+    portrait: Boolean, rotate: (() -> Unit)?, exitRoom: () -> Unit, go: (RoomMenu) -> Unit, close: () -> Unit
 ) {
     @Composable fun option(label: String, icon: ImageVector? = null, selected: Boolean = false, click: () -> Unit) {
         Row(Modifier.fillMaxWidth().clickable(onClick = click).heightIn(min = 48.dp)
@@ -166,6 +166,11 @@ private fun MenuChoices(
                 option("复制播放直链", Icons.Default.Link) { go(RoomMenu.COPY_STREAM) }
             }
             option("播放信息", Icons.Default.Speed) { go(RoomMenu.INFO) }
+            HorizontalDivider()
+            option("退出直播间", Icons.Default.Close) {
+                close()
+                exitRoom()
+            }
         }
         RoomMenu.INFO -> {
             Text(playbackSummary(session), Modifier.padding(20.dp), style = MaterialTheme.typography.bodyMedium)

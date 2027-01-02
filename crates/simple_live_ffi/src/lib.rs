@@ -119,6 +119,9 @@ impl From<sites::Room> for RoomInfo {
 pub struct FollowStatus {
     pub live: bool,
     pub started_at: Option<i64>,
+    pub title: Option<String>,
+    pub cover: Option<String>,
+    pub online: Option<i64>,
 }
 
 #[derive(uniffi::Record)]
@@ -268,6 +271,13 @@ impl SiteRequest {
         Ok(std::mem::take(&mut *covers))
     }
 
+    /// 取走单个房间（如关注预览）的临时图片句柄，不影响同一请求下其他房间的句柄。
+    pub fn take_card_cover(&self, id: String) -> Result<Option<Arc<CardCover>>, LiveError> {
+        check(&self.cancel)?;
+        let mut covers = self.covers.lock().map_err(|_| LiveError::Storage)?;
+        Ok(covers.remove(&id))
+    }
+
     pub fn read_card_cover(&self, cover: &CardCover) -> Result<Vec<u8>, LiveError> {
         Ok(cover.0.read_image(&self.cancel)?)
     }
@@ -348,8 +358,18 @@ impl SiteRequest {
 
     pub fn follow_status(&self, site: &str, id: &str) -> Result<FollowStatus, LiveError> {
         self.run(site, |s, c| {
-            let (live, started_at) = s.follow_status(id, c)?;
-            Ok(FollowStatus { live, started_at })
+            let mut preview = s.follow_preview(id, c)?;
+            if let Some(cover) = preview.directory_cover.take() {
+                let mut covers = self.covers.lock().map_err(|_| LiveError::Storage)?;
+                covers.insert(id.to_owned(), Arc::new(CardCover(cover)));
+            }
+            Ok(FollowStatus {
+                live: preview.live,
+                started_at: preview.started_at,
+                title: preview.title,
+                cover: preview.cover,
+                online: preview.online.map(|n| i64::try_from(n).unwrap_or(i64::MAX)),
+            })
         })
     }
 

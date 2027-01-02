@@ -24,10 +24,11 @@ public struct FavoritesView: View {
     }
 
     public var body: some View {
-        let rows = feed.filtered(filter: filter, query: query)
         let activeWidth = measuredWidth > 0 ? measuredWidth : context.containerSize.width
         let innerWidth = max(0, activeWidth - AppMetrics.pagePadding * 2)
-        let cols = AdaptiveLayoutCalculator.listGridColumns(availableWidth: innerWidth)
+        let listCols = AdaptiveLayoutCalculator.listGridColumns(availableWidth: innerWidth)
+        let previewCols = max(2, Int((innerWidth + AppMetrics.gridSpacing) / 192))
+        let filterIds = ["", "live", "offline"] + feed.tags.map { "tag/\($0.id)" }
         NavigationStack {
             VStack(spacing: 0) {
                 VStack(spacing: 0) {
@@ -48,57 +49,16 @@ public struct FavoritesView: View {
                 }
                 .background(AppMetrics.pageBackground)
 
-                Group {
-                    if rows.isEmpty && !feed.loading {
-                        EmptyStateView(
-                            systemImage: "heart",
-                            message: feed.totalCount == 0 ? "还没有关注的主播" : "没有符合条件的关注",
-                            actionTitle: feed.totalCount == 0 ? "搜索主播" : "刷新状态",
-                            action: {
-                                if feed.totalCount == 0 { showSearchAnchor = true }
-                                else { feed.load(reuseRecent: false) }
-                            }
+                TabView(selection: $filter) {
+                    ForEach(filterIds, id: \.self) { id in
+                        followPageContent(
+                            rows: feed.filtered(filter: id, query: query),
+                            cols: app.settings.followPreviewMode ? previewCols : listCols
                         )
-                    } else {
-                        ScrollView {
-                            LazyVGrid(
-                                columns: Array(repeating: GridItem(.flexible(), spacing: AppMetrics.gridSpacing, alignment: .top), count: cols),
-                                spacing: AppMetrics.compactSpacing
-                            ) {
-                                ForEach(rows, id: \.roomKey) { room in
-                                    FollowRowCard(
-                                        room: room,
-                                        isLive: feed.status(for: room),
-                                        loading: feed.loading,
-                                        detail: feed.duration(for: room) ?? feed.tagName(for: room),
-                                        onTap: { app.openRoom(room) },
-                                        onUnfollow: { removingRoom = room }
-                                    )
-                                    .contextMenu {
-                                        Button {
-                                            editingRoom = room
-                                        } label: {
-                                            Label("设置标签", systemImage: "tag")
-                                        }
-                                        Button(role: .destructive) {
-                                            removingRoom = room
-                                        } label: {
-                                            Label("取消关注", systemImage: "heart.slash")
-                                        }
-                                    }
-                                }
-                            }
-                            .padding(.horizontal, AppMetrics.pagePadding)
-                            .padding(.vertical, AppMetrics.gridSpacing)
-                        }
-                        .contentMargins(.bottom, max(bottomTabInset, 16), for: .scrollContent)
-                        .contentMargins(.bottom, max(bottomTabInset, 16), for: .scrollIndicators)
-                        .ignoresSafeArea(edges: .bottom)
-                        .refreshable {
-                            feed.load(reuseRecent: false)
-                        }
+                        .tag(id)
                     }
                 }
+                .tabViewStyle(.page(indexDisplayMode: .never))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .background(
@@ -136,12 +96,20 @@ public struct FavoritesView: View {
                     .accessibilityLabel("刷新直播状态")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Button { showTagManager = true } label: { Label("标签管理", systemImage: "tag") }
-                        Button { showSearchAnchor = true } label: { Label("搜索主播", systemImage: "magnifyingglass") }
-                        Button { showFollowSettings = true } label: { Label("关注设置", systemImage: "gear") }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
+                    HStack(spacing: 12) {
+                        Button {
+                            app.settings.followPreviewMode.toggle()
+                        } label: {
+                            Image(systemName: app.settings.followPreviewMode ? "list.bullet" : "square.grid.2x2")
+                        }
+                        .accessibilityLabel(app.settings.followPreviewMode ? "切换为列表视图" : "切换为预览卡片")
+                        Menu {
+                            Button { showTagManager = true } label: { Label("标签管理", systemImage: "tag") }
+                            Button { showSearchAnchor = true } label: { Label("搜索主播", systemImage: "magnifyingglass") }
+                            Button { showFollowSettings = true } label: { Label("关注设置", systemImage: "gear") }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                        }
                     }
                 }
             }
@@ -187,6 +155,75 @@ public struct FavoritesView: View {
                 feed.load(reuseRecent: true)
             }
             .onChange(of: reselectToken) { _, _ in
+                feed.load(reuseRecent: false)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func followPageContent(rows: [RoomInfo], cols: Int) -> some View {
+        if rows.isEmpty && !feed.loading {
+            EmptyStateView(
+                systemImage: "heart",
+                message: feed.totalCount == 0 ? "还没有关注的主播" : "没有符合条件的关注",
+                actionTitle: feed.totalCount == 0 ? "搜索主播" : "刷新状态",
+                action: {
+                    if feed.totalCount == 0 { showSearchAnchor = true }
+                    else { feed.load(reuseRecent: false) }
+                }
+            )
+        } else {
+            ScrollView {
+                LazyVGrid(
+                    columns: Array(repeating: GridItem(.flexible(), spacing: AppMetrics.gridSpacing, alignment: .top), count: cols),
+                    spacing: AppMetrics.compactSpacing
+                ) {
+                    ForEach(rows, id: \.roomKey) { room in
+                        Group {
+                            if app.settings.followPreviewMode {
+                                FollowPreviewCard(
+                                    room: room,
+                                    isLive: feed.status(for: room),
+                                    loading: feed.loading,
+                                    title: feed.previewTitle(for: room) ?? room.displayTitle,
+                                    coverUrl: feed.previewCover(for: room) ?? room.cover,
+                                    temporaryCover: feed.cardCover(for: room),
+                                    online: feed.previewOnline(for: room),
+                                    detail: feed.duration(for: room) ?? feed.tagName(for: room),
+                                    onTap: { app.openRoom(room) }
+                                )
+                            } else {
+                                FollowRowCard(
+                                    room: room,
+                                    isLive: feed.status(for: room),
+                                    loading: feed.loading,
+                                    detail: feed.duration(for: room) ?? feed.tagName(for: room),
+                                    onTap: { app.openRoom(room) },
+                                    onUnfollow: { removingRoom = room }
+                                )
+                            }
+                        }
+                        .contextMenu {
+                            Button {
+                                editingRoom = room
+                            } label: {
+                                Label("设置标签", systemImage: "tag")
+                            }
+                            Button(role: .destructive) {
+                                removingRoom = room
+                            } label: {
+                                Label("取消关注", systemImage: "heart.slash")
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, AppMetrics.pagePadding)
+                .padding(.vertical, AppMetrics.gridSpacing)
+            }
+            .contentMargins(.bottom, max(bottomTabInset, 16), for: .scrollContent)
+            .contentMargins(.bottom, max(bottomTabInset, 16), for: .scrollIndicators)
+            .ignoresSafeArea(edges: .bottom)
+            .refreshable {
                 feed.load(reuseRecent: false)
             }
         }
@@ -249,6 +286,95 @@ private struct FilterPill: View {
                     Capsule()
                         .strokeBorder(active ? Color.accentColor : AppMetrics.cardBorder, lineWidth: 0.5)
                 )
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+public struct FollowPreviewCard: View {
+    let room: RoomInfo
+    let isLive: Bool?
+    let loading: Bool
+    let title: String
+    let coverUrl: String
+    let temporaryCover: CardCover?
+    let online: Int64?
+    let detail: String?
+    let onTap: () -> Void
+
+    public var body: some View {
+        let info = PlatformInfo.info(for: room.site)
+        let asset = info?.assetName ?? "Logo"
+        Button(action: onTap) {
+            VStack(alignment: .leading, spacing: 0) {
+                ZStack(alignment: .topLeading) {
+                    AsyncCoverImage(
+                        urlString: coverUrl.isEmpty ? room.avatar : coverUrl,
+                        temporaryCover: temporaryCover,
+                        placeholderAsset: asset
+                    )
+                    .aspectRatio(16.0 / 9.0, contentMode: .fill)
+                    .clipped()
+
+                    if isLive != nil || !loading {
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(isLive == true ? Color.green : Color.gray)
+                                .frame(width: 6, height: 6)
+                            Text(isLive == true ? "直播中" : (isLive == false ? "未开播" : "未知"))
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.white)
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(.black.opacity(0.66), in: Capsule())
+                        .padding(6)
+                    }
+
+                    if let online, online > 0 {
+                        VStack {
+                            Spacer()
+                            HStack {
+                                Spacer()
+                                Text(FormattingHelpers.audienceLabel(online))
+                                    .font(.caption2.weight(.medium).monospacedDigit())
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(.black.opacity(0.66), in: Capsule())
+                                    .padding(6)
+                            }
+                        }
+                    }
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    HStack(spacing: 5) {
+                        Image(asset)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 14, height: 14)
+                            .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+                        Text(room.displayName)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        if let detail, !detail.isEmpty {
+                            Text(detail)
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 7)
+            }
+            .simpleLiveCard(radius: AppMetrics.cardRadius)
         }
         .buttonStyle(.plain)
     }

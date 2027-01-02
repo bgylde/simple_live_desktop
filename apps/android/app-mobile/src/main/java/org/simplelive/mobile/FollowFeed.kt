@@ -10,6 +10,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.simplelive.android.publicMessage
 import org.simplelive.bridge.Library
+import uniffi.simple_live_ffi.CardCover
 import uniffi.simple_live_ffi.Collection as Kind
 import uniffi.simple_live_ffi.FollowStatus
 import uniffi.simple_live_ffi.LiveException
@@ -118,6 +119,7 @@ internal class FollowFeed(
     private var generation = 0L
     private var snapshot by mutableStateOf(TagSnapshot())
     private val results = mutableStateMapOf<String, FollowStatus?>()
+    private val cardCovers = mutableStateMapOf<String, CardCover>()
     private var now by mutableLongStateOf(System.currentTimeMillis() / 1000)
     private var rooms by mutableStateOf<List<RoomInfo>>(emptyList())
     private var byMember by mutableStateOf<Map<String, RoomInfo>>(emptyMap())
@@ -135,6 +137,10 @@ internal class FollowFeed(
     val size get() = rooms.size
 
     fun status(room: RoomInfo) = results[room.key]?.live
+    fun previewTitle(room: RoomInfo) = results[room.key]?.title?.takeIf { it.isNotBlank() }
+    fun previewCover(room: RoomInfo) = results[room.key]?.cover?.takeIf { it.isNotBlank() }
+    fun previewOnline(room: RoomInfo) = results[room.key]?.online?.takeIf { status(room) == true && it > 0L }
+    fun previewCardCover(room: RoomInfo) = cardCovers[room.key]
     fun tick() { now = System.currentTimeMillis() / 1000 }
 
     fun duration(room: RoomInfo): String? {
@@ -174,6 +180,8 @@ internal class FollowFeed(
     fun stop() {
         active = false
         cancel()
+        cardCovers.values.forEach { it.close() }
+        cardCovers.clear()
     }
 
     fun load() = load(reuseRecent = false)
@@ -254,8 +262,12 @@ internal class FollowFeed(
                         try {
                             while (isActive) {
                                 val row = take() ?: break
-                                val value = try {
-                                    withContext(Dispatchers.IO) { lookup(reader, row) }
+                                val (value, cover) = try {
+                                    withContext(Dispatchers.IO) {
+                                        val st = lookup(reader, row)
+                                        val temp = if (row.site == "douyin") runCatching { reader.takeCardCover(row.id) }.getOrNull() else null
+                                        st to temp
+                                    }
                                 } catch (failure: LiveException) {
                                     ensureActive()
                                     when (failure) {
@@ -265,15 +277,17 @@ internal class FollowFeed(
                                             this@FollowFeed.cancel()
                                             return@worker
                                         }
-                                        is LiveException.Offline -> FollowStatus(false, null)
+                                        is LiveException.Offline -> FollowStatus(false, null, null, null, null) to null
                                         else -> {
                                             if (firstFailure == null) firstFailure = failure.publicMessage()
-                                            null
+                                            null to null
                                         }
                                     }
                                 }
                                 ensureActive()
                                 results[row.key] = value
+                                cardCovers.remove(row.key)?.close()
+                                if (cover != null) cardCovers[row.key] = cover
                                 if (value == null) recent.rows.remove(row.memberId)
                                 else recent.rows[row.memberId] = RecentStatus(value, SystemClock.elapsedRealtime())
                             }

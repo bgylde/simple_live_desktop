@@ -452,6 +452,17 @@ impl LiveSite for Huya {
             id,
         )
     }
+    fn follow_preview(&self, id: &str, cancel: &AtomicBool) -> SiteResult<crate::FollowPreview> {
+        let room = self.room_detail(id, cancel)?;
+        Ok(crate::FollowPreview {
+            live: room.live,
+            started_at: room.live_started_at,
+            title: (!room.title.is_empty()).then_some(room.title),
+            cover: (!room.cover.is_empty()).then_some(room.cover),
+            directory_cover: None,
+            online: room.live.then_some(room.online),
+        })
+    }
     fn qualities(&self, room: &Room, cancel: &AtomicBool) -> SiteResult<Vec<Quality>> {
         playback::qualities(&load(room, None, cancel)?)
     }

@@ -89,6 +89,7 @@ impl Home {
                 Row::Gamepad => Some(self.prefs.gamepad),
                 Row::NewWindow => Some(self.prefs.new_window),
                 Row::Muted => Some(self.prefs.muted),
+                Row::AutoSwitchOffline => Some(self.prefs.auto_switch_offline),
                 Row::Danmaku => Some(self.form.player.danmaku),
                 Row::SuperChat => Some(self.form.player.keep_super_chat),
                 Row::AutoUpdateCheck => Some(self.prefs.auto_update_check),
@@ -175,7 +176,10 @@ impl Home {
             }
             let last = matches!(
                 row,
-                Row::MouseBack | Row::Muted | Row::Keywords | Row::AutoUpdateCheck
+                Row::MouseBack
+                    | Row::Combo(Field::AutoSwitchInterval)
+                    | Row::Keywords
+                    | Row::AutoUpdateCheck
             );
             let mut card = div()
                 .px(px(10.))

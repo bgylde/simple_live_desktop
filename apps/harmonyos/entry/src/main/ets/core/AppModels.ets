@@ -110,6 +110,10 @@ export interface RoomEntry {
 export interface FollowStatus {
   live: boolean;
   startedAt: number | null;
+  title?: string | null;
+  cover?: string | null;
+  online?: number | null;
+  coverRef?: CardCoverRef | null;
 }
 
 export interface WatchInfo {
@@ -128,10 +132,31 @@ export interface FollowTag {
   members: string[];
 }
 
+export interface ChatImageSpan {
+  startUtf16: number;
+  endUtf16: number;
+  image: number;
+}
+
+export interface ChatDecoration {
+  index: number;
+  blockable: boolean;
+  spans: ChatImageSpan[];
+}
+
+export interface ChatImageData {
+  id: number;
+  width: number;
+  height: number;
+  rgbaBase64: string;
+}
+
 export interface ChatItem {
   text: string;
   color: number;
   placement: string;
+  blockable?: boolean;
+  spans?: ChatImageSpan[];
 }
 
 export interface ChatDetailRow {
@@ -156,6 +181,8 @@ export interface ChatUpdate {
   reconnecting: boolean;
   revision: number;
   rows: ChatDetailRow[];
+  decorations?: ChatDecoration[];
+  images?: ChatImageData[];
 }
 
 export interface OverlayMotion {

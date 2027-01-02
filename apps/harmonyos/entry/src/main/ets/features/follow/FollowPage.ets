@@ -1,4 +1,4 @@
-import { FollowTag, RoomInfo, liveDurationLabel, matchesRoomSearch } from '../../core/AppModels';
+import { CardCoverRef, FollowTag, RoomInfo, liveDurationLabel, matchesRoomSearch } from '../../core/AppModels';
 import { AppSettings } from '../../core/AppSettings';
 import { SyncCoordinator } from '../../core/SyncCoordinator';
 import { NativeBridge } from '../../core/NativeBridge';
@@ -21,6 +21,7 @@ export struct FollowPage {
   @State private newTagName: string = '';
   @State private showTagSheet: boolean = false;
   @State private liveStartedMap: Map<string, number> = new Map();
+  @State private followCovers: Map<string, CardCoverRef> = new Map();
 
   private listener: () => void = () => {
     this.loadLocal();
@@ -43,6 +44,7 @@ export struct FollowPage {
       NativeBridge.releaseHandle(this.refreshReq);
       this.refreshReq = 0;
     }
+    NativeBridge.releaseCovers(this.followCovers);
   }
 
   private async loadLocal(): Promise<void> {
@@ -89,6 +91,7 @@ export struct FollowPage {
     const workers = Math.max(1, Math.min(AppSettings.shared().followWorkerLimit(), this.rooms.length));
     const copy = this.rooms.slice();
     const starts = new Map<string, number>(this.liveStartedMap);
+    const nextCovers = new Map<string, CardCoverRef>();
     let cursor = 0;
     let done = 0;
 
@@ -104,13 +107,16 @@ export struct FollowPage {
           copy[idx] = {
             site: r.site,
             id: r.id,
-            title: r.title,
+            title: (st.title !== undefined && st.title !== null && st.title.length > 0) ? st.title : r.title,
             anchor: r.anchor,
-            cover: r.cover,
+            cover: (st.cover !== undefined && st.cover !== null && st.cover.length > 0) ? st.cover : r.cover,
             avatar: r.avatar,
-            online: r.online,
+            online: (st.online !== undefined && st.online !== null) ? st.online : r.online,
             live: st.live,
           };
+          if (st.coverRef !== undefined && st.coverRef !== null && st.coverRef.handle > 0) {
+            nextCovers.set(`${r.site}_${r.id}`, st.coverRef);
+          }
           if (st.startedAt !== null && st.startedAt > 0) {
             starts.set(`${r.site}_${r.id}`, st.startedAt);
           }
@@ -127,11 +133,15 @@ export struct FollowPage {
     }
     await Promise.all(jobs);
     if (this.refreshReq === req) {
+      NativeBridge.releaseCovers(this.followCovers);
+      this.followCovers = nextCovers;
       this.rooms = copy;
       this.liveStartedMap = starts;
       this.statusNote = `已刷新 ${done}`;
       this.refreshing = false;
       this.pullRefreshing = false;
+    } else {
+      NativeBridge.releaseCovers(nextCovers);
     }
   }
 
@@ -407,6 +417,7 @@ export struct FollowPage {
               GridItem() {
                 RoomCard({
                   room: room,
+                  coverRef: this.followCovers.get(`${room.site}_${room.id}`),
                   showStatusBadge: true,
                   subLabel: this.durationFor(room),
                   onOpenRoom: this.onOpenRoom,
@@ -434,6 +445,23 @@ export struct FollowPage {
     .width('100%')
     .height('100%')
     .backgroundColor($r('app.color.sl_page_bg'))
+    .gesture(
+      PanGesture({ direction: PanDirection.Horizontal, distance: 45 })
+        .onActionEnd((ev: GestureEvent) => {
+          if (Math.abs(ev.offsetX) < 56 || Math.abs(ev.offsetX) < Math.abs(ev.offsetY) * 1.4) {
+            return;
+          }
+          const ids: string[] = [''].concat(this.tags.map((t: FollowTag) => t.id));
+          if (ids.length <= 1) {
+            return;
+          }
+          const idx = ids.indexOf(this.selectedTagId);
+          const nextIdx = ev.offsetX < 0 ? idx + 1 : idx - 1;
+          if (nextIdx >= 0 && nextIdx < ids.length) {
+            this.selectedTagId = ids[nextIdx];
+          }
+        })
+    )
     .bindSheet($$this.showTagSheet, this.TagManagerBuilder(), {
       height: SheetSize.MEDIUM,
       backgroundColor: $r('app.color.sl_card_bg'),

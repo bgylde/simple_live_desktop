@@ -17,7 +17,12 @@ pub(super) enum Field {
     Material,
     Navigation,
     Decoder,
+    AutoSwitchInterval,
 }
+
+const SWITCH_INTERVALS: [u16; 6] = [0, 5, 10, 15, 30, 60];
+const SWITCH_LABELS: [&str; 6] = ["关闭", "5 分钟", "10 分钟", "15 分钟", "30 分钟", "60 分钟"];
+const SWITCH_VALUES: [&str; 6] = ["0", "5", "10", "15", "30", "60"];
 
 const THEMES: [(Theme, &str); 4] = [
     (Theme::System, "跟随系统"),
@@ -43,6 +48,7 @@ impl Field {
             Self::Navigation => &["左侧", "顶部"],
             Self::Decoder if cfg!(target_os = "macos") => &["自动", "VideoToolbox", "软件解码"],
             Self::Decoder => &["自动", "硬件解码", "软件解码"],
+            Self::AutoSwitchInterval => &SWITCH_LABELS,
         }
     }
     pub(super) fn current(self, home: &Home) -> usize {
@@ -61,6 +67,10 @@ impl Field {
             Self::Decoder => DECODERS
                 .iter()
                 .position(|&d| d == home.form.player.decoder)
+                .unwrap_or_default(),
+            Self::AutoSwitchInterval => SWITCH_INTERVALS
+                .iter()
+                .position(|&m| m == p.auto_switch_minutes)
                 .unwrap_or_default(),
         }
     }
@@ -101,6 +111,10 @@ impl Home {
                     cx,
                 );
                 return;
+            }
+            Field::AutoSwitchInterval => {
+                self.prefs.auto_switch_minutes = SWITCH_INTERVALS[index];
+                ("auto_switch_minutes", SWITCH_VALUES[index])
             }
         };
         self.save_setting(key, value, cx);
@@ -187,6 +201,7 @@ pub(super) enum Row {
     Gamepad,
     NewWindow,
     Muted,
+    AutoSwitchOffline,
     Account,
     Danmaku,
     SuperChat,
@@ -212,6 +227,8 @@ const ROWS: &[Row] = &[
     Row::NewWindow,
     Row::Combo(Field::Decoder),
     Row::Muted,
+    Row::AutoSwitchOffline,
+    Row::Combo(Field::AutoSwitchInterval),
     Row::Account,
     Row::Danmaku,
     Row::SuperChat,
@@ -257,6 +274,13 @@ impl Row {
             }
             Self::Combo(Field::Decoder) => ("视频解码器", "播放失败可尝试修改此选项"),
             Self::Muted => ("默认静音", ""),
+            Self::AutoSwitchOffline => (
+                "下播后自动换台",
+                "当前主播确认下播时自动切换至下一个在播关注",
+            ),
+            Self::Combo(Field::AutoSwitchInterval) => {
+                ("定时自动换台", "按固定间隔自动切换至下一个在播关注")
+            }
             Self::Account => ("账号管理", ""),
             Self::Danmaku => ("弹幕", "默认开启弹幕"),
             Self::SuperChat => ("保留醒目留言", "开启后不自动清理到期醒目留言"),

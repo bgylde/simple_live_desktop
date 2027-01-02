@@ -96,7 +96,8 @@ fn stale_callbacks_cannot_annotate_a_reused_slot_or_poison_the_cache() {
         Reply {
             index,
             key: key.clone(),
-            status: Status::Live
+            status: Status::Live,
+            preview: None,
         }
     ));
     assert_eq!(state.status(index), Status::Pending);
@@ -106,7 +107,8 @@ fn stale_callbacks_cannot_annotate_a_reused_slot_or_poison_the_cache() {
         Reply {
             index,
             key,
-            status: Status::Unknown
+            status: Status::Unknown,
+            preview: None,
         }
     ));
     let now = Instant::now();
@@ -164,7 +166,8 @@ fn expired_batch_cancels_pending_requests_and_caches_unknown_without_a_retry() {
         Reply {
             index: 0,
             key: jobs[0].1.clone(),
-            status: Status::Live
+            status: Status::Live,
+            preview: None,
         }
     ));
     state.complete(&rows);
@@ -175,7 +178,8 @@ fn expired_batch_cancels_pending_requests_and_caches_unknown_without_a_retry() {
         Reply {
             index: 1,
             key: jobs[1].1.clone(),
-            status: Status::Live
+            status: Status::Live,
+            preview: None,
         }
     ));
     assert!(state.plan(&rows, Instant::now()).is_empty());
@@ -361,6 +365,7 @@ fn recheck_keeps_showing_the_last_confirmed_status_and_failure_does_not_erase_it
             index: 1,
             key: jobs[1].1.clone(),
             status: Status::Unknown,
+            preview: None,
         },
     );
     state.complete(&rows);

@@ -197,6 +197,17 @@ impl std::error::Error for SiteError {}
 
 pub type SiteResult<T> = Result<T, SiteError>;
 
+/// 关注列表单次状态查询附带的实时预览信息。临时封面仅留存内存，不写入数据库。
+#[derive(Clone, Default)]
+pub struct FollowPreview {
+    pub live: bool,
+    pub started_at: Option<i64>,
+    pub title: Option<String>,
+    pub cover: Option<String>,
+    pub directory_cover: Option<DirectoryCover>,
+    pub online: Option<u64>,
+}
+
 /// 页码从 1 起。按用户选择即时查询流地址，不在列表或历史中保存播放凭据。
 pub trait LiveSite: Send + Sync {
     fn id(&self) -> &'static str;
@@ -226,6 +237,15 @@ pub trait LiveSite: Send + Sync {
     /// 开播时长必须来自同一次状态查询，缺少开播时间时不追加请求。
     fn follow_status(&self, id: &str, cancel: &AtomicBool) -> SiteResult<(bool, Option<i64>)> {
         Ok((self.live_status(id, cancel)?, None))
+    }
+    /// 复用同一次状态查询返回的实时封面、标题和在线数；无额外网络请求。
+    fn follow_preview(&self, id: &str, cancel: &AtomicBool) -> SiteResult<FollowPreview> {
+        let (live, started_at) = self.follow_status(id, cancel)?;
+        Ok(FollowPreview {
+            live,
+            started_at,
+            ..Default::default()
+        })
     }
     /// 同一响应能提供多种数据的站点覆盖此方法，后续换档仍获取新地址。
     fn start_playback(&self, id: &str, cancel: &AtomicBool) -> SiteResult<Playback> {

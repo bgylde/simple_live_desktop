@@ -27,6 +27,9 @@ public struct PlaybackSettingsView: View {
             }
 
             Section("直播间") {
+                Picker("默认观看方式", selection: $settings.defaultWatchMode) {
+                    ForEach(DefaultWatchMode.allCases, id: \.self) { Text($0.label).tag($0) }
+                }
                 Toggle("进入直播间自动全屏", isOn: $settings.autoFullscreen)
                 Picker("全屏方向", selection: $settings.fullscreenDirection) {
                     ForEach(FullscreenDirection.allCases, id: \.self) { Text($0.label).tag($0) }
@@ -36,6 +39,10 @@ public struct PlaybackSettingsView: View {
                 }
                 Picker("竖屏全屏画面比例", selection: $settings.portraitScale) {
                     ForEach([VideoScale.fill, .fit]) { Text($0.label).tag($0) }
+                }
+                Toggle("下播后自动换台", isOn: $settings.autoSwitchOnOffline)
+                Picker("定时自动换台", selection: $settings.autoSwitchInterval) {
+                    ForEach(AutoSwitchInterval.allCases, id: \.self) { Text($0.label).tag($0) }
                 }
                 Toggle("双击暂停或继续", isOn: $settings.doubleTapPause)
                 Toggle("进入小窗隐藏弹幕", isOn: $settings.hidePipDanmaku)

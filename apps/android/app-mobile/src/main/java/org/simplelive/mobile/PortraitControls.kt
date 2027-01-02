@@ -36,7 +36,13 @@ private fun PortraitAction(icon: ImageVector, label: String, onClick: () -> Unit
 }
 
 @Composable
-internal fun PortraitControls(session: RoomSession, showSc: Boolean, back: () -> Unit, menu: (RoomMenu) -> Unit) {
+internal fun PortraitControls(
+    session: RoomSession,
+    showSc: Boolean,
+    back: () -> Unit,
+    onLandscape: (() -> Unit)? = null,
+    menu: (RoomMenu) -> Unit,
+) {
     val room = session.room
     val options = session.options
     val mode = options.portraitMessages
@@ -104,6 +110,10 @@ internal fun PortraitControls(session: RoomSession, showSc: Boolean, back: () ->
                             if (restore == PortraitMessages.SCROLL && !session.enabled) session.toggleDanmaku()
                             options.usePortraitMessages(restore)
                         }
+                    }
+                    PortraitAction(Icons.Default.FavoriteBorder, "关注列表") { menu(RoomMenu.FAVORITES) }
+                    if (onLandscape != null) {
+                        PortraitAction(Icons.Default.Fullscreen, "横屏全屏", onLandscape)
                     }
                     session.entry?.takeIf { it.ticket != null }?.let { entry ->
                         Text(entry.qualities.getOrNull(session.quality)?.label ?: "画质",

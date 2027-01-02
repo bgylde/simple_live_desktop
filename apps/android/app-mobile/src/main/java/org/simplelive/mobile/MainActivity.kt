@@ -64,7 +64,10 @@ class MainActivity : ComponentActivity() {
             app.notifyWebDavChanged()
         }
         val sample = if (BuildConfig.DEBUG) intent.getStringExtra("demo")?.takeIf { it == "flv" || it == "hls" } else null
-        if (savedInstanceState == null) receiveShare(intent)
+        if (savedInstanceState == null) {
+            receiveShare(intent)
+            receiveNotificationOpen(intent)
+        }
         if (sample == null && savedInstanceState == null) {
             app.updates.scheduleAutoCheck()
             app.webDavAutoSync.syncOnStart()
@@ -75,6 +78,16 @@ class MainActivity : ComponentActivity() {
         setContent {
             MobileTheme(app) {
                 val current = app.session
+                if (Build.VERSION.SDK_INT >= 31) {
+                    LaunchedEffect(
+                        current,
+                        current?.playing,
+                        current?.listening,
+                        current?.options?.autoPipOnExit,
+                    ) {
+                        syncAutoPipParams(current)
+                    }
+                }
                 var updateState by remember { mutableStateOf(app.updates.state) }
                 DisposableEffect(app.updates) {
                     val listener: (org.simplelive.android.UpdateUiState) -> Unit = { updateState = it }
@@ -134,6 +147,26 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         receiveShare(intent)
+        receiveNotificationOpen(intent)
+    }
+
+    private fun receiveNotificationOpen(intent: Intent) {
+        val site = intent.getStringExtra(EXTRA_OPEN_SITE) ?: return
+        val roomId = intent.getStringExtra(EXTRA_OPEN_ROOM_ID) ?: return
+        intent.removeExtra(EXTRA_OPEN_SITE)
+        intent.removeExtra(EXTRA_OPEN_ROOM_ID)
+        app.open(
+            uniffi.simple_live_ffi.RoomInfo(
+                site = site,
+                id = roomId,
+                anchor = roomId,
+                title = "",
+                cover = "",
+                avatar = "",
+                online = 0L,
+                live = true,
+            )
+        )
     }
 
     private fun receiveShare(intent: Intent) {
@@ -147,13 +180,25 @@ class MainActivity : ComponentActivity() {
     private fun supportsPip() = Build.VERSION.SDK_INT >= 26 &&
         packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
 
+    private fun syncAutoPipParams(session: RoomSession?) {
+        if (Build.VERSION.SDK_INT < 31 || !supportsPip()) return
+        val active = session != null && session.playing && !session.listening && session.options.autoPipOnExit
+        val builder = PictureInPictureParams.Builder().setAutoEnterEnabled(active)
+        if (active && session != null) {
+            builder.setAspectRatio(Rational((session.displayAspect.coerceIn(0.42f, 2.38f) * 1000).toInt(), 1000))
+            session.videoBounds()?.let { builder.setSourceRectHint(it) }
+        }
+        runCatching { setPictureInPictureParams(builder.build()) }
+    }
+
     internal fun enterPip(session: RoomSession) {
         if (Build.VERSION.SDK_INT < 26 || !supportsPip() || !session.playing) return
         val ratio = Rational((session.displayAspect.coerceIn(0.42f, 2.38f) * 1000).toInt(), 1000)
         val params = PictureInPictureParams.Builder().setAspectRatio(ratio).apply {
             session.videoBounds()?.let { setSourceRectHint(it) }
-            // 普通 Home 应挂起或进入听直播，只有用户点按画中画才切换。
-            if (Build.VERSION.SDK_INT >= 31) setAutoEnterEnabled(false)
+            if (Build.VERSION.SDK_INT >= 31) {
+                setAutoEnterEnabled(session.options.autoPipOnExit && session.playing && !session.listening)
+            }
         }.build()
         if (!runCatching { enterPictureInPictureMode(params) }.getOrDefault(false)) {
             app.notice("系统暂时无法开启画中画")
@@ -163,7 +208,12 @@ class MainActivity : ComponentActivity() {
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         pip = isInPictureInPictureMode
-        if (pip) app.session?.interactive(chat = false, inPip = true)
+        if (pip) {
+            app.session?.interactive(chat = false, inPip = true)
+        } else if (!started) {
+            // 用户点击小窗关闭按钮会退出 PiP 且处于不可见态，立即释放会话避免后台泄漏。
+            app.session?.let { app.exit(it) }
+        }
     }
 
     override fun onStart() {
@@ -174,9 +224,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        // Home 动画可能在 onStop 前就使解码器的 Surface 失效。
         if (!pip && !isInMultiWindowMode) {
-            leaving = app.session?.takeIf { it.listening }?.also { it.prepareToLeave() }
+            val current = app.session
+            if (current != null && current.playing && current.options.autoPipOnExit && !current.listening && supportsPip()) {
+                enterPip(current)
+                return
+            }
+            // Home 动画可能在 onStop 前就使解码器的 Surface 失效。
+            leaving = current?.takeIf { it.listening }?.also { it.prepareToLeave() }
         }
     }
 

@@ -130,6 +130,18 @@ public final class AppSettings {
     public var autoFullscreen: Bool {
         didSet { defaults.set(autoFullscreen, forKey: Keys.autoFullscreen) }
     }
+    public var defaultWatchMode: DefaultWatchMode {
+        didSet { defaults.set(defaultWatchMode.rawValue, forKey: Keys.defaultWatchMode) }
+    }
+    public var autoSwitchOnOffline: Bool {
+        didSet { defaults.set(autoSwitchOnOffline, forKey: Keys.autoSwitchOnOffline) }
+    }
+    public var autoSwitchInterval: AutoSwitchInterval {
+        didSet { defaults.set(autoSwitchInterval.rawValue, forKey: Keys.autoSwitchInterval) }
+    }
+    public var followPreviewMode: Bool {
+        didSet { defaults.set(followPreviewMode, forKey: Keys.followPreviewMode) }
+    }
     public var doubleTapPause: Bool {
         didSet { defaults.set(doubleTapPause, forKey: Keys.doubleTapPause) }
     }
@@ -260,6 +272,10 @@ public final class AppSettings {
         self.portraitMessages = PortraitMessages(rawValue: defaults.string(forKey: Keys.portraitMessages) ?? "") ?? .chat
         self.portraitScale = defaults.string(forKey: Keys.portraitScale) == VideoScale.fit.rawValue ? .fit : .fill
         self.autoFullscreen = defaults.bool(forKey: Keys.autoFullscreen)
+        self.defaultWatchMode = DefaultWatchMode(rawValue: defaults.string(forKey: Keys.defaultWatchMode) ?? "") ?? .standard
+        self.autoSwitchOnOffline = defaults.bool(forKey: Keys.autoSwitchOnOffline)
+        self.autoSwitchInterval = AutoSwitchInterval(rawValue: defaults.object(forKey: Keys.autoSwitchInterval) as? Int ?? 0) ?? .off
+        self.followPreviewMode = defaults.bool(forKey: Keys.followPreviewMode)
         self.doubleTapPause = defaults.bool(forKey: Keys.doubleTapPause)
         self.hidePipDanmaku = defaults.object(forKey: Keys.hidePipDanmaku) as? Bool ?? true
         self.showPlayerSc = defaults.object(forKey: Keys.showPlayerSc) as? Bool ?? true
@@ -327,6 +343,10 @@ public final class AppSettings {
         portraitMessages = .chat
         portraitScale = .fill
         autoFullscreen = false
+        defaultWatchMode = .standard
+        autoSwitchOnOffline = false
+        autoSwitchInterval = .off
+        followPreviewMode = false
         doubleTapPause = false
         hidePipDanmaku = true
         showPlayerSc = true
@@ -448,6 +468,10 @@ public final class AppSettings {
         static let portraitMessages = "portraitMessages"
         static let portraitScale = "portraitScale"
         static let autoFullscreen = "autoFullscreen"
+        static let defaultWatchMode = "defaultWatchMode"
+        static let autoSwitchOnOffline = "autoSwitchOnOffline"
+        static let autoSwitchInterval = "autoSwitchInterval"
+        static let followPreviewMode = "followPreviewMode"
         static let doubleTapPause = "doubleTapPause"
         static let hidePipDanmaku = "hidePipDanmaku"
         static let showPlayerSc = "showPlayerSc"

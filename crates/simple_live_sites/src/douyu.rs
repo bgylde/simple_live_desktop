@@ -447,6 +447,24 @@ impl LiveSite for Douyu {
         ))
     }
 
+    fn follow_preview(&self, id: &str, cancel: &AtomicBool) -> SiteResult<crate::FollowPreview> {
+        let id = id.trim();
+        let response = fetch(id, cancel)?;
+        http::check(cancel)?;
+        let entry = room_entry(&response, id)?;
+        let live = live(entry)?;
+        let title = text(&entry["room_name"], 256);
+        let cover = first_image(entry, &["room_pic", "coverSrc", "room_src"]);
+        Ok(crate::FollowPreview {
+            live,
+            started_at: crate::fields::live_started_at(&entry["show_time"], live),
+            title: (!title.is_empty()).then_some(title),
+            cover: (!cover.is_empty()).then_some(cover),
+            directory_cover: None,
+            online: live.then(|| popularity(&entry["room_biz_all"]["hot"])),
+        })
+    }
+
     fn start_playback(&self, id: &str, cancel: &AtomicBool) -> SiteResult<Playback> {
         match self.open_room(id, cancel)? {
             RoomEntry::Playable(playback, _) => Ok(playback),

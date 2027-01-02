@@ -24,8 +24,19 @@ use simple_live_fluent::toggle;
 use super::{Action, Layout, Room, controls::Palette};
 use keyword::Keyword;
 
-const TABS: [&str; 3] = ["互动", "醒目留言", "设置与屏蔽"];
-const SHORT: [&str; 3] = ["互动", "醒目", "设置"];
+const TABS: [&str; 4] = ["互动", "醒目留言", "设置与屏蔽", "关注"];
+const SHORT: [&str; 4] = ["互动", "醒目", "设置", "关注"];
+const TINY: [&str; 4] = ["聊", "醒", "设", "关"];
+
+#[cfg(feature = "client")]
+pub(super) struct RoomSwitcher {
+    pub(super) provider: crate::station::FavoritesProvider,
+    pub(super) on_switch: crate::station::SwitchRoomCallback,
+    pub(super) current_site: String,
+    pub(super) current_id: String,
+    pub(super) live_only: bool,
+    pub(super) items: Vec<crate::station::SwitchRoomItem>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Choice {
@@ -40,6 +51,12 @@ pub(super) enum Choice {
     Apply,
     Clear,
     Remove(usize, u64),
+    #[cfg(feature = "client")]
+    FavFilter(bool),
+    #[cfg(feature = "client")]
+    FavRefresh,
+    #[cfg(feature = "client")]
+    FavSwitch(usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,6 +117,10 @@ pub(super) struct Panel {
     pub(super) limit: usize,
     pub(super) draft: Option<Entity<number::Editor>>,
     input: Keyword,
+    #[cfg(feature = "client")]
+    switcher: Option<RoomSwitcher>,
+    #[cfg(feature = "client")]
+    fav_scroll: ScrollHandle,
 }
 
 impl EventEmitter<Action> for Panel {}
@@ -299,6 +320,10 @@ impl Panel {
             limit: 200,
             draft: None,
             input: Keyword::new(cx.focus_handle()),
+            #[cfg(feature = "client")]
+            switcher: None,
+            #[cfg(feature = "client")]
+            fav_scroll: ScrollHandle::new(),
         }
     }
 
@@ -403,15 +428,57 @@ impl Panel {
         }
     }
 
+    #[cfg(feature = "client")]
+    pub(super) fn attach_switcher(
+        &mut self,
+        provider: crate::station::FavoritesProvider,
+        on_switch: crate::station::SwitchRoomCallback,
+        current_site: String,
+        current_id: String,
+    ) {
+        self.switcher = Some(RoomSwitcher {
+            provider,
+            on_switch,
+            current_site,
+            current_id,
+            live_only: true,
+            items: Vec::new(),
+        });
+    }
+
+    #[cfg(feature = "client")]
+    fn refresh_switcher(&mut self) {
+        if let Some(sw) = &mut self.switcher {
+            sw.items = (sw.provider)();
+        }
+    }
+
+    #[cfg(feature = "client")]
+    fn tab_count(&self) -> usize {
+        if self.switcher.is_some() { 4 } else { 3 }
+    }
+
+    #[cfg(not(feature = "client"))]
+    fn tab_count(&self) -> usize {
+        3
+    }
+
     pub(super) fn switch_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index >= self.tab_count() {
+            return;
+        }
         self.decoder_cursor = None;
         self.stop_drag();
         self.tab = index;
+        #[cfg(feature = "client")]
+        if index == 3 {
+            self.refresh_switcher();
+        }
         cx.notify();
     }
 
     pub(super) fn actions(&self, out: &mut Vec<Action>) {
-        out.extend([Action::Tab(0), Action::Tab(1), Action::Tab(2)]);
+        out.extend((0..self.tab_count()).map(Action::Tab));
         if self.tab == 0 {
             if !self.messages.is_empty() {
                 out.push(Action::Panel(Choice::Messages));
@@ -562,6 +629,29 @@ impl Panel {
                 self.unread = 0;
                 self.list.set_follow_mode(FollowMode::Tail);
             }
+            #[cfg(feature = "client")]
+            Choice::FavFilter(live_only) => {
+                if let Some(sw) = &mut self.switcher {
+                    sw.live_only = live_only;
+                }
+            }
+            #[cfg(feature = "client")]
+            Choice::FavRefresh => {
+                self.refresh_switcher();
+            }
+            #[cfg(feature = "client")]
+            Choice::FavSwitch(index) => {
+                if let Some(sw) = &self.switcher
+                    && let Some(item) = sw
+                        .items
+                        .iter()
+                        .filter(|it| !sw.live_only || it.live == Some(true))
+                        .nth(index)
+                    && (item.site != sw.current_site || item.id != sw.current_id)
+                {
+                    (sw.on_switch)(item.site.clone(), item.id.clone());
+                }
+            }
             Choice::Number(field, step) => {
                 self.edit_number(field, step, window, cx);
                 if step == 0 {
@@ -624,32 +714,37 @@ impl Panel {
             .id("room-tabs")
             .role(Role::TabList)
             .aria_label("直播间")
-            .children(TABS.iter().enumerate().map(|(i, &name)| {
-                let selected = self.tab == i;
-                // 控件 ID 不随计数变化，窄栏仍向辅助功能提供全称及实时条数。
-                let label = if i == 1 {
-                    self.paid.heading()
-                } else {
-                    name.into()
-                };
-                self.button(Action::Tab(i), name, cx)
-                    .role(Role::Tab)
-                    .aria_label(label.clone())
-                    .aria_selected(selected)
-                    .px(px(padding))
-                    .h(px(42.))
-                    .child(tab_text(
-                        p,
-                        if self.width < 140 {
-                            ["聊", "醒", "设"][i].into()
-                        } else if self.width < 240 {
-                            SHORT[i].into()
+            .children(
+                TABS.iter()
+                    .take(self.tab_count())
+                    .enumerate()
+                    .map(|(i, &name)| {
+                        let selected = self.tab == i;
+                        // 控件 ID 不随计数变化，窄栏仍向辅助功能提供全称及实时条数。
+                        let label = if i == 1 {
+                            self.paid.heading()
                         } else {
-                            label
-                        },
-                        selected,
-                    ))
-            }))
+                            name.into()
+                        };
+                        self.button(Action::Tab(i), name, cx)
+                            .role(Role::Tab)
+                            .aria_label(label.clone())
+                            .aria_selected(selected)
+                            .px(px(padding))
+                            .h(px(42.))
+                            .child(tab_text(
+                                p,
+                                if self.width < 140 {
+                                    TINY[i].into()
+                                } else if self.width < 240 {
+                                    SHORT[i].into()
+                                } else {
+                                    label
+                                },
+                                selected,
+                            ))
+                    }),
+            )
     }
 
     fn chat(&self, cx: &Context<Self>) -> Div {
@@ -814,6 +909,126 @@ impl Panel {
                 .child(div().flex_shrink_0().text_color(p.dim).child("移除"))
             }))
     }
+
+    #[cfg(feature = "client")]
+    fn favorites_tab(&self, cx: &Context<Self>) -> Div {
+        let p = self.palette;
+        let Some(sw) = &self.switcher else {
+            return div();
+        };
+        let live_only = sw.live_only;
+        let chip = |label: &'static str, active: bool, choice: Choice| {
+            self.button(Action::Panel(choice), label, cx)
+                .px(px(10.))
+                .h(px(28.))
+                .rounded(px(14.))
+                .border_1()
+                .border_color(if active { p.accent } else { p.line })
+                .bg(if active { p.selected } else { p.surface })
+                .text_size(px(12.))
+                .text_color(if active { p.accent } else { p.text })
+                .child(label)
+        };
+        let header = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(6.))
+            .px(px(10.))
+            .py(px(8.))
+            .border_b_1()
+            .border_color(p.line)
+            .child(chip("直播中", live_only, Choice::FavFilter(true)))
+            .child(chip("全部", !live_only, Choice::FavFilter(false)))
+            .child(div().flex_1())
+            .child(
+                self.button(Action::Panel(Choice::FavRefresh), "刷新", cx)
+                    .px(px(8.))
+                    .h(px(28.))
+                    .text_size(px(12.))
+                    .text_color(p.dim)
+                    .child("刷新"),
+            );
+        let filtered: Vec<_> = sw
+            .items
+            .iter()
+            .filter(|it| !live_only || it.live == Some(true))
+            .collect();
+        let mut body = div()
+            .id("room-favorites-list")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.fav_scroll)
+            .p(px(8.))
+            .flex()
+            .flex_col()
+            .gap(px(6.));
+        if filtered.is_empty() {
+            body = body.child(div().p(px(16.)).text_size(px(12.)).text_color(p.dim).child(
+                if sw.items.is_empty() {
+                    "还没有关注的主播"
+                } else {
+                    "暂无开播的关注，可切换到「全部」"
+                },
+            ));
+        } else {
+            for (idx, item) in filtered.iter().enumerate() {
+                let current = item.site == sw.current_site && item.id == sw.current_id;
+                let name = if item.anchor.trim().is_empty() {
+                    item.id.clone()
+                } else {
+                    item.anchor.clone()
+                };
+                let subtitle = if current {
+                    format!("{} · 正在观看", item.site_label)
+                } else if item.live == Some(true) {
+                    format!("{} · 直播中", item.site_label)
+                } else if item.live == Some(false) {
+                    format!("{} · 未开播", item.site_label)
+                } else {
+                    item.site_label.clone()
+                };
+                body = body.child(
+                    div()
+                        .id(("room-fav", idx))
+                        .w_full()
+                        .p(px(8.))
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(if current { p.accent } else { p.line })
+                        .bg(if current { p.selected } else { p.surface })
+                        .cursor_pointer()
+                        .hover(move |s| s.border_color(p.accent).bg(p.hover))
+                        .on_click(cx.listener(move |_, _: &gpui::ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            cx.emit(Action::Panel(Choice::FavSwitch(idx)));
+                        }))
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(div().truncate().text_size(px(13.)).child(name))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(11.))
+                                .text_color(if item.live == Some(true) {
+                                    p.accent
+                                } else {
+                                    p.dim
+                                })
+                                .child(subtitle),
+                        ),
+                );
+            }
+        }
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(header)
+            .child(body)
+    }
 }
 
 impl Render for Panel {
@@ -847,6 +1062,8 @@ impl Render for Panel {
                                 .list(p, cx.weak_entity(), self.notice_focus(), &mut frame)
                                 .track_scroll(&self.paid.scroll)
                                 .into_any_element(),
+                            #[cfg(feature = "client")]
+                            3 => self.favorites_tab(cx).into_any_element(),
                             _ => self.settings(window, cx).into_any_element(),
                         }),
                 ),

@@ -6,6 +6,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
     <uses-feature android:name="android.software.picture_in_picture" android:required="false" />
@@ -41,5 +42,7 @@
             android:screenOrientation="unspecified" tools:replace="android:screenOrientation" />
         <service android:name=".ListeningService"
             android:foregroundServiceType="mediaPlayback" android:exported="false" />
+        <service android:name=".FollowNotifyService"
+            android:permission="android.permission.BIND_JOB_SERVICE" android:exported="false" />
     </application>
 </manifest>

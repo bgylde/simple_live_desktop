@@ -40,6 +40,14 @@ internal enum class FullscreenDirection(val label: String) {
     }
 }
 
+internal enum class DefaultWatchMode(val label: String) {
+    STANDARD("标准分栏"), PORTRAIT("竖屏全屏")
+}
+
+internal enum class AutoSwitchInterval(val label: String, val minutes: Int) {
+    OFF("关闭", 0), M5("5 分钟", 5), M10("10 分钟", 10), M15("15 分钟", 15), M30("30 分钟", 30)
+}
+
 internal enum class PortraitMessages(val label: String) {
     CHAT("聊天列表"), SCROLL("滚动弹幕"), OFF("关闭")
 }
@@ -91,6 +99,14 @@ internal class WatchOptions(context: Context) {
     var autoListen by mutableStateOf(store.getBoolean("autoListen", false))
         private set
     var autoFullscreen by mutableStateOf(store.getBoolean("autoFullscreen", false))
+        private set
+    var defaultWatchMode by mutableStateOf(store.readChoice("defaultWatchMode", DefaultWatchMode.STANDARD))
+        private set
+    var autoPipOnExit by mutableStateOf(store.getBoolean("autoPipOnExit", false))
+        private set
+    var autoSwitchOnOffline by mutableStateOf(store.getBoolean("autoSwitchOnOffline", false))
+        private set
+    var autoSwitchInterval by mutableStateOf(store.readChoice("autoSwitchInterval", AutoSwitchInterval.OFF))
         private set
     var direction by mutableStateOf(store.readChoice("fullscreenDirection", FullscreenDirection.AUTO))
         private set
@@ -190,6 +206,8 @@ internal class WatchOptions(context: Context) {
                 "关闭后自动开启后台听直播，显示媒体通知并继续消耗流量。", reversed = true) { autoListen = !it }
         }
         OptionGroup("直播间") {
+            choice("默认观看方式", defaultWatchMode, "defaultWatchMode",
+                DefaultWatchMode.entries.associateWith { it.label }) { defaultWatchMode = it }
             toggle("进入直播间自动全屏", autoFullscreen, "autoFullscreen") { autoFullscreen = it }
             choice("全屏方向", direction, "fullscreenDirection",
                 FullscreenDirection.entries.associateWith { it.label }) { direction = it }
@@ -197,6 +215,12 @@ internal class WatchOptions(context: Context) {
                 PortraitMessages.entries.associateWith { it.label }) { portraitMessages = it }
             choice("竖屏全屏画面比例", portraitScale, "portraitScale",
                 portraitScales.associateWith { it.label }) { portraitScale = it }
+            toggle("退出直播间自动小窗播放", autoPipOnExit, "autoPipOnExit",
+                "播放中按返回或切回桌面时自动进入画中画小窗。") { autoPipOnExit = it }
+            toggle("下播后自动换台", autoSwitchOnOffline, "autoSwitchOnOffline",
+                "确认当前主播已下播时，自动切至下一个在播关注。") { autoSwitchOnOffline = it }
+            choice("定时自动换台", autoSwitchInterval, "autoSwitchInterval",
+                AutoSwitchInterval.entries.associateWith { it.label }) { autoSwitchInterval = it }
             toggle("双击暂停或继续", doubleTapPause, "doubleTapPause", "关闭时双击画面切换全屏。") { doubleTapPause = it }
             toggle("进入小窗隐藏弹幕", hidePipDanmaku, "hidePipDanmaku") { hidePipDanmaku = it }
         }

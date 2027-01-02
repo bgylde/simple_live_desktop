@@ -387,5 +387,27 @@ export struct DirectoryPage {
     .width('100%')
     .height('100%')
     .backgroundColor($r('app.color.sl_page_bg'))
+    .gesture(
+      PanGesture({ direction: PanDirection.Horizontal, distance: 45 })
+        .onActionEnd((ev: GestureEvent) => {
+          if (Math.abs(ev.offsetX) < 56 || Math.abs(ev.offsetX) < Math.abs(ev.offsetY) * 1.4) {
+            return;
+          }
+          const idx = this.siteOrder.indexOf(this.activeSite);
+          if (idx < 0) {
+            return;
+          }
+          const nextIdx = ev.offsetX < 0 ? idx + 1 : idx - 1;
+          if (nextIdx >= 0 && nextIdx < this.siteOrder.length) {
+            this.activeSite = this.siteOrder[nextIdx];
+            this.releaseCovers();
+            this.rooms = [];
+            this.categories = [];
+            this.hasMore = false;
+            this.errorText = '';
+            this.loadCurrent(true);
+          }
+        })
+    )
   }
 }

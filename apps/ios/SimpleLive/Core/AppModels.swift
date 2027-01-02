@@ -77,6 +77,25 @@ public enum FullscreenDirection: String, CaseIterable, Sendable {
     }
 }
 
+public enum DefaultWatchMode: String, CaseIterable, Sendable {
+    case standard, portrait
+
+    public var label: String {
+        switch self {
+        case .standard: "标准分栏"
+        case .portrait: "竖屏全屏"
+        }
+    }
+}
+
+public enum AutoSwitchInterval: Int, CaseIterable, Sendable {
+    case off = 0, m5 = 5, m10 = 10, m15 = 15, m30 = 30
+
+    public var label: String {
+        self == .off ? "关闭" : "\(rawValue) 分钟"
+    }
+}
+
 public enum PortraitMessages: String, CaseIterable, Sendable {
     case chat, scroll, off
 

@@ -1,6 +1,6 @@
 //! 整个窗口共用少量阻塞线程。翻页替换待办队列，旧代正在执行的 HTTP 也收到取消信号。
 use super::super::{LIBRARY_PAGE_SIZE, SITES, browsing_adapter};
-use simple_live_sites::{AccountHub, SiteError, SiteResult};
+use simple_live_sites::{AccountHub, FollowPreview, SiteError, SiteResult};
 use std::{
     collections::VecDeque,
     sync::{
@@ -50,6 +50,7 @@ pub(super) struct Reply {
     pub index: usize,
     pub key: Key,
     pub status: Status,
+    pub preview: Option<FollowPreview>,
 }
 
 struct Job {
@@ -66,7 +67,7 @@ struct SiteHealth {
 }
 
 impl SiteHealth {
-    fn observe(&mut self, result: SiteResult<bool>, now: Instant) -> Status {
+    fn observe<T>(&mut self, result: &SiteResult<T>, now: Instant) -> Status {
         match result {
             Err(
                 SiteError::RateLimited | SiteError::Forbidden | SiteError::VerificationRequired,
@@ -86,10 +87,28 @@ impl SiteHealth {
         }
         self.failures = 0;
         match result {
-            Ok(true) => Status::Live,
-            Ok(false) => Status::Offline,
+            Ok(_) => Status::Unknown,
             Err(_) => Status::Unknown,
         }
+    }
+
+    fn observe_preview(
+        &mut self,
+        result: SiteResult<FollowPreview>,
+        now: Instant,
+    ) -> (Status, Option<FollowPreview>) {
+        let status = match &result {
+            Ok(preview) => {
+                self.failures = 0;
+                if preview.live {
+                    Status::Live
+                } else {
+                    Status::Offline
+                }
+            }
+            Err(_) => self.observe(&result, now),
+        };
+        (status, result.ok())
     }
 }
 
@@ -134,7 +153,7 @@ impl Shared {
     }
 }
 
-type Lookup = dyn Fn(&Key, &AtomicBool) -> SiteResult<bool> + Send + Sync;
+type Lookup = dyn Fn(&Key, &AtomicBool) -> SiteResult<FollowPreview> + Send + Sync;
 
 pub(super) struct Pool(Arc<Shared>);
 
@@ -145,7 +164,7 @@ impl Pool {
             Arc::new(move |key, stop| {
                 // 线程池跨页面复用，执行时才读取当前账号。
                 let site = browsing_adapter(key.site, &hub).ok_or(SiteError::Unsupported)?;
-                site.live_status(&key.id, stop)
+                site.follow_preview(&key.id, stop)
             }),
         )
     }
@@ -175,21 +194,22 @@ impl Pool {
                         if job.stop.load(Ordering::Acquire) {
                             continue;
                         }
-                        let status = if blocked {
-                            Status::Unknown
+                        let (status, preview) = if blocked {
+                            (Status::Unknown, None)
                         } else {
                             let result = lookup(&job.key, &job.stop);
                             if job.stop.load(Ordering::Acquire) {
                                 continue;
                             }
                             shared.queue.lock().unwrap().sites[job.key.site]
-                                .observe(result, Instant::now())
+                                .observe_preview(result, Instant::now())
                         };
                         if !job.stop.load(Ordering::Acquire) {
                             let _ = job.output.blocking_send(Reply {
                                 index: job.index,
                                 key: job.key,
                                 status,
+                                preview,
                             });
                         }
                     }

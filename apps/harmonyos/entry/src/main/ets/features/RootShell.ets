@@ -142,13 +142,18 @@ export struct RootShell {
   @Builder
   SubPageContent() {
     if (this.subPage === 'room' && this.activeRoom !== null) {
-      LiveRoomPage({
-        room: this.activeRoom,
-        onBack: () => {
-          this.subPage = '';
-          this.activeRoom = null;
-        },
-      })
+      ForEach([this.activeRoom], (current: RoomInfo) => {
+        LiveRoomPage({
+          room: current,
+          onBack: () => {
+            this.subPage = '';
+            this.activeRoom = null;
+          },
+          onSwitchRoom: (next: RoomInfo) => {
+            this.activeRoom = next;
+          },
+        })
+      }, (r: RoomInfo) => `${r.site}_${r.id}`)
     } else if (this.subPage === 'categoryRooms' && this.activeCategory !== null) {
       CategoryRoomsPage({
         site: this.activeCategorySite,

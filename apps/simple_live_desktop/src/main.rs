@@ -263,6 +263,9 @@ struct Prefs {
     gamepad: bool,
     mouse_back: bool,
     auto_update_check: bool,
+    favorite_preview_cards: bool,
+    auto_switch_offline: bool,
+    auto_switch_minutes: u16,
 }
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -285,6 +288,14 @@ impl Prefs {
             gamepad: cfg!(windows) && store.setting("gamepad")?.as_deref() == Some("1"),
             mouse_back: store.setting("mouse_back")?.as_deref() != Some("0"),
             auto_update_check: store.setting("auto_update_check")?.as_deref() != Some("0"),
+            favorite_preview_cards: store.setting("favorite_preview_cards")?.as_deref()
+                == Some("1"),
+            auto_switch_offline: store.setting("auto_switch_offline")?.as_deref() == Some("1"),
+            auto_switch_minutes: store
+                .setting("auto_switch_minutes")?
+                .and_then(|v| v.parse::<u16>().ok())
+                .filter(|m| matches!(m, 0 | 5 | 10 | 15 | 30 | 60))
+                .unwrap_or(0),
         })
     }
 }
@@ -369,6 +380,7 @@ struct Home {
     notice: Option<String>,
     updates: updates::Updates,
     form: settings::Form,
+    switch_generation: u64,
     importing: bool,
     exchange: exchange::Transfer,
     account: login::Account,
@@ -470,6 +482,7 @@ impl Home {
             library_trace: None,
             trace: None,
             form,
+            switch_generation: 0,
         };
         home.sync_motion(cx);
         cx.observe_window_visibility(window, |h, _, w, cx| {
@@ -679,6 +692,7 @@ impl Home {
     }
 
     fn return_from_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.switch_generation = self.switch_generation.wrapping_add(1);
         self.player.take();
         if self.room_only {
             window.remove_window();

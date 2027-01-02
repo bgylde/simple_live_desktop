@@ -54,8 +54,10 @@ internal fun PlayerScreen(
     val configuration = LocalConfiguration.current
     val phone = configuration.smallestScreenWidthDp < 600 && LocalFold.current == null &&
         !host.isInMultiWindowMode
+    val defaultPortrait = session.options.defaultWatchMode == DefaultWatchMode.PORTRAIT
     val direction = if (fullscreen && phone && !pip)
-        directionOverride ?: session.options.direction.resolve(session.videoAspect) else FullscreenDirection.AUTO
+        directionOverride ?: if (defaultPortrait) FullscreenDirection.PORTRAIT else session.options.direction.resolve(session.videoAspect)
+    else FullscreenDirection.AUTO
     LaunchedEffect(fullscreen) { if (!fullscreen) directionOverride = null }
     val portrait = direction == FullscreenDirection.PORTRAIT
     val canRotate = phone && (fullscreen || configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE)
@@ -72,8 +74,22 @@ internal fun PlayerScreen(
         when {
             menu != null -> menu = null
             locked -> { locked = false; controls = true; touch() }
+            // 从横屏全屏退出时：若默认观看方式为竖屏全屏，回到竖屏全屏而非跌回半屏分栏。
+            fullscreen && !portrait && defaultPortrait && phone -> {
+                directionOverride = FullscreenDirection.PORTRAIT
+                controls = true
+                touch()
+            }
+            // 默认观看方式为竖屏全屏时，在竖屏全屏按返回直接退出直播间（开启自动小窗时先入小窗）。
+            fullscreen && portrait && defaultPortrait -> {
+                if (session.options.autoPipOnExit && supportsPip && session.playing && !pip) enterPip()
+                else close()
+            }
             fullscreen -> { fullscreen = false; controls = true; touch() }
-            else -> close()
+            else -> {
+                if (session.options.autoPipOnExit && supportsPip && session.playing && !pip) enterPip()
+                else close()
+            }
         }
     }
     BackHandler(!pip) { back() }
@@ -189,7 +205,13 @@ internal fun PlayerScreen(
                                             modifier = Modifier.align(Alignment.CenterStart).padding(16.dp)) { Text("解锁") }
                                     }
                                 } else if (portrait) {
-                                    PortraitControls(session, showSc, back, menu = { menu = it })
+                                    PortraitControls(
+                                        session = session,
+                                        showSc = showSc,
+                                        back = back,
+                                        onLandscape = if (canRotate) ({ rotateFullscreen() }) else null,
+                                        menu = { menu = it },
+                                    )
                                 } else {
                                     VideoControls(session, immersive, pageWidth >= 480.dp, supportsPip, enterPip, capture,
                                         toggleFull = ::toggleFull,
@@ -219,6 +241,7 @@ internal fun PlayerScreen(
         PlaybackMenu(choice, session, actions, if (supportsPip) enterPip else null, capture,
             portrait = portrait,
             rotate = if (canRotate) ::rotateFullscreen else null,
+            exitRoom = close,
             go = { menu = it }, close = { menu = null; touch() })
     }
     if (!pip && session.timerAt > 0) TimerPrompt(session)

@@ -78,6 +78,8 @@ internal class Preferences(
     private fun words(key: String) = data.getStringSet(key, emptySet()).orEmpty().sorted()
 
     val doubleBack get() = flag("doubleBack")
+    val autoSwitchOnOffline get() = flag("autoSwitchOnOffline")
+    val autoSwitchInterval get() = number("autoSwitchInterval", 0)
     val enabled get() = flag("enabled", true)
     val adaptiveOverlay get() = flag("adaptiveOverlay", true)
     private val overlayFps get() = number("fps", DanmakuStyle.FPS_AUTO).coerceAtLeast(DanmakuStyle.FPS_AUTO)
@@ -276,6 +278,8 @@ internal class Preferences(
         }
         option("编辑正则表达式", hasSubmenu = true) { edit(dialogs, words("patterns"), true, changed, onCancel, onModalDismiss) }
         switch("双击返回退出直播间", "doubleBack")
+        switch("下播后自动换台", "autoSwitchOnOffline")
+        selector("定时自动换台", "autoSwitchInterval", listOf(0, 5, 10, 15, 30, 60), 0, " 分钟")
         if (includeMigration) {
             option("从旧版手机配置导入弹幕偏好", hasSubmenu = true, action = phone::choose)
             option("撤销上次偏好导入", hasSubmenu = true) { phone.preview(null) }

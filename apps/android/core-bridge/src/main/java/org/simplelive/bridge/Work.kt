@@ -108,7 +108,13 @@ class LiveStatus {
                 group.map { i ->
                     val room = rows[i]
                     try {
-                        room.copy(live = req.liveStatus(room.site, room.id))
+                        val st = req.followStatus(room.site, room.id)
+                        room.copy(
+                            live = st.live,
+                            title = st.title?.takeIf { it.isNotBlank() } ?: room.title,
+                            cover = st.cover?.takeIf { it.isNotBlank() } ?: room.cover,
+                            online = st.online ?: room.online,
+                        )
                     } catch (e: LiveException) {
                         if (e is LiveException.Cancelled || e is LiveException.RateLimited) throw e
                         room

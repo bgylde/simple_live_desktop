@@ -43,6 +43,9 @@ export struct SettingsDetailPage {
   @State private defaultQuality: string = AppSettings.shared().defaultQuality;
   @State private cellularQuality: string = AppSettings.shared().cellularQuality;
   @State private autoFullscreen: boolean = AppSettings.shared().autoFullscreen;
+  @State private defaultWatchMode: string = AppSettings.shared().defaultWatchMode;
+  @State private autoSwitchOnOffline: boolean = AppSettings.shared().autoSwitchOnOffline;
+  @State private autoSwitchInterval: string = `${AppSettings.shared().autoSwitchIntervalMinutes}`;
   @State private fullscreenDirection: string = AppSettings.shared().fullscreenDirection;
   @State private portraitMessages: string = AppSettings.shared().portraitMessages;
   @State private portraitScale: string = AppSettings.shared().portraitScale;
@@ -56,6 +59,7 @@ export struct SettingsDetailPage {
   @State private dmOpacity: number = AppSettings.shared().danmaku.opacity;
   @State private dmSpeed: number = AppSettings.shared().danmaku.speed;
   @State private dmColor: boolean = AppSettings.shared().danmaku.color;
+  @State private dmBlockEmotes: boolean = AppSettings.shared().danmaku.blockEmotes;
 
   @State private words: string[] = [];
   @State private newWord: string = '';
@@ -590,11 +594,30 @@ export struct SettingsDetailPage {
 
               Column({ space: 14 }) {
                 PlaybackChoice({
+                  title: '默认观看方式', values: ['standard', 'portrait'],
+                  labels: ['标准分栏', '竖屏全屏'], selected: this.defaultWatchMode,
+                  onSelect: (value: string) => {
+                    this.defaultWatchMode = value;
+                    AppSettings.shared().defaultWatchMode = value;
+                    AppSettings.shared().saveAll();
+                  },
+                })
+                PlaybackChoice({
                   title: '全屏方向', values: ['auto', 'portrait', 'landscape'],
                   labels: ['自动（跟随视频）', '始终竖屏', '始终横屏'], selected: this.fullscreenDirection,
                   onSelect: (value: string) => {
                     this.fullscreenDirection = value;
                     AppSettings.shared().fullscreenDirection = value;
+                    AppSettings.shared().saveAll();
+                  },
+                })
+                PlaybackChoice({
+                  title: '定时自动换台', values: ['0', '5', '10', '15', '30', '60'],
+                  labels: ['关闭', '5 分钟', '10 分钟', '15 分钟', '30 分钟', '60 分钟'],
+                  selected: this.autoSwitchInterval,
+                  onSelect: (value: string) => {
+                    this.autoSwitchInterval = value;
+                    AppSettings.shared().autoSwitchIntervalMinutes = Number(value);
                     AppSettings.shared().saveAll();
                   },
                 })
@@ -627,6 +650,19 @@ export struct SettingsDetailPage {
                   .onChange((on: boolean) => {
                     this.doubleTapPause = on;
                     AppSettings.shared().doubleTapPause = on;
+                    AppSettings.shared().saveAll();
+                  })
+              }.width('100%').padding({ left: 16, right: 14, top: 10, bottom: 10 })
+
+              Divider().strokeWidth(0.5).color($r('app.color.sl_divider')).margin({ left: 16 })
+
+              Row() {
+                Text('下播后自动换台').fontSize(14.5).fontColor($r('app.color.sl_text_primary')).layoutWeight(1)
+                Toggle({ type: ToggleType.Switch, isOn: this.autoSwitchOnOffline })
+                  .selectedColor(AppSettings.shared().accentColor)
+                  .onChange((on: boolean) => {
+                    this.autoSwitchOnOffline = on;
+                    AppSettings.shared().autoSwitchOnOffline = on;
                     AppSettings.shared().saveAll();
                   })
               }.width('100%').padding({ left: 16, right: 14, top: 10, bottom: 10 })
@@ -670,6 +706,19 @@ export struct SettingsDetailPage {
                   .onChange((on: boolean) => {
                     this.dmEnabled = on;
                     AppSettings.shared().danmakuEnabled = on;
+                    AppSettings.shared().saveAll();
+                  })
+              }.width('100%')
+
+              Divider().strokeWidth(0.5).color($r('app.color.sl_divider'))
+
+              Row() {
+                Text('屏蔽表情包弹幕').fontSize(14.5).fontColor($r('app.color.sl_text_primary')).layoutWeight(1)
+                Toggle({ type: ToggleType.Switch, isOn: this.dmBlockEmotes })
+                  .selectedColor(AppSettings.shared().accentColor)
+                  .onChange((on: boolean) => {
+                    this.dmBlockEmotes = on;
+                    AppSettings.shared().danmaku.blockEmotes = on;
                     AppSettings.shared().saveAll();
                   })
               }.width('100%')
