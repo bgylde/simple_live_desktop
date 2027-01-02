@@ -116,7 +116,9 @@ fn settings(station: bool, live: bool, mode: Mode) -> impl Iterator<Item = Item>
         .chain(
             Setting::ALL
                 .into_iter()
-                .filter(move |s| s.action().available_in(mode))
+                .filter(move |s| {
+                    s.action().available_in(mode) && (station || *s != Setting::BlockEmotes)
+                })
                 .map(Item::Setting),
         )
 }
@@ -358,6 +360,7 @@ impl Room {
                 match s {
                     Setting::Bold => Some(self.settings.bold),
                     Setting::Color => Some(self.settings.colored),
+                    Setting::BlockEmotes => Some(self.settings.block_emotes),
                     _ => None,
                 },
             ),
@@ -543,6 +546,10 @@ mod tests {
     fn settings_keep_playback_commands_out_of_local_files() {
         let local: Vec<_> = settings(false, false, Mode::Normal).collect();
         assert_eq!(local.len(), 9);
+        assert!(
+            settings(true, true, Mode::Normal)
+                .any(|item| item == Item::Setting(Setting::BlockEmotes))
+        );
         assert_eq!(local[0], Item::Enabled);
         assert_eq!(
             local[6].action(-1),

@@ -37,6 +37,7 @@ data class DanmakuStyle(
     val colored: Boolean = true,
     val cacheKiB: Int = 96,
     val fontWeight: Int = 400,
+    val blockEmotes: Boolean = false,
 ) {
     companion object {
         /** 只用于持久化选择，实际帧率由当前显示器决定。 */
@@ -76,6 +77,7 @@ private class Sprite(
     val start: Long,
     val duration: Long,
     val raster: RasterText?,
+    val rich: EmoteLine?,
 ) {
     val darkInk = argb != Color.WHITE && relativeLuminance(argb) < 0.25f
 }
@@ -202,6 +204,7 @@ class DanmakuView @JvmOverloads constructor(
         )
         val old = style
         style = next
+        session?.blockEmotes = next.blockEmotes
         session?.spec?.rasterizer?.style = next.takeIf { load.outline }
         if (old.fps != next.fps) updateCadence()
         if (!old.enabled && next.enabled) (feed as? Feed.Live)?.status?.enable()
@@ -252,10 +255,10 @@ class DanmakuView @JvmOverloads constructor(
         else refresh()
     }
 
-    private fun acceptRows(update: ChatUpdate, arrivedMs: Long) {
+    private fun acceptRows(update: ChatUpdate, arrivedMs: Long, emotes: Map<Int, List<ChatEmote>>) {
         val consume = listener ?: return
         if (update.revision != listConfig?.revision) return
-        val rows = update.lines(arrivedMs, System.currentTimeMillis() / 1000) { ++chatSequence }
+        val rows = update.lines(arrivedMs, System.currentTimeMillis() / 1000, emotes) { ++chatSequence }
         if (rows.isNotEmpty()) consume(rows)
     }
 
@@ -429,6 +432,7 @@ class DanmakuView @JvmOverloads constructor(
                     showIssue(status.issue)
                 }
             }
+            next.blockEmotes = style.blockEmotes
             session = next
             executor.execute(next)
         } else {
@@ -493,7 +497,7 @@ class DanmakuView @JvmOverloads constructor(
                 Sprite(
                     item.text, item.color, motion.fromX * density, motion.toX * density,
                     motion.centerY * density, batch.widthsDp[motion.index] * density,
-                    batch.motionMs, motion.durationMs, raster,
+                    batch.motionMs, motion.durationMs, raster, batch.rich?.get(motion.index),
                 ),
             )
         }
@@ -567,15 +571,18 @@ class DanmakuView @JvmOverloads constructor(
                 item.raster.draw(canvas, x, baseline, bitmapPaint)
             } else {
                 // 旧条目在调色、调整透明度或切换节能档后，立即按当前样式绘制。
-                if (drawOutline) {
-                    canvas.drawText(item.text, x, baseline, outline)
-                } else {
+                if (!drawOutline) {
                     val backing = if (style.colored && item.darkInk) lightBacking else darkBacking
                     canvas.drawRect(left, item.centerY - halfTextHeight,
                         left + item.width, item.centerY + halfTextHeight, backing)
                 }
                 paint.color = ink
-                canvas.drawText(item.text, x, baseline, paint)
+                if (item.rich != null) {
+                    item.rich.draw(canvas, x, item.centerY, baseline, paint, outline.takeIf { drawOutline }, bitmapPaint)
+                } else {
+                    if (drawOutline) canvas.drawText(item.text, x, baseline, outline)
+                    canvas.drawText(item.text, x, baseline, paint)
+                }
             }
             animating = animating || item.fromX != item.toX
             earliest = minOf(earliest, item.duration - elapsed.toLong())

@@ -12,6 +12,7 @@ const ONE: Viewport = Viewport {
 
 fn msg(id: u64, text: &str) -> Message {
     Message {
+        images: None,
         user: None,
         id,
         generation: 1,

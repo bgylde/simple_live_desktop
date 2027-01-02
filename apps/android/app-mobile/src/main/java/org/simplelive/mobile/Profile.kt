@@ -60,6 +60,7 @@ private val fields = listOf(
     flag("AutoUpdateFollowEnable", "autoUpdateFollowEnable", true, "follow"),
     number("AutoUpdateFollowDuration", "autoUpdateFollowDuration", 10, 1..1439, "follow"),
     number("UpdateFollowThreadCount", "updateFollowThreadCount", 0, 0..20, "follow"),
+    flag("DanmuBlockRoomEmoji", "blockEmotes", false),
     flag("DanmuEnable", "danmaku", true),
     number("DanmuSize", "size", 16, 10..40, units = 1),
     number("DanmuFontWeight", "danmuFontWeight", 4, 1..9),

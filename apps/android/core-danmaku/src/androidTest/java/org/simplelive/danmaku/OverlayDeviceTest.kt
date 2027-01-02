@@ -27,6 +27,10 @@ import uniffi.simple_live_ffi.ChatItem
 import uniffi.simple_live_ffi.ChatListConfig
 import uniffi.simple_live_ffi.ChatReader
 import uniffi.simple_live_ffi.ChatUpdate
+import uniffi.simple_live_ffi.ChatDecoration
+import uniffi.simple_live_ffi.ChatImage
+import uniffi.simple_live_ffi.ChatImageSpan
+import uniffi.simple_live_ffi.RichChatUpdate
 import uniffi.simple_live_ffi.LiveException
 import uniffi.simple_live_ffi.NoHandle
 import uniffi.simple_live_ffi.OverlayConfig
@@ -53,6 +57,18 @@ private class TestReader : ChatReader(NoHandle) {
     @Volatile var closed = false
     @Volatile var config: ChatListConfig? = null
     override fun androidDouyu() = null
+    private var rich: RichChatUpdate? = null
+    override fun nextRichUpdate(): RichChatUpdate {
+        val update = nextUpdate()
+        return rich?.also { rich = null } ?: RichChatUpdate(update, emptyList(), emptyList())
+    }
+
+    fun send(batch: RichChatUpdate) {
+        events.add {
+            rich = batch
+            batch.update
+        }
+    }
     override fun nextUpdate() = events.take().invoke()
 
     override fun configureList(config: ChatListConfig) {
@@ -147,6 +163,58 @@ class OverlayDeviceTest {
         var diagnostics = ""
         ui { diagnostics = stats() }
         error("等待弹幕状态超时 $diagnostics")
+    }
+
+    @Test fun inlineEmotesKeepTextOrderAndFilterOnlyPureImages() = checkEmotes(false)
+
+    @Test fun tvRasterModeAlsoShowsInlineEmotes() = checkEmotes(true)
+
+    private fun checkEmotes(raster: Boolean) {
+        val ticket = TestTicket()
+        val rows = LinkedBlockingQueue<List<ChatLine>>()
+        try {
+            instrumentation.runOnMainSync {
+                val view = DanmakuView(activity, rasterizeText = raster)
+                activity.overlay = view
+                activity.setContentView(view)
+                view.configure(DanmakuStyle(opacity = 1f, blockEmotes = true))
+                view.setChatListener { rows.add(it) }
+                view.showChat(ticket)
+            }
+            val reader = ticket.next()
+            await { reader.config != null }
+            val text = "🙂A[红][蓝][缺]Z"
+            val items = listOf(ChatItem("[红]", -1, "top"), ChatItem(text, -1, "top"))
+            val details = items.indices.map { ChatDetail.Message(it, "访客") }
+            val update = ChatUpdate(ChatBatch(items, 0L), false, reader.config!!.revision, details)
+            val spans = listOf(ChatImageSpan(3, 6, 0), ChatImageSpan(6, 9, 1), ChatImageSpan(9, 12, 2))
+            val decorations = listOf(ChatDecoration(0, true, emptyList()), ChatDecoration(1, false, spans))
+            val images = listOf(
+                ChatImage(1, 1, 1, byteArrayOf(-1, 0, 0, -1)),
+                ChatImage(2, 1, 1, byteArrayOf(0, 0, -1, -1)),
+                ChatImage(3, 1, 1, byteArrayOf()),
+            )
+            reader.send(RichChatUpdate(update, decorations, images))
+            val line = checkNotNull(rows.poll(8, TimeUnit.SECONDS)).single()
+            assertEquals(text, line.text)
+            assertEquals(listOf(3, 6), line.emotes.map { it.start })
+            await { activeCount == 1 }
+            ui {
+                val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                draw(Canvas(bitmap))
+                val pixels = IntArray(width * height)
+                bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
+                val red = pixels.indexOf(Color.RED)
+                val blue = pixels.indexOf(Color.BLUE)
+                assertTrue(red >= 0 && blue > red && red / width == blue / width)
+                val lastBlue = pixels.lastIndexOf(Color.BLUE) % width
+                assertTrue(pixels.indices.any { it % width > lastBlue && pixels[it] == Color.WHITE })
+                bitmap.recycle()
+            }
+        } finally {
+            ui { stop() }
+            ticket.close()
+        }
     }
 
     @Test fun automaticRefreshFollowsDisplayAndKeepsLiveReader() {
@@ -409,7 +477,7 @@ class OverlayDeviceTest {
         val session = OverlaySession(
             Feed.Live(ticket), spec, MotionClock(SystemClock.uptimeMillis(), 1f),
             { additions.add(it) }, ChatListConfig(1, true, false, emptyList(), emptyList()),
-            { update, _ -> rows.add(update) }, {},
+            { update, _, _ -> rows.add(update) }, {},
         )
         val worker = Thread(session, "OverlayEmojiTest").apply { start() }
         try {

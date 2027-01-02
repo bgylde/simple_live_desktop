@@ -4,6 +4,48 @@ import XCTest
 
 final class DanmakuAndRenderingTests: XCTestCase {
     @MainActor
+    func testInlineEmotesPreserveUTF16PositionsAndInvalidImageFallback() throws {
+        let text = "🙂[红][红][缺]尾"
+        let item = ChatItem(text: text, color: -1, placement: "scroll")
+        let update = ChatUpdate(batch: ChatBatch(items: [item], dropped: 0), reconnecting: false, revision: 0, rows: [])
+        let spans = [
+            ChatImageSpan(startUtf16: 2, endUtf16: 5, image: 0),
+            ChatImageSpan(startUtf16: 5, endUtf16: 8, image: 0),
+            ChatImageSpan(startUtf16: 8, endUtf16: 11, image: 1),
+        ]
+        let batch = RichChatUpdate(
+            update: update, decorations: [ChatDecoration(index: 0, blockable: false, spans: spans)],
+            images: [ChatImage(id: 1, width: 1, height: 1, rgba: Data([255, 0, 0, 255]))]
+        )
+        let emotes = try XCTUnwrap(ChatEmoteCache().resolve(batch)[0])
+        XCTAssertEqual(emotes.count, 2)
+        XCTAssertTrue(emotes[0].image === emotes[1].image)
+        let font = UIFont.systemFont(ofSize: 18)
+        let layout = EmoteLayout(text: text, emotes: emotes, font: font)
+        XCTAssertEqual(layout.words.map { $0.text as String }, ["🙂", "[缺]尾"])
+        let bitmap = try XCTUnwrap(DanmakuRenderUIView.rasterize(
+            text: text, emotes: emotes, rgb: 0xffffff, alpha: 1, font: font, scale: 1, drawOutline: true
+        ))
+        XCTAssertEqual(bitmap.width, Int(ceil(layout.width) + 2 * DanmakuRenderUIView.rasterPadding(for: font)))
+    }
+
+    @MainActor
+    func testHiddenImageBatchAndEmptyTextDoNotStallNextOverlay() {
+        let controller = DanmakuOverlayController()
+        controller.updateViewport(CGSize(width: 800, height: 450))
+        controller.configure(enabled: true, settings: DanmakuSettings(blockEmotes: true), blockedWords: [])
+        let image = ChatItem(text: "[笑]", color: -1, placement: "scroll")
+        let update = ChatUpdate(batch: ChatBatch(items: [image, image], dropped: 0), reconnecting: false, revision: 0, rows: [])
+        controller.handleUpdate(update, blockable: [0, 1])
+        XCTAssertTrue(controller.sprites.isEmpty)
+        controller.ingestOverlayItems([ChatItem(text: "正文", color: -1, placement: "scroll")])
+        XCTAssertEqual(controller.sprites.map { $0.text }, ["正文"])
+        controller.ingestOverlayItems([ChatItem(text: "", color: -1, placement: "scroll")])
+        controller.ingestOverlayItems([image, ChatItem(text: "后续", color: -1, placement: "scroll")], hidden: [0])
+        XCTAssertEqual(controller.sprites.map { $0.text }, ["正文", "后续"])
+    }
+
+    @MainActor
     func testPortraitChatSuppressesScrollingWithoutReplayingHiddenItems() {
         let controller = DanmakuOverlayController()
         controller.updateViewport(CGSize(width: 390, height: 720))

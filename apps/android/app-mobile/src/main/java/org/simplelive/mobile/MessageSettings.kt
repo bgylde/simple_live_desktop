@@ -50,9 +50,11 @@ internal data class MessageSettings(
     val topMargin: Int = 0,
     val bottomMargin: Int = 0,
     val fontWeight: Int = 4,
+    val blockEmotes: Boolean = false,
 ) {
     fun style(enabled: Boolean, words: List<String>) = DanmakuStyle(enabled, size.toFloat(),
-        speed / 100f, area / 100f, opacity / 100f, fps, words, patterns, color, fontWeight = fontWeight * 100)
+        speed / 100f, area / 100f, opacity / 100f, fps, words, patterns, color, fontWeight = fontWeight * 100,
+        blockEmotes = blockEmotes)
 
     fun chat(words: List<String>) = ChatOptions(messages, superChats, words, patterns)
 
@@ -60,7 +62,7 @@ internal data class MessageSettings(
         store.edit().putInt("size", size).putInt("speed", speed).putInt("area", area)
             .putInt("opacity", opacity).putInt("fps", fps).putBoolean("color", color)
             .putBoolean("messages", messages).putBoolean("superChats", superChats)
-            .putBoolean("adaptiveDanmaku", adaptive)
+            .putBoolean("adaptiveDanmaku", adaptive).putBoolean("blockEmotes", blockEmotes)
             .putInt("danmuTop", topMargin).putInt("danmuBottom", bottomMargin)
             .putInt("danmuFontWeight", fontWeight)
             .putString("patterns", patterns.joinToString("\n")).apply()
@@ -78,6 +80,7 @@ internal data class MessageSettings(
             store.getInt("danmuTop", 0).coerceIn(0, 48),
             store.getInt("danmuBottom", 0).coerceIn(0, 48),
             store.getInt("danmuFontWeight", 4).coerceIn(1, 9),
+            store.getBoolean("blockEmotes", false),
         )
     }
 }
@@ -188,6 +191,7 @@ internal fun MessageControls(
     setting("滚动速度", value.speed, listOf(50, 75, 100, 125, 150, 200), "%") { value.copy(speed = it) }
     setting("顶部边距", value.topMargin, margins, " dp") { value.copy(topMargin = it) }
     setting("底部边距", value.bottomMargin, margins, " dp") { value.copy(bottomMargin = it) }
+    toggle("屏蔽图片表情", value.blockEmotes) { value.copy(blockEmotes = it) }
     toggle("彩色弹幕", value.color) { value.copy(color = it) }
     toggle("弹幕自适应节能", value.adaptive) { value.copy(adaptive = it) }
     Text("低电量或发热时减少弹幕特效、密度和刷新率，保持视频画质。仅在前台观看直播时生效。",

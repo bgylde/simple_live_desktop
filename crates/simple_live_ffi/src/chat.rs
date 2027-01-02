@@ -71,6 +71,33 @@ pub struct ChatListConfig {
     pub patterns: Vec<String>,
 }
 
+/// 原接口保持纯文字。富文本订阅额外传递本批内去重的图片，布局回传仍只传 ChatItem。
+#[derive(uniffi::Record)]
+pub struct RichChatUpdate {
+    pub update: ChatUpdate,
+    pub decorations: Vec<ChatDecoration>,
+    pub images: Vec<ChatImage>,
+}
+#[derive(uniffi::Record)]
+pub struct ChatDecoration {
+    pub index: i32,
+    pub blockable: bool,
+    pub spans: Vec<ChatImageSpan>,
+}
+#[derive(uniffi::Record)]
+pub struct ChatImageSpan {
+    pub start_utf16: i32,
+    pub end_utf16: i32,
+    pub image: i32,
+}
+#[derive(uniffi::Record)]
+pub struct ChatImage {
+    pub id: i64,
+    pub width: i32,
+    pub height: i32,
+    pub rgba: Vec<u8>,
+}
+
 struct ListFilter {
     config: ChatListConfig,
     engine: OnceLock<Option<Engine>>,
@@ -178,7 +205,7 @@ impl ChatReader {
         }
     }
 
-    fn read(&self, notify_status: bool) -> Result<ChatUpdate, LiveError> {
+    fn read(&self, notify_status: bool) -> Result<RichChatUpdate, LiveError> {
         let mut inbox = self.inbox.try_lock().map_err(|_| LiveError::InvalidInput)?;
         self.status()?;
         loop {
@@ -189,17 +216,27 @@ impl ChatReader {
             };
             let revision = list.as_ref().map_or(0, |list| list.config.revision);
             let Inbox { messages, seen, .. } = &mut *inbox;
-            let Collected { items, rows } = collect(messages, list.as_deref(), seen);
+            let Collected {
+                items,
+                rows,
+                decorations,
+                images,
+                ..
+            } = collect(messages, list.as_deref(), seen);
             drop(list);
             let (reconnecting, dropped) = self.status()?;
             let changed = inbox.reconnecting != reconnecting;
             inbox.reconnecting = reconnecting;
             if !items.is_empty() || !rows.is_empty() || (notify_status && changed) {
-                return Ok(ChatUpdate {
-                    batch: ChatBatch { items, dropped },
-                    reconnecting,
-                    revision,
-                    rows,
+                return Ok(RichChatUpdate {
+                    decorations,
+                    images,
+                    update: ChatUpdate {
+                        batch: ChatBatch { items, dropped },
+                        reconnecting,
+                        revision,
+                        rows,
+                    },
                 });
             }
             if inbox.wake.recv().is_err() {
@@ -311,10 +348,44 @@ mod tests {
 
     fn message(text: String) -> Message {
         Message::Danmaku {
+            emotes: Default::default(),
             user: String::new(),
             text,
             placement: Placement::Bottom,
             color: 0xaabbcc,
+        }
+    }
+
+    #[test]
+    fn image_indices_follow_original_batch_and_utf16_after_truncation() {
+        let mut out = Collected::default();
+        let mut seen = VecDeque::new();
+        let mut line = message(format!("🙂[笑][笑]{}[笑]", "a".repeat(370)));
+        let Message::Danmaku { emotes, .. } = &mut line else {
+            unreachable!()
+        };
+        emotes.images = Some(
+            [4..9, 9..14, 384..389]
+                .map(|range| simple_live_danmaku::InlineImage {
+                    range,
+                    id: 7,
+                    width: 1,
+                    height: 1,
+                    rgba: Arc::from([1, 2, 3, 255]),
+                })
+                .into(),
+        );
+        for msg in [message("plain".into()), line.clone(), line] {
+            out.push(msg, None, &mut seen);
+        }
+        assert_eq!(out.images.len(), 1);
+        assert_eq!(out.decorations.len(), 2);
+        for (n, row) in out.decorations.iter().enumerate() {
+            assert_eq!(row.index, n as i32 + 1);
+            assert_eq!(row.spans.len(), 2);
+            assert_eq!(row.spans[0].start_utf16, 2);
+            assert_eq!(row.spans[1].end_utf16, 8);
+            assert_eq!(row.spans[1].image, 0);
         }
     }
 
@@ -467,6 +538,9 @@ mod tests {
 
 #[derive(Default)]
 struct Collected {
+    decorations: Vec<ChatDecoration>,
+    images: Vec<ChatImage>,
+    image_bytes: usize,
     items: Vec<ChatItem>,
     rows: Vec<ChatDetail>,
 }
@@ -476,6 +550,53 @@ fn argb(color: u32) -> i32 {
 }
 
 impl Collected {
+    fn decorate(&mut self, text: &str, emotes: simple_live_chat::Emotes) {
+        if emotes.images.is_none() && !emotes.blockable {
+            return;
+        }
+        let mut spans = Vec::new();
+        let mut cursor = 0;
+        let mut utf16 = 0;
+        for image in emotes.images.as_deref().unwrap_or_default() {
+            let range = &image.range;
+            let Some(gap) = text.get(cursor..range.start) else {
+                continue;
+            };
+            let Some(token) = text.get(range.clone()) else {
+                continue;
+            };
+            let id = image.id as i64;
+            let index = if let Some(index) = self.images.iter().position(|other| other.id == id) {
+                index
+            } else {
+                if self.image_bytes + image.rgba.len() > 512 * 1024 {
+                    continue;
+                }
+                self.image_bytes += image.rgba.len();
+                self.images.push(ChatImage {
+                    id,
+                    width: image.width as i32,
+                    height: image.height as i32,
+                    rgba: image.rgba.to_vec(),
+                });
+                self.images.len() - 1
+            };
+            let start = utf16 + gap.encode_utf16().count();
+            utf16 = start + token.encode_utf16().count();
+            cursor = range.end;
+            spans.push(ChatImageSpan {
+                start_utf16: start as i32,
+                end_utf16: utf16 as i32,
+                image: index as i32,
+            });
+        }
+        self.decorations.push(ChatDecoration {
+            index: self.items.len() as i32,
+            blockable: emotes.blockable,
+            spans,
+        });
+    }
+
     fn push(
         &mut self,
         message: Message,
@@ -485,6 +606,7 @@ impl Collected {
         match message {
             Message::Popularity(_) => return false,
             Message::Danmaku {
+                emotes,
                 user,
                 mut text,
                 color,
@@ -500,6 +622,7 @@ impl Collected {
                         user,
                     });
                 }
+                self.decorate(&text, emotes);
                 self.items.push(ChatItem {
                     text,
                     color: argb(color),
@@ -605,11 +728,16 @@ impl ChatReader {
     }
 
     pub fn next_batch(&self) -> Result<ChatBatch, LiveError> {
-        Ok(self.read(false)?.batch)
+        Ok(self.read(false)?.update.batch)
     }
 
     /// 与 next_batch 二选一。只在重连状态变化时允许空批次，无消息时不轮询。
     pub fn next_update(&self) -> Result<ChatUpdate, LiveError> {
+        Ok(self.read(true)?.update)
+    }
+
+    /// 与 next_update 共用队列和取消机制，图片索引只在返回的批次内有效。
+    pub fn next_rich_update(&self) -> Result<RichChatUpdate, LiveError> {
         self.read(true)
     }
 

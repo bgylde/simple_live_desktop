@@ -9,10 +9,12 @@ pub(crate) use transcript::Transcript;
 struct Row {
     text: gpui::SharedString,
     name_end: usize,
+    emotes: simple_live_chat::Emotes,
 }
 
 pub(super) struct Guest {
     preferences: Option<PlayerDefaults>,
+    block_emotes: bool,
     session: Option<(Arc<()>, Chat)>,
     state: Option<State>,
     rows: VecDeque<Row>,
@@ -21,9 +23,24 @@ pub(super) struct Guest {
 }
 
 impl Guest {
-    pub(super) fn new(preferences: Option<PlayerDefaults>) -> Self {
+    pub(super) fn load(store: &simple_live_store::Store) -> Self {
+        use simple_live_store::{PREFERENCE_BYTES, PREFERENCES};
+        let mut guest = Self::new(store.player_defaults().ok());
+        guest.block_emotes = store
+            .setting(PREFERENCES)
+            .ok()
+            .flatten()
+            .filter(|s| s.len() <= PREFERENCE_BYTES)
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .and_then(|v| v["danmaku"]["block_emotes"].as_bool())
+            .unwrap_or(false);
+        guest
+    }
+
+    fn new(preferences: Option<PlayerDefaults>) -> Self {
         Self {
             preferences,
+            block_emotes: false,
             session: None,
             state: None,
             rows: VecDeque::new(),
@@ -87,9 +104,15 @@ impl Guest {
         let Some(prefs) = &self.preferences else {
             return false;
         };
-        let Message::Danmaku { user, text, .. } = message else {
+        let Message::Danmaku {
+            user, text, emotes, ..
+        } = message
+        else {
             return false;
         };
+        if self.block_emotes && emotes.blockable {
+            return false;
+        }
         if prefs
             .keywords
             .iter()
@@ -107,6 +130,7 @@ impl Guest {
         self.received = self.received.saturating_add(1);
         self.rows.push_back(Row {
             name_end: user.len(),
+            emotes,
             text: format!("{user}  {text}").into(),
         });
         true
@@ -147,6 +171,7 @@ impl Guest {
             {
                 for i in 1..=60 {
                     self.push(Message::Danmaku {
+                        emotes: Default::default(),
                         user: format!("模拟观众 {i}"),
                         text: "测试自动换行和向上阅读时保留每条消息的位置。".repeat(3),
                         color: 0xffffff,
@@ -155,6 +180,7 @@ impl Guest {
                 }
             }
             self.push(Message::Danmaku {
+                emotes: Default::default(),
                 user: "模拟观众".into(),
                 text: "离线互动样本".into(),
                 color: 0xffffff,
@@ -247,8 +273,46 @@ mod tests {
     }
 
     #[test]
+    fn preview_applies_image_filter_from_player_preferences() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = simple_live_store::Store::open(dir.path().join("preview.db"))?;
+        store.set_setting(
+            simple_live_store::PREFERENCES,
+            r#"{"danmaku":{"block_emotes":true}}"#,
+        )?;
+        let db = Arc::new(Mutex::new(store));
+        let Resolution::OffAir(mut detail) =
+            preview_fixture(&db, platform("douyu").unwrap(), &AtomicBool::new(false))?
+        else {
+            panic!()
+        };
+        let guest = detail.guest.as_mut().unwrap();
+        let mut emotes = simple_live_chat::Emotes::default();
+        emotes.blockable = true;
+        assert!(!guest.push(Message::Danmaku {
+            user: "昵称".into(),
+            text: "[比心]".into(),
+            emotes,
+            color: 0xffffff,
+            placement: Default::default()
+        }));
+        assert!(guest.push(Message::Danmaku {
+            user: "昵称".into(),
+            text: "🙂[比心]尾".into(),
+            emotes: Default::default(),
+            placement: Default::default(),
+            color: 0xffffff,
+        }));
+        let row = guest.rows.back().unwrap();
+        assert_eq!(&*row.text, "昵称  🙂[比心]尾");
+        assert_eq!(&row.text[row.name_end + 2..], "🙂[比心]尾");
+        Ok(())
+    }
+
+    #[test]
     fn read_only_panel_filters_before_buffering_and_drops_old_messages() {
         let line = |text: String| Message::Danmaku {
+            emotes: Default::default(),
             user: "样本".into(),
             text,
             color: 0xffffff,

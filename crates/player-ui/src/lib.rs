@@ -1,4 +1,14 @@
 pub mod cli;
+#[cfg(any(
+    windows,
+    all(feature = "client", any(target_os = "macos", target_os = "linux"))
+))]
+mod emotes;
+#[cfg(all(
+    feature = "client",
+    any(windows, target_os = "macos", target_os = "linux")
+))]
+pub use emotes::chat_row_with_emotes;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod palette;
 #[cfg(any(target_os = "macos", target_os = "linux"))]

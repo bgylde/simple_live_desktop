@@ -53,6 +53,7 @@ pub struct Settings {
     pub effect: Effect,
     pub bold: bool,
     pub colored: bool,
+    pub block_emotes: bool,
 }
 
 impl Default for Settings {
@@ -66,6 +67,7 @@ impl Default for Settings {
             effect: Effect::Outline,
             bold: false,
             colored: true,
+            block_emotes: false,
         }
     }
 }
@@ -136,8 +138,31 @@ impl Screen {
     }
 }
 
+/// 已解码的首帧，按进程内唯一 ID 复用。正文仍用于过滤、选择和复制。
+#[derive(Clone)]
+pub struct InlineImage {
+    pub range: std::ops::Range<usize>,
+    pub id: u64,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Arc<[u8]>,
+}
+
+impl PartialEq for InlineImage {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && self.range == other.range
+    }
+}
+impl Eq for InlineImage {}
+impl std::fmt::Debug for InlineImage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("InlineImage(..)")
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Message {
+    pub images: Option<Arc<[InlineImage]>>,
     /// 实时互动保留昵称，模拟回放由展示层生成。
     pub user: Option<Arc<str>>,
     pub id: u64,
@@ -150,8 +175,10 @@ pub struct Message {
 }
 
 impl Message {
-    fn payload_bytes(&self) -> usize {
-        self.text.len() + self.user.as_deref().map_or(0, str::len)
+    pub fn payload_bytes(&self) -> usize {
+        self.text.len()
+            + self.user.as_deref().map_or(0, str::len)
+            + self.images.as_deref().map_or(0, std::mem::size_of_val)
     }
 
     fn valid(&self) -> bool {

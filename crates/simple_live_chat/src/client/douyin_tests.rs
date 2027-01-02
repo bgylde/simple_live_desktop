@@ -73,6 +73,7 @@ async fn upgrade_heartbeat_delivery_ack_and_cancel() {
             assert_eq!(
                 chat.try_recv(),
                 Some(crate::Message::Danmaku {
+                    emotes: Default::default(),
                     placement: crate::Placement::Scroll,
                     user: "demo".into(),
                     text: "test".into(),

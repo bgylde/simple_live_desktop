@@ -4,6 +4,7 @@ use crate::{Error, Message, protocol};
 use flate2::read::GzDecoder;
 
 mod fetch;
+mod rich;
 pub(super) use fetch::follow;
 
 // 同一类型供站点解析和连接器使用，避免两处 URL 校验规则漂移。
@@ -144,8 +145,9 @@ fn decode_message(envelope: &[u8]) -> Result<Option<Message>, Error> {
         b"WebcastChatMessage" => {
             let data = bytes(envelope, 2)?;
             let user = text(bytes(data, 2)?, 3, 64)?;
-            let content = text(data, 3, 256)?;
+            let (content, emotes) = rich::content(data)?;
             Ok(Some(Message::Danmaku {
+                emotes,
                 placement: crate::Placement::Scroll,
                 user,
                 text: content,
@@ -253,7 +255,8 @@ pub(super) mod fixtures {
     use std::io::Write;
 
     pub(crate) fn blob(tag: u8, data: &[u8]) -> Vec<u8> {
-        let mut out = vec![tag * 8 + 2];
+        let mut out = vec![];
+        super::put_varint(&mut out, u64::from(tag) * 8 + 2);
         let mut n = data.len();
         while n > 127 {
             out.push((n as u8 & 127) | 128);
@@ -387,6 +390,32 @@ mod tests {
     }
 
     #[test]
+    fn rich_chat_keeps_adjacent_images_and_ignores_body_urls() {
+        let img = [
+            blob(1, b"https://p3.douyinpic.com/emoji.png"),
+            blob(8, &blob(4, "[笑]".as_bytes())),
+        ]
+        .concat();
+        let piece = blob(4, &blob(8, &blob(1, &img)));
+        let rtf = [
+            blob(4, &blob(3, "甲🙂".as_bytes())),
+            piece.clone(),
+            piece,
+            blob(4, &blob(3, "尾".as_bytes())),
+        ]
+        .concat();
+        let (content, emotes) = rich::content(&blob(22, &rtf)).unwrap();
+        assert_eq!(content, "甲🙂[笑][笑]尾");
+        assert!(emotes.has_markers() && !emotes.blockable);
+        let plain = blob(3, b"https://p3.douyinpic.com/emoji.png");
+        assert!(
+            !rich::content(&[plain, blob(22, &[255])].concat())
+                .unwrap()
+                .1
+                .has_markers()
+        );
+    }
+    #[test]
     fn decode_public_chat_and_room_count_from_local_data() {
         let user = blob(3, "测试".as_bytes());
         let content = [blob(2, &user), blob(3, "样本".as_bytes())].concat();
@@ -417,6 +446,7 @@ mod tests {
             messages,
             [
                 Message::Danmaku {
+                    emotes: Default::default(),
                     placement: crate::Placement::Scroll,
                     user: "测试".into(),
                     text: "样本".into(),

@@ -1,6 +1,13 @@
 package org.simplelive.mobile
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.unit.em
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -116,7 +123,17 @@ internal fun BoxScope.ChatHistory(
                 MaterialTheme.colorScheme.surfaceContainerHigh,
                 RoundedCornerShape(0.dp, 12.dp, 12.dp, 12.dp)
             ).padding(horizontal = 12.dp, vertical = 4.dp) else Modifier.fillMaxWidth()
+            val icons = remember(line) {
+                line.emotes.mapIndexed { index, emote ->
+                    val image = emote.bitmap.asImageBitmap()
+                    val width = 1.22f * image.width / image.height
+                    index.toString() to InlineTextContent(Placeholder(width.em, 1.22.em, PlaceholderVerticalAlign.TextCenter)) {
+                        Image(image, null, Modifier.fillMaxSize())
+                    }
+                }.toMap()
+            }
             Text(
+                inlineContent = icons,
                 text = buildAnnotatedString {
                     val nameColor = if (floating) Color(0xFFD6D6D6)
                         else MaterialTheme.colorScheme.onSurfaceVariant
@@ -124,7 +141,13 @@ internal fun BoxScope.ChatHistory(
                         append(line.user.ifBlank { "访客" })
                         append("：")
                     }
-                    append(line.text)
+                    var cursor = 0
+                    line.emotes.forEachIndexed { index, emote ->
+                        append(line.text, cursor, emote.start)
+                        appendInlineContent(index.toString(), line.text.substring(emote.start, emote.end))
+                        cursor = emote.end
+                    }
+                    append(line.text, cursor, line.text.length)
                 },
                 modifier = Modifier.padding(vertical = appearance.gap.dp).then(bubble),
                 color = if (floating) Color.White else MaterialTheme.colorScheme.onSurface,

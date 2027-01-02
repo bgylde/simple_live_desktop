@@ -13,6 +13,7 @@ pub(crate) enum Setting {
     Style,
     Bold,
     Color,
+    BlockEmotes,
 }
 
 fn name(effect: Effect) -> &'static str {
@@ -25,7 +26,7 @@ fn name(effect: Effect) -> &'static str {
 }
 
 impl Setting {
-    pub(crate) const ALL: [Self; 8] = [
+    pub(crate) const ALL: [Self; 9] = [
         Self::Top,
         Self::Area,
         Self::Scale,
@@ -34,6 +35,7 @@ impl Setting {
         Self::Style,
         Self::Bold,
         Self::Color,
+        Self::BlockEmotes,
     ];
 
     pub(in crate::room) fn action(self) -> Action {
@@ -54,6 +56,7 @@ impl Setting {
             Self::Style => "弹幕样式",
             Self::Bold => "字体加粗",
             Self::Color => "彩色弹幕",
+            Self::BlockEmotes => "屏蔽图片表情",
         }
     }
 
@@ -70,6 +73,8 @@ impl Setting {
         }
         let enabled = if self == Self::Bold {
             s.bold
+        } else if self == Self::BlockEmotes {
+            s.block_emotes
         } else {
             s.colored
         };
@@ -204,6 +209,7 @@ impl Setting {
             }
             Self::Bold => s.bold = !s.bold,
             Self::Color => s.colored = !s.colored,
+            Self::BlockEmotes => s.block_emotes = !s.block_emotes,
             _ => {}
         }
     }
@@ -217,7 +223,7 @@ impl Setting {
     fn height(self) -> f32 {
         match self {
             Self::Style => STYLE_HEIGHT,
-            Self::Bold | Self::Color => TOGGLE_HEIGHT,
+            Self::Bold | Self::Color | Self::BlockEmotes => TOGGLE_HEIGHT,
             _ => SLIDER_HEIGHT,
         }
     }
@@ -231,10 +237,10 @@ struct MenuLayout {
 
 impl MenuLayout {
     fn fit(video_height: f32) -> Self {
-        let available = (video_height - 64.).clamp(98., 446.);
-        if available >= 446. {
+        let available = (video_height - 64.).clamp(98., 484.);
+        if available >= 484. {
             return Self {
-                height: 446.,
+                height: 484.,
                 padding: 10.,
                 footer: 40.,
             };
@@ -290,6 +296,8 @@ impl Room {
         let Some((value, min, max, _)) = s.range(&self.settings) else {
             let on = if s == Setting::Bold {
                 self.settings.bold
+            } else if s == Setting::BlockEmotes {
+                self.settings.block_emotes
             } else {
                 self.settings.colored
             };
@@ -492,7 +500,7 @@ mod tests {
 
     #[test]
     fn compact_menu_leaves_full_slider_rows_above_the_footer() {
-        for (video, count) in [(182., 1), (212., 2), (260., 3), (472., 7), (600., 8)] {
+        for (video, count) in [(182., 1), (212., 2), (260., 3), (472., 7), (600., 9)] {
             let menu = MenuLayout::fit(video);
             let body = menu.height - 2. * menu.padding - 2. - menu.footer;
             let rows = Setting::ALL[..count]

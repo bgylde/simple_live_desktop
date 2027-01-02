@@ -190,6 +190,7 @@ fn zlib_batch_preserves_message_order_and_sc_fields() {
         messages,
         [
             Message::Danmaku {
+                emotes: Default::default(),
                 placement: crate::Placement::Scroll,
                 user: "测试".into(),
                 text: "甲乙".into(),
@@ -360,6 +361,7 @@ fn untrusted_frames_have_size_depth_count_and_text_bounds() {
     assert_eq!(
         received,
         Some(Message::Danmaku {
+            emotes: Default::default(),
             placement: crate::Placement::Scroll,
             user: "名".repeat(64),
             text: "字".repeat(256),

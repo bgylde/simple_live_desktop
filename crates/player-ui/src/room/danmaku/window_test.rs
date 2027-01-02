@@ -205,6 +205,7 @@ mod idle {
             let at = Duration::from_secs(if n < 4 { n as u64 } else { n as u64 + 11 });
             if matches!(n, 0 | 2 | 6 | 8) {
                 let m = Message {
+                    images: None,
                     user: None,
                     id: n as u64,
                     generation: 1,

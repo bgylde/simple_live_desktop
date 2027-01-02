@@ -57,7 +57,7 @@ public struct ProfileDocument: Sendable {
             return .follow
         case "AutoExitEnable", "AutoExitDuration", "RoomAutoExitDuration":
             return .timer
-        case "DanmuEnable", "DanmuSize", "DanmuFontWeight", "DanmuArea", "DanmuOpacity",
+        case "DanmuEnable", "DanmuBlockRoomEmoji", "DanmuSize", "DanmuFontWeight", "DanmuArea", "DanmuOpacity",
              "DanmuTopMargin", "DanmuBottomMargin",
              "ios.speed", "ios.color", "ios.fps", "ios.superChats", "ios.messages", "ios.adaptiveDanmaku":
             return .danmaku
@@ -80,6 +80,7 @@ public struct ProfileDocument: Sendable {
             "AutoUpdateFollowDuration": settings.autoUpdateFollowDuration,
             "UpdateFollowThreadCount": settings.updateFollowThreadCount,
             "DanmuEnable": settings.danmakuEnabled,
+            "DanmuBlockRoomEmoji": settings.danmaku.blockEmotes,
             "DanmuSize": Double(settings.danmaku.size),
             "DanmuFontWeight": settings.danmaku.fontWeight,
             "DanmuArea": Double(settings.danmaku.area) / 100.0,
@@ -194,7 +195,7 @@ public struct ProfileDocument: Sendable {
                 if let s = orderVal(raw, allowed: PlatformInfo.defaultOrder) { values[key] = .string(s) } else { skipped += 1 }
             case "HomeSort":
                 if let s = orderVal(raw, allowed: HomePageId.defaultOrder) { values[key] = .string(s) } else { skipped += 1 }
-            case "AutoUpdateFollowEnable", "DanmuEnable", "ChatBubbleStyle", "PlayerShowSuperChat",
+            case "AutoUpdateFollowEnable", "DanmuEnable", "DanmuBlockRoomEmoji", "ChatBubbleStyle", "PlayerShowSuperChat",
                  "AutoExitEnable", "AutoFullScreen", "PIPHideDanmu":
                 if let b = raw as? Bool { values[key] = .bool(b) } else { skipped += 1 }
             case "AutoUpdateFollowDuration", "AutoExitDuration", "RoomAutoExitDuration":
@@ -271,6 +272,7 @@ public struct ProfileDocument: Sendable {
             case ("AutoUpdateFollowEnable", .bool(let b)): settings.autoUpdateFollowEnable = b
             case ("AutoUpdateFollowDuration", .int(let v)): settings.autoUpdateFollowDuration = v
             case ("UpdateFollowThreadCount", .int(let v)): settings.updateFollowThreadCount = v
+            case ("DanmuBlockRoomEmoji", .bool(let b)): danmaku.blockEmotes = b; danmakuDirty = true
             case ("DanmuEnable", .bool(let b)): settings.danmakuEnabled = b
             case ("DanmuSize", .int(let v)): danmaku.size = v; danmakuDirty = true
             case ("DanmuFontWeight", .int(let v)): danmaku.fontWeight = v; danmakuDirty = true

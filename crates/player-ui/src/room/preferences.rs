@@ -75,6 +75,7 @@ impl Preferences {
             opacity: number("opacity", 10, 100, defaults.opacity),
             effect,
             bold: d["bold"].as_bool().unwrap_or(defaults.bold),
+            block_emotes: d["block_emotes"].as_bool().unwrap_or(false),
             colored: d["colored"].as_bool().unwrap_or(defaults.colored),
         };
         let keywords = simple_live_store::read_keywords(&row);
@@ -177,7 +178,7 @@ impl Preferences {
                 "top": settings.top, "area": settings.area, "scale": settings.scale,
                 "duration": settings.duration, "opacity": settings.opacity,
                 "enabled": !self.hide_overlay, "effect": settings.effect.key(),
-                "bold": settings.bold, "colored": settings.colored,
+                "bold": settings.bold, "colored": settings.colored, "block_emotes": settings.block_emotes,
             }
         })
     }
@@ -232,6 +233,7 @@ mod tests {
                 effect: Effect::Shadow,
                 bold: false,
                 colored: false,
+                block_emotes: true,
             },
         };
         saved.save(&db, &Preferences::load(&db))?;

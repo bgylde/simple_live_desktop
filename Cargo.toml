@@ -52,6 +52,7 @@ simple_live_store = { path = "crates/simple_live_store" }
 simple_live_sync = { path = "crates/simple_live_sync" }
 simple_live_weblogin = { path = "crates/simple_live_weblogin" }
 
+image = { version = "0.25", default-features = false }
 gpui = { version = "=0.3.0", default-features = false }
 gpui_platform = { version = "=0.3.0", default-features = false }
 ffmpeg-sys-next = { version = "=8.1.0", default-features = false }

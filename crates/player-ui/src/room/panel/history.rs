@@ -11,6 +11,7 @@ impl Panel {
         self.intro = Some(Message {
             id: 0,
             generation,
+            images: None,
             user: Some("系统".into()),
             text: "开始接收弹幕".into(),
             at: std::time::Duration::ZERO,
@@ -43,7 +44,7 @@ pub(super) fn prepend_intro(intro: &mut Option<Message>, rows: &mut Vec<Message>
 }
 
 fn bytes(m: &Message) -> usize {
-    m.text.len() + m.user.as_deref().map_or(0, str::len)
+    m.payload_bytes()
 }
 
 /// 不持有额外消息列表。旧行仅来自本房间上一次实际显示的侧栏，淘汰后不会复活。
@@ -197,6 +198,7 @@ mod tests {
 
     fn msg(generation: u64, id: u64) -> Message {
         Message {
+            images: None,
             user: Some("昵称".into()),
             id,
             generation,

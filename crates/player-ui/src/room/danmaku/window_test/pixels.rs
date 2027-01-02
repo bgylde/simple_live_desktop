@@ -26,6 +26,7 @@ fn fixture(rows: &[(&str, u32)]) -> Overlay {
         .iter()
         .enumerate()
         .map(|(id, &(text, rgb))| Message {
+            images: None,
             user: None,
             id: id as u64 + 1,
             generation: 1,

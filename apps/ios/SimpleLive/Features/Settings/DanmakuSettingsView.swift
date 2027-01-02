@@ -70,6 +70,7 @@ public struct DanmakuSettingsForm: View {
                 }
                 sliderRow("顶部边距", value: $settings.topMargin, range: 0...48, suffix: " pt")
                 sliderRow("底部边距", value: $settings.bottomMargin, range: 0...48, suffix: " pt")
+                Toggle("屏蔽图片表情", isOn: $settings.blockEmotes)
                 Toggle("彩色弹幕", isOn: $settings.color)
             }
 
@@ -136,6 +137,7 @@ public struct DanmakuDrawerSettingsView: View {
                 drawerCard {
                     compactToggle("开启弹幕", isOn: $danmakuEnabled)
                     drawerDivider
+                    compactToggle("屏蔽图片表情", isOn: $settings.blockEmotes)
                     compactToggle("彩色弹幕", isOn: $settings.color)
                     drawerDivider
                     compactToggle("自适应节能", isOn: $settings.adaptive)

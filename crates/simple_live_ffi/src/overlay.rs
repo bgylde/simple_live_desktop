@@ -137,6 +137,7 @@ impl OverlayLayout {
                 _ => return None,
             };
             messages.push(Message {
+                images: None,
                 user: None,
                 id: first + index as u64,
                 generation: 1,

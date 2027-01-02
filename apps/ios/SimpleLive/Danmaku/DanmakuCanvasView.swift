@@ -46,6 +46,7 @@ public final class DanmakuRenderUIView: UIView {
     private struct PendingRasterItem: Sendable {
         let id: UInt64
         let text: String
+        let emotes: [ChatEmote]
         let rgb: UInt32
         let inkKey: DanmakuInkKey
     }
@@ -232,6 +233,7 @@ public final class DanmakuRenderUIView: UIView {
                         pendingBatch.append(PendingRasterItem(
                             id: sprite.id,
                             text: sprite.text,
+                            emotes: sprite.emotes,
                             rgb: rgb,
                             inkKey: inkKey
                         ))
@@ -245,6 +247,7 @@ public final class DanmakuRenderUIView: UIView {
                     // Offscreen unit tests / benchmarks: rasterize synchronously at full opacity.
                     cached = Self.rasterize(
                         text: sprite.text,
+                        emotes: sprite.emotes,
                         rgb: rgb,
                         alpha: 1.0,
                         font: font,
@@ -313,6 +316,7 @@ public final class DanmakuRenderUIView: UIView {
                         inkKey: item.inkKey,
                         image: Self.rasterize(
                             text: item.text,
+                            emotes: item.emotes,
                             rgb: item.rgb,
                             alpha: 1.0,
                             font: font,
@@ -388,6 +392,7 @@ public final class DanmakuRenderUIView: UIView {
 
     nonisolated static func rasterize(
         text: String,
+        emotes: [ChatEmote] = [],
         rgb: UInt32,
         alpha: CGFloat,
         font: UIFont,
@@ -399,7 +404,9 @@ public final class DanmakuRenderUIView: UIView {
         let b = CGFloat(rgb & 0xff) / 255.0
         let fill = UIColor(red: r, green: g, blue: b, alpha: alpha)
         let padding = rasterPadding(for: font)
-        let size = (text as NSString).size(withAttributes: [.font: font])
+        let rich = emotes.isEmpty ? nil : EmoteLayout(text: text, emotes: emotes, font: font)
+        let size = rich.map { CGSize(width: $0.width, height: font.lineHeight) }
+            ?? (text as NSString).size(withAttributes: [.font: font])
         let canvasSize = CGSize(width: ceil(size.width) + padding * 2, height: ceil(size.height) + padding * 2)
         guard canvasSize.width > 0, canvasSize.height > 0, canvasSize.width <= 4096 else { return nil }
 
@@ -420,7 +427,8 @@ public final class DanmakuRenderUIView: UIView {
                     .strokeColor: UIColor.black.withAlphaComponent(alpha),
                     .strokeWidth: strokePercent,
                 ]
-                (text as NSString).draw(at: point, withAttributes: strokeAttrs)
+                if let rich { rich.draw(at: point, attributes: strokeAttrs, drawImages: false) }
+                else { (text as NSString).draw(at: point, withAttributes: strokeAttrs) }
             } else {
                 let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
                 let bg = (luminance < 0.25 ? UIColor.white : UIColor.black).withAlphaComponent(0.68 * alpha)
@@ -432,7 +440,8 @@ public final class DanmakuRenderUIView: UIView {
                 .font: font,
                 .foregroundColor: fill,
             ]
-            (text as NSString).draw(at: point, withAttributes: fillAttrs)
+            if let rich { rich.draw(at: point, attributes: fillAttrs, drawImages: true) }
+            else { (text as NSString).draw(at: point, withAttributes: fillAttrs) }
         }
         return image.cgImage
     }

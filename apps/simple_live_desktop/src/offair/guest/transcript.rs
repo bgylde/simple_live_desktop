@@ -1,7 +1,7 @@
 //! 预览消息使用与播放页相同的变高虚拟列表。ListState 只在窗口线程创建，
 //! 不进入站点后台线程返回的 Details，也不额外保留消息副本。
 use super::*;
-use gpui::{FollowMode, ListAlignment, ListState, StyledText, list};
+use gpui::{FollowMode, ListAlignment, ListState, list};
 use std::{cell::Cell, rc::Rc};
 
 pub(crate) struct Transcript {
@@ -136,7 +136,12 @@ impl Transcript {
                 .preferences
                 .as_ref()
                 .map_or(14., |p| f32::from(p.font_size));
-            let mut text = StyledText::new(row.text.clone());
+            let (mut text, layer) = player_ui::chat_row_with_emotes(
+                row.text.clone(),
+                row.name_end + 2,
+                &row.emotes,
+                size,
+            );
             if row.name_end > 0 {
                 text = text.with_highlights([(0..row.name_end, palette.dim.into())]);
             }
@@ -175,6 +180,7 @@ impl Transcript {
                     })
                 })
                 .child(text)
+                .children(layer)
                 .into_any_element()
         })
         .flex_1()
@@ -221,6 +227,7 @@ mod tests {
             ..Default::default()
         }));
         let line = |n: &str| Message::Danmaku {
+            emotes: Default::default(),
             user: "样本".into(),
             text: n.into(),
             color: 0xffffff,

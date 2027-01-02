@@ -44,11 +44,12 @@ enum Field {
     Effect,
     Bold,
     Color,
+    BlockEmotes,
     Font,
     Reset,
 }
 
-const FIELDS: [(Field, &str); 11] = [
+const FIELDS: [(Field, &str); 12] = [
     (Field::Brightness, "画面亮度"),
     (Field::Area, "弹幕区域"),
     (Field::Top, "顶部距离"),
@@ -58,6 +59,7 @@ const FIELDS: [(Field, &str); 11] = [
     (Field::Effect, "文字效果"),
     (Field::Bold, "字体加粗"),
     (Field::Color, "彩色弹幕"),
+    (Field::BlockEmotes, "屏蔽图片表情"),
     (Field::Font, "互动字号"),
     (Field::Reset, "恢复显示默认值"),
 ];
@@ -85,6 +87,7 @@ impl Field {
             }
             Self::Bold => s.bold = !s.bold,
             Self::Color => s.colored = !s.colored,
+            Self::BlockEmotes => s.block_emotes = !s.block_emotes,
             Self::Font => room
                 .chat
                 .set_font_size(step(room.chat.font_size(), 1, 10, 64)),
@@ -599,8 +602,10 @@ impl Player {
             Pane::Settings => {
                 let (field, label) = FIELDS[i];
                 row = match field {
-                    Field::Bold | Field::Color => {
-                        let enabled = if field == Field::Bold {
+                    Field::Bold | Field::Color | Field::BlockEmotes => {
+                        let enabled = if field == Field::BlockEmotes {
+                            room.style.block_emotes
+                        } else if field == Field::Bold {
                             room.style.bold
                         } else {
                             room.style.colored

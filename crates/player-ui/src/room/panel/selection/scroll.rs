@@ -64,6 +64,7 @@ pub(super) fn hit_visible_row(
     owner: WeakEntity<Panel>,
     row: Row,
     layout: TextLayout,
+    icons: crate::emotes::Icons,
     position: Point<Pixels>,
     count: usize,
 ) -> impl Fn(Vec<Bounds<Pixels>>, &mut Window, &mut App) + 'static {
@@ -78,7 +79,7 @@ pub(super) fn hit_visible_row(
         ) else {
             return;
         };
-        let byte = index(&layout, hit);
+        let byte = icons.original(index(&layout, hit));
         // 此时 ListState 正在可变借用。只把命中的 ID 和偏移带到布局之后。
         let owner = owner.clone();
         cx.defer(move |cx| {

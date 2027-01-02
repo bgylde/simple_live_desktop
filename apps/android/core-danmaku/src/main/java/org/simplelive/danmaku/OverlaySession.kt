@@ -59,6 +59,7 @@ internal class Addition(
     val motionMs: Long,
     val arrivedMs: Long,
     val rasters: Array<RasterText?>?,
+    val rich: Array<EmoteLine?>?,
 )
 
 private class Measured(val widthDp: Float, val replacement: String?)
@@ -85,9 +86,11 @@ internal class OverlaySession(
     @Volatile var clock: MotionClock,
     private val present: (Addition) -> Unit,
     @Volatile private var list: ChatListConfig?,
-    private val onRows: (ChatUpdate, Long) -> Unit,
+    private val onRows: (ChatUpdate, Long, Map<Int, List<ChatEmote>>) -> Unit,
     private val notifyChat: (ChatIssue?) -> Unit,
 ) : Runnable {
+    @Volatile var blockEmotes = false
+    private val emoteCache = EmoteCache()
     private val main = Handler(Looper.getMainLooper())
     private val stopped = CountDownLatch(1)
     private val deliveries = Semaphore(4)
@@ -163,13 +166,22 @@ internal class OverlaySession(
                         }
                         while (running) {
                             // 连接、退避与重连预算由 Rust 独占。静默房间的状态通知可以没有正文。
-                            val update = chat.nextUpdate()
+                            val batch = chat.nextRichUpdate()
+                            val update = batch.update
                             // 投递聊天列表后主线程即可切换画布。不能让旧消息使用投递后的新配置。
                             val epoch = spec
                             report(if (update.reconnecting) ChatIssue.RECONNECTING else null)
                             upstream = update.batch.dropped
-                            if (update.rows.isNotEmpty()) deliverRows(update)
-                            submit(update.batch.items, epoch)
+                            val block = blockEmotes
+                            val emotes = emoteCache.resolve(batch, block)
+                            val hidden = if (block) batch.decorations.filter { it.blockable }.map { it.index }.toSet() else emptySet()
+                            if (update.rows.isNotEmpty()) {
+                                val visible = if (hidden.isEmpty()) update else update.copy(rows = update.rows.filterNot {
+                                    it is ChatDetail.Message && it.index in hidden
+                                })
+                                deliverRows(visible, emotes)
+                            }
+                            submit(update.batch.items, epoch, emotes, hidden)
                         }
                     } finally {
                         reader = null
@@ -197,7 +209,7 @@ internal class OverlaySession(
         cacheBytes = 0
     }
 
-    private fun deliverRows(update: ChatUpdate) {
+    private fun deliverRows(update: ChatUpdate, emotes: Map<Int, List<ChatEmote>> = emptyMap()) {
         if (!running || list?.revision != update.revision) return
         if (!rowDeliveries.tryAcquire()) {
             rowOverflow += update.rows.size
@@ -206,7 +218,7 @@ internal class OverlaySession(
         val arrived = SystemClock.uptimeMillis()
         main.postAtTime({
             rowDeliveries.release()
-            if (running && list?.revision == update.revision) onRows(update, arrived)
+            if (running && list?.revision == update.revision) onRows(update, arrived, emotes)
         }, this, arrived)
     }
 
@@ -259,7 +271,10 @@ internal class OverlaySession(
         return ChatUpdate(ChatBatch(items, 0), false, config.revision, rows)
     }
 
-    private fun submit(items: List<ChatItem>, epoch: LayoutSpec?) {
+    private fun submit(
+        items: List<ChatItem>, epoch: LayoutSpec?,
+        emotes: Map<Int, List<ChatEmote>> = emptyMap(), hidden: Set<Int> = emptySet(),
+    ) {
         if (!running || epoch !== spec) return
         if (epoch == null) return releaseLayout()
         if (items.isEmpty()) return
@@ -275,12 +290,24 @@ internal class OverlaySession(
         val engine = layout ?: return
         val cache = measurements ?: return
         val id = ++batchId
-        val accepted = engine.prepare(id, clock.now(arrived), items) ?: return
+        // 保留批次索引，空消息由排版引擎在测量前丢弃。
+        val input = if (hidden.isEmpty()) items else items.mapIndexed { index, item ->
+            if (index in hidden) item.copy(text = "") else item
+        }
+        val accepted = engine.prepare(id, clock.now(arrived), input) ?: return
+        val rich = if (emotes.isEmpty()) null else arrayOfNulls<EmoteLine>(items.size)
         val widths = MutableList(items.size) { 0f }
         var displayed: MutableList<ChatItem>? = null
         for (index in accepted) {
             if (!running || epoch !== spec) return
             val item = items[index]
+            val spans = emotes[index]
+            if (spans != null && rich != null) {
+                val line = EmoteLine(item.text, spans, epoch.paint)
+                widths[index] = (line.width + 2 * epoch.padding) / epoch.density
+                rich[index] = line
+                continue
+            }
             val measured = cache.get(item.text) ?: continue
             widths[index] = measured.widthDp
             // 原批次与聊天列表共享。仅在确有缺字时复制画布批次，测宽和绘制使用相同文字。
@@ -306,12 +333,13 @@ internal class OverlaySession(
                     deliveries.release()
                     return
                 }
+                if (rich?.get(motion.index) != null) continue
                 val item = shown[motion.index]
                 result[motion.index] = renderer.render(item.text, item.color)
             }
             result
         }
-        val addition = Addition(shown, widths, frame, start, arrived, rasters)
+        val addition = Addition(shown, widths, frame, start, arrived, rasters, rich)
         main.postAtTime({
             deliveries.release()
             if (running && epoch === spec) present(addition)

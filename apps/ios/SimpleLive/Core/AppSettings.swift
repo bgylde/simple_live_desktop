@@ -22,6 +22,7 @@ public struct DanmakuSettings: Equatable, Sendable {
     public var area: Int
     public var opacity: Int
     public var fps: Int
+    public var blockEmotes: Bool
     public var color: Bool
     public var messages: Bool
     public var superChats: Bool
@@ -37,6 +38,7 @@ public struct DanmakuSettings: Equatable, Sendable {
         area: Int = 50,
         opacity: Int = 85,
         fps: Int = fpsAuto,
+        blockEmotes: Bool = false,
         color: Bool = true,
         messages: Bool = true,
         superChats: Bool = true,
@@ -51,6 +53,7 @@ public struct DanmakuSettings: Equatable, Sendable {
         self.area = area
         self.opacity = opacity
         self.fps = fps
+        self.blockEmotes = blockEmotes
         self.color = color
         self.messages = messages
         self.superChats = superChats
@@ -281,6 +284,7 @@ public final class AppSettings {
             area: Self.clamp(defaults.object(forKey: Keys.danmakuArea) as? Int ?? 50, 10...100),
             opacity: Self.clamp(defaults.object(forKey: Keys.danmakuOpacity) as? Int ?? 85, 10...100),
             fps: max(0, defaults.object(forKey: Keys.danmakuFps) as? Int ?? DanmakuSettings.fpsAuto),
+            blockEmotes: defaults.bool(forKey: Keys.blockEmotes),
             color: defaults.object(forKey: Keys.danmakuColor) as? Bool ?? true,
             messages: defaults.object(forKey: Keys.chatMessages) as? Bool ?? true,
             superChats: defaults.object(forKey: Keys.chatSuperChats) as? Bool ?? true,
@@ -398,6 +402,7 @@ public final class AppSettings {
         defaults.set(Self.clamp(value.area, 10...100), forKey: Keys.danmakuArea)
         defaults.set(Self.clamp(value.opacity, 10...100), forKey: Keys.danmakuOpacity)
         defaults.set(max(0, value.fps), forKey: Keys.danmakuFps)
+        defaults.set(value.blockEmotes, forKey: Keys.blockEmotes)
         defaults.set(value.color, forKey: Keys.danmakuColor)
         defaults.set(value.messages, forKey: Keys.chatMessages)
         defaults.set(value.superChats, forKey: Keys.chatSuperChats)
@@ -458,6 +463,7 @@ public final class AppSettings {
         static let danmakuArea = "area"
         static let danmakuOpacity = "opacity"
         static let danmakuFps = "fps"
+        static let blockEmotes = "DanmuBlockRoomEmoji"
         static let danmakuColor = "color"
         static let chatMessages = "messages"
         static let chatSuperChats = "superChats"

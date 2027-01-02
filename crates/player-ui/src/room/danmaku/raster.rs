@@ -300,6 +300,7 @@ mod tests {
         );
         let line = Line {
             id: 1,
+            icons: Default::default(),
             layout: Arc::new(layout),
             overhang: px(96.),
             bytes: 0,
@@ -382,6 +383,7 @@ mod tests {
                 .count();
             let line = Line {
                 id: 1,
+                icons: Default::default(),
                 layout: Arc::new(layout),
                 overhang: px(96.),
                 bytes: 0,

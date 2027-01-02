@@ -30,6 +30,7 @@ class ChatLine internal constructor(
     val text: String,
     val color: Int,
     val superChat: SuperChat?,
+    val emotes: List<ChatEmote> = emptyList(),
 )
 
 /** 两种消息单独限量，普通聊天突发时保留仍有效的置顶留言。 */
@@ -71,11 +72,11 @@ fun List<ChatLine>.appendChat(batch: List<ChatLine>, unixSeconds: Long): List<Ch
 }
 
 /** 批次投递时再检查付费留言截止时间，过期项不挤占 UI 历史。 */
-fun ChatUpdate.lines(arrivedMs: Long, unixSeconds: Long, sequence: () -> Long): List<ChatLine> =
+internal fun ChatUpdate.lines(arrivedMs: Long, unixSeconds: Long, emotes: Map<Int, List<ChatEmote>> = emptyMap(), sequence: () -> Long): List<ChatLine> =
     rows.mapNotNull { row ->
         when (row) {
             is ChatDetail.Message -> batch.items.getOrNull(row.index)?.let { item ->
-                ChatLine(sequence(), arrivedMs, row.user, item.text, item.color, null)
+                ChatLine(sequence(), arrivedMs, row.user, item.text, item.color, null, emotes[row.index].orEmpty())
             }
             is ChatDetail.Pinned -> if (row.endTime?.let { it <= unixSeconds } == true) null else
                 ChatLine(sequence(), arrivedMs, row.user, row.text, row.color,

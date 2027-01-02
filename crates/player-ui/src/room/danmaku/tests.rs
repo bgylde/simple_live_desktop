@@ -112,6 +112,7 @@ fn idle_live_layer_wakes_for_a_batch_and_clears_the_last_visible_message() {
     overlay.external();
     let at = Duration::from_secs(1);
     let batch = [Message {
+        images: None,
         user: None,
         id: 1,
         generation: 1,
@@ -157,6 +158,7 @@ fn filtering_one_of_two_fixed_messages_invalidates_the_reused_layer() {
     overlay.external();
     let at = Duration::ZERO;
     let fixed = |id, text: &'static str| Message {
+        images: None,
         user: None,
         id,
         generation: 1,
@@ -194,6 +196,7 @@ fn accepted_messages_count_actual_history_even_with_full_list_and_disabled_overl
     overlay.external();
     overlay.block(&["过滤".into()]);
     let message = |id, text: &'static str| Message {
+        images: None,
         user: Some("合成昵称".into()),
         id,
         generation: 1,
@@ -244,6 +247,7 @@ fn ten_percent_of_a_400_dip_video_still_fits_one_regular_track() {
     engine.select(1);
     let message = Message {
         id: 1,
+        images: None,
         user: None,
         generation: 1,
         at: Duration::ZERO,
@@ -279,6 +283,7 @@ fn ten_percent_area_still_scrolls_in_a_short_room_and_mini_with_top_margin() {
     use crate::room::Mode;
     let message = Message {
         id: 1,
+        images: None,
         user: None,
         generation: 1,
         at: Duration::ZERO,

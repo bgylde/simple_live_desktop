@@ -123,7 +123,7 @@ fn details(
     let favorite = store
         .is_favorite(&room.site, &room.id)
         .map_err(|_| anyhow::anyhow!("读取关注状态失败，请重试"))?;
-    let guest = browse.then(|| Guest::new(store.player_defaults().ok()));
+    let guest = browse.then(|| Guest::load(&store));
     check(stop)?;
     Ok(Resolution::OffAir(Box::new(Details {
         site,

@@ -219,13 +219,13 @@ public struct ChatListPanel: View {
     private func chatRow(_ line: ChatLine) -> some View {
         let user = line.user.isEmpty ? "访客" : line.user
         if floating {
-            (Text("\(user)：").foregroundStyle(Color(white: 0.84)) + Text(line.text).foregroundStyle(.white))
+            (Text("\(user)：").foregroundStyle(Color(white: 0.84)) + line.bodyText(size: CGFloat(appearance.size)).foregroundStyle(.white))
                 .font(.system(size: CGFloat(appearance.size)))
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
                 .background(.black.opacity(0.44), in: RoundedRectangle(cornerRadius: 14))
         } else {
-            (Text("\(user)：").foregroundStyle(Color(.secondaryLabel)) + Text(line.text).foregroundStyle(Color(.label)))
+            (Text("\(user)：").foregroundStyle(Color(.secondaryLabel)) + line.bodyText(size: CGFloat(appearance.size)).foregroundStyle(Color(.label)))
                 .font(.system(size: CGFloat(appearance.size)))
                 .padding(.horizontal, appearance.bubbles ? 10 : 0)
                 .padding(.vertical, appearance.bubbles ? 5 : 2)

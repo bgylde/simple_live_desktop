@@ -142,6 +142,7 @@ impl Replay {
             id
         };
         Message {
+            images: None,
             user: None,
             id,
             generation,

@@ -21,6 +21,7 @@ public struct ChatLine: Identifiable, Equatable, Sendable {
     public let color: Int32
     public let receivedAtUptimeMs: Int64
     public let superChat: SuperChatInfo?
+    var emotes: [ChatEmote] = []
 
     public var id: Int64 { sequence }
 }
@@ -71,6 +72,7 @@ public struct DanmakuSprite {
     public let width: CGFloat
     public let startMs: Double
     public let durationMs: Double
+    var emotes: [ChatEmote] = []
     public var cachedImage: CGImage?
     public var cachedInkKey: DanmakuInkKey?
 
@@ -426,13 +428,17 @@ public final class DanmakuOverlayController {
         let flag = CancelFlag()
         chatCancelFlag = flag
         chatQueue.async { [weak self] in
+            let cache = ChatEmoteCache()
             while !flag.isCancelled {
                 do {
-                    let update = try reader.nextUpdate()
+                    let batch = try reader.nextRichUpdate()
+                    let update = batch.update
+                    let emotes = cache.resolve(batch)
+                    let blocked = Set(batch.decorations.compactMap { $0.blockable ? Int($0.index) : nil })
                     if flag.isCancelled { return }
                     Task { @MainActor [weak self] in
                         guard let self, !flag.isCancelled else { return }
-                        self.handleUpdate(update)
+                        self.handleUpdate(update, emotes: emotes, blockable: blocked)
                     }
                 } catch let error as LiveError {
                     if error == .Cancelled || flag.isCancelled { return }
@@ -447,7 +453,8 @@ public final class DanmakuOverlayController {
         }
     }
 
-    func handleUpdate(_ update: ChatUpdate) {
+    func handleUpdate(_ update: ChatUpdate, emotes: [Int: [ChatEmote]] = [:], blockable: Set<Int> = []) {
+        let hidden = settings.blockEmotes ? blockable : []
         chatStatus = update.reconnecting ? "弹幕重连中…" : nil
 
         // Append chat list rows with 5Hz (200ms) coalescing during chat storms.
@@ -460,7 +467,7 @@ public final class DanmakuOverlayController {
                 switch row {
                 case .message(let index, let user):
                     let idx = Int(index)
-                    guard update.batch.items.indices.contains(idx) else { continue }
+                    guard update.batch.items.indices.contains(idx), !hidden.contains(idx) else { continue }
                     let item = update.batch.items[idx]
                     sequence += 1
                     appended.append(ChatLine(
@@ -469,7 +476,8 @@ public final class DanmakuOverlayController {
                         text: item.text,
                         color: item.color,
                         receivedAtUptimeMs: uptimeMs,
-                        superChat: nil
+                        superChat: nil,
+                        emotes: emotes[idx] ?? []
                     ))
                 case .superChat(let messageId, let user, let text, let price, let startTime, let endTime, let color, let bottomColor):
                     sequence += 1
@@ -545,7 +553,7 @@ public final class DanmakuOverlayController {
 
         // Feed overlay sprites
         if enabled && !update.batch.items.isEmpty {
-            ingestOverlayItems(update.batch.items)
+            ingestOverlayItems(update.batch.items, emotes: emotes, hidden: hidden)
         }
     }
 
@@ -616,14 +624,17 @@ public final class DanmakuOverlayController {
         }
     }
 
-    func ingestOverlayItems(_ items: [ChatItem]) {
+    func ingestOverlayItems(_ items: [ChatItem], emotes: [Int: [ChatEmote]] = [:], hidden: Set<Int> = []) {
         guard !scrollingSuppressed, let layout else { return }
         let motionNowMs = currentMotionMs()
         let relativeMs = max(0, Int64(motionNowMs.rounded()))
         batchId += 1
         let currentBatch = batchId
 
-        guard let indices = layout.prepare(batchId: currentBatch, nowMs: relativeMs, items: items), !indices.isEmpty else {
+        var input = items
+        for index in hidden where input.indices.contains(index) { input[index].text = "" }
+        // 即使整批被屏蔽，prepare 成功后也要用原批次长度的宽度数组完成 place。
+        guard let indices = layout.prepare(batchId: currentBatch, nowMs: relativeMs, items: input) else {
             return
         }
 
@@ -634,8 +645,9 @@ public final class DanmakuOverlayController {
         for rawIdx in indices {
             let idx = Int(rawIdx)
             guard items.indices.contains(idx) else { continue }
-            let size = (items[idx].text as NSString).size(withAttributes: attrs)
-            widths[idx] = Float(ceil(size.width) + strokePad)
+            let width = emotes[idx].map { EmoteLayout(text: items[idx].text, emotes: $0, font: font).width }
+                ?? (items[idx].text as NSString).size(withAttributes: attrs).width
+            widths[idx] = Float(ceil(width) + strokePad)
         }
 
         guard let frame = layout.place(batchId: currentBatch, nowMs: relativeMs, widthsDp: widths) else {
@@ -651,7 +663,7 @@ public final class DanmakuOverlayController {
             guard items.indices.contains(idx) else { continue }
             let item = items[idx]
             let duration = max(500.0, Double(motion.durationMs))
-            sprites.append(DanmakuSprite(
+            var sprite = DanmakuSprite(
                 text: item.text,
                 colorArgb: item.color,
                 fromX: CGFloat(motion.fromX),
@@ -662,7 +674,9 @@ public final class DanmakuOverlayController {
                 durationMs: duration,
                 cachedImage: nil,
                 cachedInkKey: nil
-            ))
+            )
+            sprite.emotes = emotes[idx] ?? []
+            sprites.append(sprite)
         }
         if !frame.added.isEmpty {
             onSpritesChanged?()

@@ -27,6 +27,7 @@ pub(super) struct Panel {
 }
 
 struct Transcript {
+    block_emotes: bool,
     prefs: PlayerDefaults,
     list: ListState,
     rows: Rc<RefCell<VecDeque<Row>>>,
@@ -38,6 +39,7 @@ struct Transcript {
 }
 
 struct Row {
+    images: Option<Arc<[simple_live_danmaku::InlineImage]>>,
     id: u64,
     text: SharedString,
     prefix: usize,
@@ -67,6 +69,7 @@ impl Panel {
     }
 
     pub(super) fn set_style(&mut self, style: Settings) {
+        self.transcript.block_emotes = style.block_emotes;
         if let Some(screen) = &self.transcript.overlay {
             screen.borrow_mut().style = style;
         }
@@ -330,6 +333,7 @@ impl Transcript {
         list.set_follow_mode(FollowMode::Tail);
         Self {
             overlay: prefs.danmaku.then(Overlay::new),
+            block_emotes: false,
             prefs,
             list,
             rows: Rc::default(),
@@ -375,12 +379,19 @@ impl Transcript {
         let mut batch = Vec::new();
         // 热度更新和被屏蔽的消息也占用轮询预算，避免高峰时阻塞视频刷新。
         for event in messages.take(MAX_BATCH) {
-            let (user, text, paid) = match &event {
+            let (user, text, paid, images) = match &event {
                 Message::Popularity(n) => {
                     self.popularity = Some(*n);
                     continue;
                 }
-                Message::Danmaku { user, text, .. } => (user, text, None),
+                Message::Danmaku {
+                    user, text, emotes, ..
+                } => {
+                    if self.block_emotes && emotes.blockable {
+                        continue;
+                    }
+                    (user, text, None, emotes.images.clone())
+                }
                 Message::SuperChat {
                     user,
                     text,
@@ -395,6 +406,7 @@ impl Transcript {
                         user,
                         text,
                         Some((Some(format!("¥{price}")), Some(*end_time))),
+                        None,
                     )
                 }
                 Message::Pinned(card) => {
@@ -405,6 +417,7 @@ impl Transcript {
                         &card.user,
                         &card.text,
                         Some((card.amount.price_label(), card.end_time)),
+                        None,
                     )
                 }
             };
@@ -422,7 +435,9 @@ impl Transcript {
                     placement, color, ..
                 } = &event
             {
-                batch.push(screen.comment(text, *placement, *color));
+                let mut comment = screen.comment(text, *placement, *color);
+                comment.images = images.clone();
+                batch.push(comment);
             }
             let mut line = match paid {
                 Some((Some(ref price), _)) => format!("{price}  {user}  "),
@@ -455,6 +470,7 @@ impl Transcript {
             }
             self.serial += 1;
             rows.push_back(Row {
+                images,
                 id: self.serial,
                 text: line.into(),
                 prefix,
@@ -511,10 +527,13 @@ impl Transcript {
             };
             let paid = row.paid_until.is_some() || row.pinned_id.is_some();
             let color = if paid { palette.accent } else { palette.dim };
-            let mut text = StyledText::new(row.text.clone());
+            let (display, icons) =
+                crate::emotes::Icons::prepare(row.text.clone(), row.prefix, row.images.as_deref());
+            let mut text = StyledText::new(display);
             if row.prefix > 0 {
                 text = text.with_highlights([(0..row.prefix, color.into())]);
             }
+            let layer = icons.layer(text.layout().clone(), size);
             let id = row.id;
             let selected = selection.get() == Some(id);
             let selected_row = selection.clone();
@@ -541,6 +560,7 @@ impl Transcript {
                     w.refresh();
                 })
                 .child(text)
+                .children(layer)
                 .into_any_element()
         })
         .w_full()
@@ -559,6 +579,7 @@ struct Overlay {
 }
 
 struct CachedLine {
+    icons: crate::emotes::Icons,
     layout: Arc<LineLayout>,
     visible: bool,
 }
@@ -581,6 +602,7 @@ impl Overlay {
     fn comment(&mut self, text: &str, placement: Placement, rgb: u32) -> Comment {
         self.serial += 1;
         Comment {
+            images: None,
             user: None,
             id: self.serial,
             generation: 0,
@@ -615,8 +637,10 @@ impl Overlay {
         let lines = &mut self.lines;
         let batch = self.engine.frame(elapsed, 0, view, settings, |msg, size| {
             // 仅在入场和几何变化时排版，轨道计算与实际绘制共用同一份字形。
+            let (display, icons) =
+                crate::emotes::Icons::prepare(msg.text.clone().into(), 0, msg.images.as_deref());
             let run = TextRun {
-                len: msg.text.len(),
+                len: display.len(),
                 font: if settings.bold {
                     font(simple_live_fluent::UI_FONT).bold()
                 } else {
@@ -624,16 +648,15 @@ impl Overlay {
                 },
                 ..Default::default()
             };
-            let layout = window.text_system().layout_line(
-                SharedString::from(msg.text.clone()),
-                px(f32::from(size)),
-                &[run],
-                None,
-            );
+            let layout =
+                window
+                    .text_system()
+                    .layout_line(display, px(f32::from(size)), &[run], None);
             let width = layout.width;
             lines.insert(
                 msg.id,
                 CachedLine {
+                    icons,
                     layout,
                     visible: false,
                 },
@@ -677,6 +700,9 @@ impl Overlay {
                         } else {
                             1.
                         });
+                    if !outline {
+                        line.icons.paint(layout, origin, window);
+                    }
                     let slack = layout.font_size * 2.;
                     for run in &layout.runs {
                         for glyph in &run.glyphs {
@@ -727,6 +753,7 @@ mod tests {
 
     fn line(user: &str, text: String) -> Message {
         Message::Danmaku {
+            emotes: Default::default(),
             user: user.into(),
             text,
             color: 0xffffff,
@@ -828,6 +855,7 @@ mod tests {
             }),
         };
         let comment = |placement| Message::Danmaku {
+            emotes: Default::default(),
             user: "主播".into(),
             text: "新消息".into(),
             color: 0xffaabb,

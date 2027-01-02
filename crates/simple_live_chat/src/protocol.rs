@@ -387,14 +387,16 @@ fn notification(obj: &Value) -> Option<Message> {
             let color = number(&info[0][3])
                 .filter(|n| (1..=0xffffff).contains(n))
                 .unwrap_or(0xffffff);
+            let text = label(&info[1], 256)?;
             Some(Message::Danmaku {
+                emotes: crate::emotes::bilibili(&info[0], &text),
                 placement: match number(&info[0][1]) {
                     Some(4) => crate::Placement::Bottom,
                     Some(5) => crate::Placement::Top,
                     _ => crate::Placement::Scroll,
                 },
                 user: label(&info[2][1], 64)?,
-                text: label(&info[1], 256)?,
+                text,
                 color: color as u32,
             })
         }

@@ -28,6 +28,7 @@ import uniffi.simple_live_ffi.ChatItem
 import uniffi.simple_live_ffi.ChatListConfig
 import uniffi.simple_live_ffi.ChatReader
 import uniffi.simple_live_ffi.ChatUpdate
+import uniffi.simple_live_ffi.RichChatUpdate
 import uniffi.simple_live_ffi.LiveException
 import uniffi.simple_live_ffi.NoHandle
 import uniffi.simple_live_ffi.PlaybackTicket
@@ -99,6 +100,7 @@ internal class TvRoomSwitchTest : TvPlaybackScenario() {
                 private val started = SystemClock.uptimeMillis()
                 override fun configureList(config: ChatListConfig) {}
                 override fun androidDouyu() = null
+                override fun nextRichUpdate() = RichChatUpdate(nextUpdate(), emptyList(), emptyList())
                 override fun nextUpdate(): ChatUpdate {
                     if (chatRate > 0) {
                         val wait = started + next * 1000L / chatRate - SystemClock.uptimeMillis()

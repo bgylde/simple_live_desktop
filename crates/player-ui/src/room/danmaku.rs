@@ -80,12 +80,14 @@ pub(super) struct Stats {
 
 #[derive(Clone, Hash, PartialEq, Eq)]
 struct Key {
+    images: Vec<(u64, std::ops::Range<usize>)>,
     text: Arc<str>,
     size: u16,
     bold: bool,
 }
 
 struct Line {
+    icons: crate::emotes::Icons,
     id: u64,
     overhang: Pixels,
     layout: Arc<LineLayout>,
@@ -131,6 +133,13 @@ fn fallback_text(
 impl Cache {
     fn get(&mut self, m: &Message, size: u16, p: Settings, window: &Window) -> &Line {
         let key = Key {
+            images: m
+                .images
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .map(|image| (image.id, image.range.clone()))
+                .collect(),
             text: m.text.clone(),
             size,
             bold: p.bold,
@@ -148,18 +157,25 @@ impl Cache {
                     .text_system()
                     .layout_line(text, px(f32::from(size)), &[run], None)
             };
-            let mut layout = shape(m.text.clone().into());
+            let (display, icons) =
+                crate::emotes::Icons::prepare(m.text.clone().into(), 0, m.images.as_deref());
+            let mut layout = shape(display.clone());
             let glyphs = layout
                 .runs
                 .iter()
                 .flat_map(|run| &run.glyphs)
                 .map(|g| (g.id.0, g.index));
-            if let Some((fallback, n)) = fallback_text(&m.text, glyphs) {
+            if let Some((fallback, n)) = fallback_text(&display, glyphs) {
                 self.missing_glyphs += n;
-                layout = shape(fallback.into());
+                // 缺字替换会改变 UTF-8 偏移，保留图文行的原始排版位置。
+                if m.images.is_none() {
+                    layout = shape(fallback.into());
+                }
             }
             // 颜色与效果在提交时处理。每条只持有一份字形布局，不计 GPUI 图集显存。
             let bytes = size_of::<Key>()
+                + icons.bytes()
+                + std::mem::size_of_val(key.images.as_slice())
                 + size_of::<Line>()
                 + size_of::<LineLayout>()
                 + m.text.len()
@@ -193,6 +209,7 @@ impl Cache {
                 key.clone(),
                 Line {
                     id: self.misses,
+                    icons,
                     overhang,
                     layout,
                     bytes,
@@ -434,6 +451,7 @@ impl Overlay {
         state.engine.select(generation);
         let text: Arc<str> = format!("起点　{}　终点", "春夏秋冬山水之间".repeat(14)).into();
         let message = |id, kind, text| Message {
+            images: None,
             user: None,
             id,
             generation,
@@ -636,6 +654,7 @@ impl Overlay {
                             }
                         }) {
                             Ok((edges, culled)) => {
+                                line.icons.paint(&line.layout, baseline, window);
                                 stats.culled_glyphs += culled;
                                 stats.wide_scroll_drawn += u64::from(
                                     item.width > view.width

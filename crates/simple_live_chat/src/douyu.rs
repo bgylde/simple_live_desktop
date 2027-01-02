@@ -170,6 +170,7 @@ fn notification(
         _ => 0xffffff,
     };
     Ok(Some(Message::Danmaku {
+        emotes: Default::default(),
         placement: crate::Placement::Scroll,
         user,
         text,
@@ -212,6 +213,7 @@ mod tests {
         assert_eq!(
             received,
             [Message::Danmaku {
+                emotes: Default::default(),
                 placement: crate::Placement::Scroll,
                 user: "访客@".into(),
                 text: "甲/乙@S".into(),

@@ -124,7 +124,12 @@ fn index(layout: &TextLayout, position: Point<Pixels>) -> usize {
         .unwrap_or_else(|nearest| nearest)
 }
 
-fn highlight(text: String, name_end: usize, range: Option<Range<usize>>, p: Palette) -> StyledText {
+fn highlight(
+    text: gpui::SharedString,
+    name_end: usize,
+    range: Option<Range<usize>>,
+    p: Palette,
+) -> StyledText {
     let styled = StyledText::new(text);
     let nickname = if p.high_contrast || p.dark {
         p.dim
@@ -221,7 +226,13 @@ impl Panel {
         };
         let selected = self.drag.is_none() && self.selected == Some(id);
         let range = self.drag.or(self.range).and_then(|d| d.range(i, &text));
+        let (text, icons) =
+            crate::emotes::Icons::prepare(text.into(), end, message.images.as_deref());
+        let range = range.map(|r| icons.displayed(r.start)..icons.displayed(r.end));
         let styled = highlight(text, end, range, p);
+        let icons_down = icons.clone();
+        let icons_up = icons.clone();
+        let layer = icons.clone().layer(styled.layout().clone(), size);
         let layout = styled.layout().clone();
         let start = layout.clone();
         let finish = layout.clone();
@@ -233,6 +244,7 @@ impl Panel {
                     owner,
                     row,
                     layout,
+                    icons,
                     position,
                     self.messages.len(),
                 ))
@@ -248,8 +260,9 @@ impl Panel {
             .hover(|s| s.bg(p.hover))
             .when(selected, |s| s.bg(p.selected))
             .child(styled)
+            .children(layer)
             .on_mouse_down(MouseButton::Left, move |event, _, cx| {
-                let byte = index(&start, event.position);
+                let byte = icons_down.original(index(&start, event.position));
                 let _ = down.update(cx, |panel, cx| {
                     let Some(anchor) = row.hit(&panel.messages, byte) else {
                         return;
@@ -270,7 +283,10 @@ impl Panel {
             // 由指针当前所在的行命中端点。面板级释放仅兜底，不能让起点行在捕获阶段抢先结束。
             .on_mouse_up(MouseButton::Left, move |event: &MouseUpEvent, _, cx| {
                 let _ = up.update(cx, |panel, cx| {
-                    let cursor = row.hit(&panel.messages, index(&finish, event.position));
+                    let cursor = row.hit(
+                        &panel.messages,
+                        icons_up.original(index(&finish, event.position)),
+                    );
                     panel.finish_selection(cursor, cx);
                 });
             })
@@ -287,6 +303,7 @@ mod tests {
         Message {
             id,
             generation: 2,
+            images: None,
             user: Some("小满".into()),
             text: text.into(),
             at: Duration::ZERO,

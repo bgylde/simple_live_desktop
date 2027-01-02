@@ -515,7 +515,7 @@ impl Room {
         let at = self.session.position();
         for _ in 0..simple_live_danmaku::MAX_BATCH {
             let Some(event) = chat.try_recv() else { break };
-            let (user, text, rgb, placement) = match event {
+            let (user, text, rgb, placement, emotes) = match event {
                 Message::Popularity(n) => {
                     p.interaction.popularity_updates += 1;
                     heat = Some(n);
@@ -531,13 +531,18 @@ impl Room {
                     text,
                     color,
                     placement,
-                } => (user, text, color, placement),
+                    emotes,
+                } => (user, text, color, placement, emotes),
             };
+            if self.settings.block_emotes && emotes.blockable {
+                continue;
+            }
             let kind = p.interaction.placement(placement);
             batch.push(simple_live_danmaku::Message {
                 id: p.interaction.messages,
                 generation,
                 at,
+                images: emotes.images,
                 user: Some(user.into()),
                 text: text.into(),
                 kind,

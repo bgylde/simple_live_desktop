@@ -99,7 +99,8 @@ internal class Preferences(
     fun style(blocked: List<String>) = DanmakuStyle(
         enabled, number("size", 20).toFloat(), number("speed", 100) / 100f,
         number("area", 50) / 100f, number("opacity", 85) / 100f,
-        overlayFps, blocked, words("patterns"), flag("colored", true)
+        overlayFps, blocked, words("patterns"), flag("colored", true),
+        blockEmotes = flag("blockEmotes", false),
     )
 
     fun menu(
@@ -265,6 +266,7 @@ internal class Preferences(
             choices("弹幕刷新率", fpsSpec.labels, fpsSpec.selected, fpsSpec.subtitle, save = fpsApply)
         }
         switch("彩色弹幕", "colored", true)
+        switch("屏蔽图片表情", "blockEmotes", false)
         if (!demo) switch("弹幕自适应节能", "adaptiveOverlay", true)
         option("编辑屏蔽词", hasSubmenu = true) {
             val current = pending()

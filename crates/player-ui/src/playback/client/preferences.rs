@@ -53,6 +53,7 @@ impl Preferences {
                 opacity: read("opacity", 10..=100, 100),
                 effect,
                 bold: d["bold"].as_bool().unwrap_or(false),
+                block_emotes: d["block_emotes"].as_bool().unwrap_or(false),
                 colored: d["colored"].as_bool().unwrap_or(true),
             },
         }
@@ -76,7 +77,7 @@ fn snapshot(volume: u8, brightness: u8, style: Settings) -> Value {
         "danmaku": {
             "top": style.top, "area": style.area, "scale": style.scale,
             "duration": style.duration, "opacity": style.opacity,
-            "effect": style.effect.key(), "bold": style.bold, "colored": style.colored,
+            "effect": style.effect.key(), "bold": style.bold, "colored": style.colored, "block_emotes": style.block_emotes,
         },
     })
 }

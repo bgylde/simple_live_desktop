@@ -197,10 +197,10 @@ impl Room {
         cx: &App,
     ) -> Div {
         self.chat.enable_overlay(aspect.is_some() && self.overlay);
+        self.chat.set_style(self.style);
         if let Some(aspect) = aspect
             && self.overlay
         {
-            self.chat.set_style(self.style);
             screen = screen.child(self.chat.overlay(aspect, frame_at, cx));
         }
         if let Some(message) = self
