@@ -21,6 +21,8 @@ use tokio_tungstenite::{
 };
 
 pub(super) mod host;
+mod pinned;
+use pinned::Recovery;
 #[cfg(test)]
 mod host_tests;
 
@@ -38,7 +40,7 @@ const HUYA: &str = "wss://cdnws.api.huya.com/";
 
 pub(super) enum Target {
     Bilibili(u64, Option<simple_live_sites::BiliChatAuth>),
-    Huya(u64, Option<Vec<u8>>),
+    Huya(u64, Option<huya::Registration>),
     Douyu(u64),
     Douyin(douyin::Endpoint),
 }
@@ -69,7 +71,10 @@ pub(super) fn run(transport: Transport, events: Events, cancel: oneshot::Receive
         let result = match transport {
             Transport::Socket(room) => reconnect(room, &events).await,
             Transport::DouyinFetch(guest) => douyin::follow(guest, &events).await,
-            Transport::DouyuHost(id, wire) => wire.run(id, &events).await,
+            Transport::DouyuHost(id, wire) => {
+                let http = wire.recover.then(public_client).and_then(Result::ok);
+                wire.run(id, &events, Recovery::new(http)).await
+            }
         };
         if let Err(error) = result {
             events.set_state(State::Failed(error));
@@ -101,26 +106,34 @@ pub(super) fn public_client() -> Result<Client, Error> {
 
 async fn reconnect(mut room: Target, events: &Events) -> Result<(), Error> {
     let http = public_client()?;
+    let mut recovery = Recovery::new(Some(http.clone()));
     let mut attempts = 0;
     let mut bili_hosts = BiliHosts::default();
     // 抖音端点由站点层提供。首次尝试未见有效协议帧时不重复探测。
     let mut can_retry = !matches!(room, Target::Douyin(_));
     loop {
-        let (error, stable) =
-            match timeout(OPEN, connect(&http, &mut room, events, &mut bili_hosts)).await {
-                Ok(Ok((mut ws, mut decoder))) => {
-                    can_retry = true;
-                    events.set_state(State::Connected);
-                    let mut activity = Activity::new();
-                    let error = match &mut decoder {
-                        Feed::Bilibili(d) => listen(&mut ws, d, events, &mut activity).await,
-                        Feed::Push(site) => listen_push(&mut ws, events, site, &mut activity).await,
-                    };
-                    (error, activity.stable)
-                }
-                Ok(Err(error)) => (error, false),
-                Err(_) => (Error::Timeout, false),
-            };
+        let (error, stable) = match timeout(
+            OPEN,
+            connect(&http, &mut room, events, &mut bili_hosts, &mut recovery),
+        )
+        .await
+        {
+            Ok(Ok((mut ws, mut decoder))) => {
+                can_retry = true;
+                events.set_state(State::Connected);
+                let mut activity = Activity::new();
+                let error = match &mut decoder {
+                    Feed::Bilibili(d) => listen(&mut ws, d, events, &mut activity).await,
+                    Feed::Push(site) => {
+                        listen_push(&mut ws, events, site, &mut activity, &mut recovery).await
+                    }
+                };
+                (error, activity.stable)
+            }
+            Ok(Err(error)) => (error, false),
+            Err(_) => (Error::Timeout, false),
+        };
+        recovery.disconnect();
         if !can_retry {
             return Err(error);
         }
@@ -190,6 +203,11 @@ async fn request_with_cookie(
         cookie.set_sensitive(true);
         req = req.header(reqwest::header::COOKIE, cookie);
     }
+    let bytes = read_response(req, MAX_RESPONSE).await?;
+    response(url, &bytes)
+}
+
+async fn read_response(req: reqwest::RequestBuilder, limit: usize) -> Result<Vec<u8>, Error> {
     let mut res = req.send().await.map_err(http_error)?;
     match res.status().as_u16() {
         200 => {}
@@ -198,12 +216,19 @@ async fn request_with_cookie(
     }
     let mut bytes = Vec::new();
     while let Some(chunk) = res.chunk().await.map_err(http_error)? {
-        if chunk.len() > MAX_RESPONSE - bytes.len() {
+        if chunk.len() > limit - bytes.len() {
             return Err(Error::Protocol);
         }
         bytes.extend_from_slice(&chunk);
     }
-    response(url, &bytes)
+    Ok(bytes)
+}
+
+pub(super) fn unix_time() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 
 fn response(url: &str, bytes: &[u8]) -> Result<Value, Error> {
@@ -322,6 +347,7 @@ async fn connect(
     target: &mut Target,
     events: &Events,
     bili_hosts: &mut BiliHosts,
+    recovery: &mut Recovery,
 ) -> Result<(Socket, Feed), Error> {
     let (room, bili_auth) = match target {
         Target::Bilibili(id, auth) => (*id, auth.as_ref()),
@@ -332,12 +358,13 @@ async fn connect(
                 None => huya::registration(*id).await?,
             };
             let mut ws = socket(HUYA, None).await?;
-            open_huya(&mut ws, registration).await?;
+            open_huya(&mut ws, registration.packet).await?;
+            recovery.huya(registration.presenter);
             return Ok((ws, Feed::Push(Push::Huya)));
         }
         Target::Douyu(id) => {
             let mut ws = socket(DOUYU, None).await?;
-            open_douyu(&mut ws, *id, events).await?;
+            open_douyu(&mut ws, *id, events, recovery).await?;
             return Ok((ws, Feed::Push(Push::Douyu(*id))));
         }
         Target::Douyin(endpoint) => {
@@ -580,12 +607,22 @@ async fn register_douyu(ws: &mut impl PushSocket, id: u64) -> Result<(), Error> 
     Ok(())
 }
 
-async fn open_douyu(ws: &mut impl PushSocket, id: u64, events: &Events) -> Result<(), Error> {
+async fn open_douyu(
+    ws: &mut impl PushSocket,
+    id: u64,
+    events: &Events,
+    recovery: &mut Recovery,
+) -> Result<(), Error> {
     register_douyu(ws, id).await?;
+    // 先绑定本次连接，同批 loginres 后的增量也能进入去重表。补录请求在推送循环才轮询。
+    recovery.douyu(id);
     // connect 的 OPEN 限时同时覆盖注册确认。确认不等于已经收到可展示的聊天。
     loop {
         if let Some(bytes) = ws.read().await?
-            && douyu::receive(&bytes, id, false, |m| events.publish(m))?.registered
+            && douyu::receive(&bytes, id, false, recovery.voices.as_mut(), |m| {
+                events.publish(m)
+            })?
+            .registered
         {
             return Ok(());
         }
@@ -623,6 +660,7 @@ async fn listen_push(
     events: &Events,
     site: &Push,
     activity: &mut Activity,
+    recovery: &mut Recovery,
 ) -> Error {
     // 与 Core 的心跳周期一致。连续两个周期无数据再重连。
     let (period, pulse) = match site {
@@ -636,7 +674,11 @@ async fn listen_push(
             Message::Binary(douyin::HEARTBEAT.into()),
         ),
     };
-    push_loop(ws, events, site, period, pulse, activity).await
+    if let Some(board) = &mut recovery.headlines {
+        // 头条分组为可选扩展。原频道已注册成功，扩展失败仍可收普通消息。
+        let _ = timeout(RESPONSE, ws.write(Message::binary(board.subscription()))).await;
+    }
+    push_loop(ws, events, site, period, pulse, activity, recovery).await
 }
 
 async fn push_loop(
@@ -646,6 +688,7 @@ async fn push_loop(
     period: Duration,
     pulse: Message,
     activity: &mut Activity,
+    recovery: &mut Recovery,
 ) -> Error {
     let mut next = Instant::now() + period;
     let mut idle = Instant::now() + period * 2;
@@ -660,13 +703,14 @@ async fn push_loop(
                     Err(_) => return Error::Timeout,
                 }
             }
+            _ = recovery.advance(events) => {}
             result = ws.read() => {
                 match result {
                     Ok(Some(bytes)) => {
                         let publish = |message| events.publish(message);
                         let parsed = match site {
-                            Push::Huya => huya::receive(&bytes, publish),
-                            Push::Douyu(id) => match douyu::receive(&bytes, *id, true, publish) {
+                            Push::Huya => huya::receive(&bytes, recovery.headlines.as_mut(), publish),
+                            Push::Douyu(id) => match douyu::receive(&bytes, *id, true, recovery.voices.as_mut(), publish) {
                                 Ok(batch) if !batch.activity => continue,
                                 Ok(_) => Ok(()),
                                 Err(error) => return error,

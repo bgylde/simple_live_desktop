@@ -48,6 +48,18 @@ pub enum ChatDetail {
         color: i32,
         bottom_color: i32,
     },
+    /// 斗鱼和虎牙的留言。原始 ID 只在本次进房内比较，缺少期限时仅进历史。
+    Pinned {
+        message_id: Option<String>,
+        user: String,
+        text: String,
+        price_label: Option<String>,
+        display_from: i64,
+        end_time: Option<i64>,
+        color: i32,
+        bottom_color: i32,
+        placeholder: bool,
+    },
 }
 
 #[derive(uniffi::Record)]
@@ -127,6 +139,9 @@ impl ChatReader {
             ("bilibili", Some(Interaction::Bilibili(auth))) => Chat::bilibili_auth(id, auth),
             ("bilibili", _) => Chat::connect(id),
             ("douyu", _) => Chat::douyu(id),
+            ("huya", Some(Interaction::HuyaWithPresenter { channel, presenter })) => {
+                Chat::huya_with_presenter(id, *channel, Some(*presenter))
+            }
             ("huya", Some(Interaction::Huya(channel))) => Chat::huya_channel(id, *channel),
             ("huya", _) => Chat::huya(id),
             ("douyin", Some(Interaction::Douyin(endpoint))) => Chat::douyin_guest(endpoint),
@@ -214,9 +229,44 @@ mod tests {
     }
 
     #[test]
+    fn host_voice_updates_keep_the_raw_id_and_stay_out_of_the_overlay() {
+        let (chat, host) = Chat::douyu_host_frames("7").unwrap();
+        let reader = ChatReader::new(chat, None);
+        reader.configure_list(filter(false, true).config);
+        assert!(matches!(host.next_action(), Some(DouyuAction::Open(1))));
+        host.opened(1);
+        for _ in 0..3 {
+            assert!(matches!(host.next_action(), Some(DouyuAction::Send(1, _))));
+        }
+        host.binary(
+            1,
+            [
+                packet("type@=loginres/"),
+                packet("type@=voice_trlt/mtype@=2/list@=vrId@A=007@Sun@A=甲@S/"),
+            ]
+            .concat(),
+        );
+        let first = reader.next_update().unwrap();
+        assert!(first.batch.items.is_empty());
+        assert!(
+            matches!(&first.rows[..], [ChatDetail::Pinned {message_id: Some(id),
+            placeholder: true, price_label: None, end_time: None, ..}] if id == "007")
+        );
+        host.binary(1,packet("type@=comm_chatmsg/btype@=voiceDanmu/rid@=7/vrid@=007/chatmsg@=nn@A=甲@Stxt@A=正文@S/cprice@=125/cet@=45/"));
+        let next = reader.next_update().unwrap();
+        assert!(next.batch.items.is_empty());
+        assert!(
+            matches!(&next.rows[..], [ChatDetail::Pinned {message_id: Some(id),
+            text, price_label: Some(price), placeholder: false, end_time: Some(_), ..}]
+            if id == "007" && price == "¥1.25" && text == "正文")
+        );
+        reader.cancel();
+    }
+
+    #[test]
     fn silent_reconnect_and_recovery_wake_the_reader_without_a_danmaku() {
         // 仅模拟宿主与协议层的交互，不发网络请求。
-        let (chat, host) = Chat::douyu_host("7").unwrap();
+        let (chat, host) = Chat::douyu_host_frames("7").unwrap();
         let reader = ChatReader::new(chat, None);
         assert!(matches!(host.next_action(), Some(DouyuAction::Open(1))));
         host.failed(1, 503, false);
@@ -242,7 +292,7 @@ mod tests {
     #[test]
     fn cancel_during_backoff_and_denial_both_stop_the_host() {
         for status in [503, 429] {
-            let (chat, host) = Chat::douyu_host("7").unwrap();
+            let (chat, host) = Chat::douyu_host_frames("7").unwrap();
             let reader = ChatReader::new(chat, None);
             assert!(matches!(host.next_action(), Some(DouyuAction::Open(1))));
             host.failed(1, status, false);
@@ -336,7 +386,7 @@ mod tests {
 
     #[test]
     fn list_config_changes_without_resubscription_and_cannot_roll_back() {
-        let (chat, host) = Chat::douyu_host("7").unwrap();
+        let (chat, host) = Chat::douyu_host_frames("7").unwrap();
         let reader = ChatReader::new(chat, None);
         assert!(matches!(host.next_action(), Some(DouyuAction::Open(1))));
         host.opened(1);
@@ -459,6 +509,23 @@ impl Collected {
                         Placement::Bottom => "bottom",
                     }
                     .into(),
+                });
+            }
+            Message::Pinned(card) => {
+                if !list.is_some_and(|l| l.config.super_chats && l.allows(&card.text)) {
+                    return false;
+                }
+                // 站点已按 ID 去重。正文到达后必须允许同一 ID 再次投递。
+                self.rows.push(ChatDetail::Pinned {
+                    message_id: card.id,
+                    user: card.user,
+                    text: card.text,
+                    price_label: card.amount.price_label(),
+                    display_from: card.display_from as i64,
+                    end_time: card.end_time.map(|end| end as i64),
+                    color: argb(card.color),
+                    bottom_color: argb(card.bottom_color),
+                    placeholder: card.placeholder,
                 });
             }
             Message::SuperChat {

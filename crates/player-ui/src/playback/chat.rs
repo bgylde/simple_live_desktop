@@ -42,6 +42,7 @@ struct Row {
     text: SharedString,
     prefix: usize,
     paid_until: Option<u64>,
+    pinned_id: Option<String>,
 }
 
 impl Panel {
@@ -120,6 +121,9 @@ impl Panel {
             }
             ("bilibili", _) => Some(Chat::connect(&room.id)),
             ("douyu", _) => Some(Chat::douyu(&room.id)),
+            ("huya", Some(Interaction::HuyaWithPresenter { channel, presenter })) => Some(
+                Chat::huya_with_presenter(&room.id, *channel, Some(*presenter)),
+            ),
             ("huya", Some(Interaction::Huya(channel))) => {
                 Some(Chat::huya_channel(&room.id, *channel))
             }
@@ -366,6 +370,7 @@ impl Transcript {
         let old = rows.len();
         let limit = usize::from(self.prefs.limit);
         let mut added = 0;
+        let mut updated = false;
         let mut overlay = self.overlay.as_ref().map(|screen| screen.borrow_mut());
         let mut batch = Vec::new();
         // 热度更新和被屏蔽的消息也占用轮询预算，避免高峰时阻塞视频刷新。
@@ -386,7 +391,21 @@ impl Transcript {
                     if !self.prefs.keep_super_chat && *end_time <= now {
                         continue;
                     }
-                    (user, text, Some((*price, *end_time)))
+                    (
+                        user,
+                        text,
+                        Some((Some(format!("¥{price}")), Some(*end_time))),
+                    )
+                }
+                Message::Pinned(card) => {
+                    if !self.prefs.keep_super_chat && card.end_time.is_some_and(|end| end <= now) {
+                        continue;
+                    }
+                    (
+                        &card.user,
+                        &card.text,
+                        Some((card.amount.price_label(), card.end_time)),
+                    )
                 }
             };
             if limit == 0
@@ -406,12 +425,31 @@ impl Transcript {
                 batch.push(screen.comment(text, *placement, *color));
             }
             let mut line = match paid {
-                Some((price, _)) => format!("¥{price}  {user}  "),
+                Some((Some(ref price), _)) => format!("{price}  {user}  "),
+                Some((None, _)) => format!("{user}  "),
                 None if !user.is_empty() => format!("{user}  "),
                 None => String::new(),
             };
             let prefix = line.len();
             line.push_str(text);
+            let paid_until = paid.and_then(|(_, end)| end);
+            let mut pinned_id = None;
+            if let Message::Pinned(card) = event {
+                pinned_id = card.id;
+                if let Some(id) = &pinned_id
+                    && let Some(row) = rows
+                        .iter_mut()
+                        .find(|row| row.pinned_id.as_ref() == Some(id))
+                {
+                    if !card.placeholder {
+                        row.text = line.into();
+                        row.prefix = prefix;
+                        row.paid_until = paid_until;
+                        updated = true;
+                    }
+                    continue;
+                }
+            }
             if rows.len() == limit {
                 rows.pop_front();
             }
@@ -420,7 +458,8 @@ impl Transcript {
                 id: self.serial,
                 text: line.into(),
                 prefix,
-                paid_until: paid.map(|(_, end)| end),
+                paid_until,
+                pinned_id,
             });
             added += 1;
         }
@@ -436,6 +475,17 @@ impl Transcript {
             .is_some_and(|id| !rows.iter().any(|r| r.id == id))
         {
             self.selection.set(None);
+        }
+        if updated {
+            let follow = self.list.is_following_tail();
+            let position = self.list.logical_scroll_top();
+            self.list.reset(rows.len());
+            if follow {
+                self.list.set_follow_mode(FollowMode::Tail);
+            } else {
+                self.list.scroll_to(position);
+            }
+            return true;
         }
         if added == 0 {
             return before != old || self.popularity != popularity;
@@ -459,7 +509,7 @@ impl Transcript {
             let Some(row) = rows.get(index) else {
                 return div().into_any_element();
             };
-            let paid = row.paid_until.is_some();
+            let paid = row.paid_until.is_some() || row.pinned_id.is_some();
             let color = if paid { palette.accent } else { palette.dim };
             let mut text = StyledText::new(row.text.clone());
             if row.prefix > 0 {
@@ -853,6 +903,34 @@ mod tests {
         assert_eq!(rows.len(), 40);
         assert_eq!(&rows[0].text[rows[0].prefix..], "30");
         assert_eq!(&rows[39].text[rows[39].prefix..], "69");
+    }
+
+    #[test]
+    fn transcription_keeps_selection_and_does_not_reset_expiry() {
+        let mut view = Transcript::new(PlayerDefaults {
+            keep_super_chat: false,
+            ..Default::default()
+        });
+        let mut card = simple_live_chat::PinnedMessage {
+            id: Some("007".into()),
+            user: "甲".into(),
+            text: "语音".into(),
+            amount: simple_live_chat::PinnedAmount::DouyuCents(Some(125)),
+            placeholder: true,
+            display_from: 2,
+            end_time: Some(10),
+            color: 0,
+            bottom_color: 0,
+        };
+        assert!(view.receive([Message::Pinned(card.clone())].into_iter(), 3));
+        view.selection.set(Some(view.rows.borrow()[0].id));
+        card.text = "正文".into();
+        card.placeholder = false;
+        assert!(view.receive([Message::Pinned(card)].into_iter(), 5));
+        assert_eq!(view.list.item_count(), 1);
+        assert_eq!(view.selected_text().as_deref(), Some("¥1.25  甲  正文"));
+        assert!(view.receive(std::iter::empty(), 10));
+        assert!(view.rows.borrow().is_empty());
     }
 
     #[test]

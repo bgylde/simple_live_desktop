@@ -39,7 +39,9 @@ interface ChatRowItem {
   color: string;
   useSystemColor: boolean;
   isSc: boolean;
-  price: number;
+  priceLabel: string;
+  messageId?: string;
+  placeholder?: boolean;
 }
 
 function isNearWhiteArgb(argb: number): boolean {
@@ -54,7 +56,8 @@ interface ScPinItem {
   id: string;
   user: string;
   text: string;
-  price: number;
+  priceLabel: string;
+  placeholder: boolean;
   color: string;
   bottomColor: string;
   endTime: number;
@@ -543,9 +546,6 @@ export struct LiveRoomPage {
       }
       this.chatHandle = handles['chat'] ?? 0;
       const douyuHandle = handles['douyu'] ?? 0;
-      if (douyuHandle > 0) {
-        this.douyuBridge.start(douyuHandle);
-      }
       const d = AppSettings.shared().danmaku;
       await NativeBridge.chatConfigureList(
         this.chatHandle,
@@ -558,8 +558,11 @@ export struct LiveRoomPage {
       if (this.closed || this.chatVersion !== version) {
         return;
       }
+      if (douyuHandle > 0) {
+        this.douyuBridge.start(douyuHandle);
+      }
       this.chatRunning = true;
-      this.chatLoop(this.chatHandle);
+      this.chatLoop(this.chatHandle, version);
     } catch {
       if (this.chatVersion === version) {
         this.stopChat();
@@ -579,62 +582,79 @@ export struct LiveRoomPage {
     }
   }
 
-  private async chatLoop(handle: number): Promise<void> {
+  private async chatLoop(handle: number, version: number): Promise<void> {
     while (this.chatRunning && this.chatHandle === handle && !this.closed) {
       try {
         const update = await NativeBridge.chatNextUpdate(handle);
-        if (!this.chatRunning || this.chatHandle !== handle) {
+        if (!this.chatRunning || this.chatHandle !== handle || this.chatVersion !== version) {
           break;
         }
         if (update.items.length > 0 && this.scrollingEnabled() && !this.paused) {
           this.danmakuFeed.push(update.items);
           this.danmakuBatchVersion++;
         }
-        const addedRows: ChatRowItem[] = [];
+        const next = this.chatRows.slice();
+        let changed = false;
         for (let i = 0; i < update.rows.length; i++) {
           const row: ChatDetailRow = update.rows[i];
           if (row.kind === 'message' && row.index !== undefined) {
             const src = update.items[row.index];
             if (src !== undefined) {
               this.chatRowSeq++;
-              addedRows.push({
+              changed = true;
+              next.push({
                 id: this.chatRowSeq,
                 user: row.user,
                 text: src.text,
                 color: argbToCssHex(src.color),
                 useSystemColor: isNearWhiteArgb(src.color),
                 isSc: false,
-                price: 0,
+                priceLabel: '',
               });
             }
           } else if (row.kind === 'superChat') {
-            this.chatRowSeq++;
-            const color = argbToCssHex(row.color ?? 0xff2563eb);
-            const bottom = argbToCssHex(row.bottomColor ?? 0xff1d4ed8);
-            addedRows.push({
-              id: this.chatRowSeq,
-              user: row.user,
-              text: row.text ?? '',
-              color: color,
-              useSystemColor: false,
-              isSc: true,
-              price: row.price ?? 0,
-            });
-            const scItem: ScPinItem = {
-              id: row.messageId ?? `${this.chatRowSeq}`,
-              user: row.user,
-              text: row.text ?? '',
-              price: row.price ?? 0,
-              color: color,
-              bottomColor: bottom,
-              overlayUntil: this.elapsedSec + 15,
-              endTime: row.endTime ?? (Math.floor(Date.now() / 1000) + 60),
+            const id = row.messageId ?? undefined;
+            const index = id ? next.findIndex((item: ChatRowItem) => item.messageId === id) : -1;
+            if (index >= 0 && (!next[index].placeholder || row.placeholder)) {
+              continue;
+            }
+            changed = true;
+            const sequence = index >= 0 ? next[index].id : ++this.chatRowSeq;
+            const priceLabel = row.priceLabel ?? (typeof row.price === 'number' ? '¥' + row.price.toString() : '');
+            const item: ChatRowItem = {
+              id: sequence, messageId: id, user: row.user, text: row.text ?? '',
+              color: argbToCssHex(row.color ?? 0xff2563eb), useSystemColor: false,
+              isSc: true, priceLabel: priceLabel, placeholder: row.placeholder ?? false,
             };
-            this.pinnedSc = this.pinnedSc.concat([scItem]);
+            if (index >= 0) {
+              next[index] = item;
+            } else {
+              next.push(item);
+            }
+            const end = row.endTime;
+            if (typeof end !== 'number' || end <= Math.floor(Date.now() / 1000)) {
+              continue;
+            }
+            const key = id ? 'id:' + id : 'local:' + sequence.toString();
+            const pins = this.pinnedSc.slice();
+            const at = pins.findIndex((pin: ScPinItem) => pin.id === key);
+            const pin: ScPinItem = {
+              id: key, user: item.user, text: item.text, priceLabel: priceLabel,
+              color: item.color, bottomColor: argbToCssHex(row.bottomColor ?? 0xff1d4ed8),
+              placeholder: row.placeholder ?? false, endTime: end,
+              overlayUntil: at >= 0 ? pins[at].overlayUntil : this.elapsedSec + 15,
+            };
+            if (at >= 0) {
+              if (pins[at].placeholder && !pin.placeholder) {
+                pins[at] = pin;
+              }
+            } else {
+              pins.push(pin);
+            }
+            this.pinnedSc = pins.slice(-60);
           }
         }
-        if (addedRows.length > 0) {
-          const next = this.chatRows.concat(addedRows);
+        if (changed) {
           if (next.length > 200) {
             next.splice(0, next.length - 200);
           }
@@ -1057,11 +1077,11 @@ export struct LiveRoomPage {
       Blank().layoutWeight(1).hitTestBehavior(HitTestMode.None)
       if (this.showPortraitMessages() && AppSettings.shared().showPlayerSc) {
         ForEach(this.floatingSc(), (item: ScPinItem) => {
-          Text(`¥${item.price}  ${item.user}：${item.text}`)
+          Text((item.priceLabel ? item.priceLabel + '  ' : '') + item.user + '：' + item.text)
             .fontSize(14).fontColor('#FFFFFF').maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
             .padding(10).borderRadius(12).backgroundColor(item.color).constraintSize({ maxWidth: '75%' })
             .onClick(() => this.openPanel(0))
-        }, (item: ScPinItem) => item.id)
+        }, (item: ScPinItem) => item.id + String(item.placeholder))
       }
       if (this.portraitMessages === 'chat' && this.chatRows.length > 0) {
         Stack({ alignContent: Alignment.TopStart }) {
@@ -1646,13 +1666,15 @@ export struct LiveRoomPage {
               ForEach(this.pinnedSc, (sc: ScPinItem) => {
                 Column({ space: 3 }) {
                   Row({ space: 5 }) {
-                    Text(`¥${sc.price}`)
-                      .fontSize(10.5)
-                      .fontWeight(FontWeight.Bold)
-                      .fontColor('#FFFFFF')
-                      .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-                      .borderRadius(6)
-                      .backgroundColor('#33000000')
+                    if (sc.priceLabel.length > 0) {
+                      Text(sc.priceLabel)
+                        .fontSize(10.5)
+                        .fontWeight(FontWeight.Bold)
+                        .fontColor('#FFFFFF')
+                        .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                        .borderRadius(6)
+                        .backgroundColor('#33000000')
+                    }
                     Text(sc.user)
                       .fontSize(11)
                       .fontColor('#FFFFFF')
@@ -1664,7 +1686,7 @@ export struct LiveRoomPage {
                 .borderRadius(10)
                 .backgroundColor(sc.color)
                 .shadow({ radius: 6, color: '#18000000', offsetY: 2 })
-              }, (sc: ScPinItem) => sc.id)
+              }, (sc: ScPinItem) => sc.id + String(sc.placeholder))
             }
             .padding({ left: 12, right: 12, top: 8, bottom: 4 })
           }
@@ -1681,7 +1703,7 @@ export struct LiveRoomPage {
                 if (row.isSc) {
                   Column({ space: 4 }) {
                     Row({ space: 6 }) {
-                      Text(`SC ¥${row.price}`)
+                      Text(row.priceLabel ? 'SC ' + row.priceLabel : 'SC')
                         .fontSize(11)
                         .fontWeight(FontWeight.Bold)
                         .fontColor('#FFFFFF')
@@ -1718,7 +1740,7 @@ export struct LiveRoomPage {
                   .width('100%')
                 }
               }
-            }, (row: ChatRowItem) => `${row.id}`)
+            }, (row: ChatRowItem) => `${row.id}-${row.placeholder}`)
           }
           .width('100%')
           .height('100%')

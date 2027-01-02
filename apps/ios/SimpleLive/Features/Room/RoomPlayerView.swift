@@ -150,7 +150,7 @@ public struct RoomPlayerView: View {
             let showChat = showPanel || (vertical && (session.app.settings.portraitMessages == .chat || activeMenu == .chat))
             let scOnVideo = immersive && (!vertical || session.app.settings.portraitMessages != .off) &&
                 session.app.settings.showPlayerSc && session.app.settings.danmaku.superChats &&
-                (session.room == nil || session.room?.site == "bilibili")
+                session.supportsPinned
 
             ZStack {
                 (showPanel ? Color(.systemBackground) : Color.black)
@@ -1182,7 +1182,7 @@ private struct FloatingSuperChatOverlay: View {
         let nowSec = Int64(Date().timeIntervalSince1970)
         let active = activeSuperChats.filter { line in
             guard let sc = line.superChat else { return false }
-            return sc.endTime > nowSec && line.receivedAtUptimeMs + 15_000 > tick
+            return (sc.endTime ?? 0) > nowSec && line.receivedAtUptimeMs + 15_000 > tick
         }.prefix(2)
 
         if !active.isEmpty {

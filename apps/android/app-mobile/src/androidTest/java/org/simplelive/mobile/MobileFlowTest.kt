@@ -21,6 +21,11 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.simplelive.danmaku.ChatLine
+import org.simplelive.danmaku.appendChat
+import org.simplelive.danmaku.lines
+import uniffi.simple_live_ffi.ChatBatch
+import uniffi.simple_live_ffi.ChatDetail
+import uniffi.simple_live_ffi.ChatUpdate
 import org.simplelive.danmaku.OverlayLoad
 import org.simplelive.player.Phase
 
@@ -162,6 +167,41 @@ class MobileFlowTest {
             inst.runOnMainSync {
                 session.configureMessages(original)
                 if (session.enabled != enabled) session.toggleDanmaku()
+            }
+        }
+    }
+
+    @Test fun pinnedTranscriptAndHuyaPriceReachCardsAndExpireWithoutMoreRows() {
+        inRoom { host, _ ->
+            val ui = MobileUi(host)
+            var sequence = 0L
+            val lines = mutableStateOf(emptyList<ChatLine>())
+            fun send(vararg rows: ChatDetail) {
+                val now = System.currentTimeMillis() / 1000
+                val update = ChatUpdate(ChatBatch(emptyList(), 0), false, 1, rows.toList())
+                val batch = update.lines(SystemClock.uptimeMillis(), now) { ++sequence }
+                inst.runOnMainSync { lines.value = lines.value.appendChat(batch, now) }
+            }
+            try {
+                ui.show { PlayerPaidCards(activePaid(lines.value)) }
+                ui.waitUntil("置顶卡片宿主窗口未激活") { ui.activeWindowPackage() == context.packageName }
+                val now = System.currentTimeMillis() / 1000
+                val placeholder = ChatDetail.Pinned("007", "访客", "语音待转写", null, now, now + 30, -1, -2, true)
+                send(placeholder, ChatDetail.Pinned("008", "用户", "仅历史", null, now, null, -1, -2, false))
+                assertEquals(listOf("007", "008"), lines.value.mapNotNull { it.superChat?.messageId })
+                assertEquals(now + 30, lines.value.first { it.superChat?.messageId == "007" }.superChat?.endTime)
+                ui.waitForContaining("语音待转写")
+                assertFalse(ui.hasContaining("仅历史"))
+                send(placeholder.copy(text = "转写完成", priceLabel = "¥1.25", placeholder = false))
+                ui.waitForContaining("转写完成")
+                ui.waitForContaining("¥1.25")
+                val deadline = System.currentTimeMillis() / 1000 + 5
+                send(ChatDetail.Pinned("42", "观众", "头条正文", "1.5虎牙币", now, deadline, -1, -2, false))
+                ui.waitForContaining("头条正文")
+                ui.waitForContaining("1.5虎牙币")
+                ui.waitGoneContaining("头条正文")
+            } finally {
+                ui.close()
             }
         }
     }

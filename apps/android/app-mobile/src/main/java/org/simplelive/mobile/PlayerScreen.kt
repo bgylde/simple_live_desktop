@@ -131,7 +131,7 @@ internal fun PlayerScreen(
             hinge.start - top - if (immersive) 0.dp else 52.dp
         } else minOf(width * 9 / 16, height * .46f)
         val sc = immersive && session.options.showPlayerSc && session.messageSettings.superChats &&
-            (session.room == null || session.room?.site == "bilibili")
+            session.supportsPinned
         val chat = panel || (portrait && (messages == PortraitMessages.CHAT || menu == RoomMenu.CHAT))
         val showSc = sc && (!portrait || messages != PortraitMessages.OFF)
         val hideScrolling = portrait && (messages != PortraitMessages.SCROLL || !controls || menu == RoomMenu.CHAT)

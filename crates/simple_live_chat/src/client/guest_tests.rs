@@ -75,6 +75,9 @@ async fn huya_waits_for_registration_then_pulses_and_receives() {
         let (chat, events, cancel) = Chat::channel();
         let task = tokio::spawn(until_cancelled(cancel, async move {
             open_huya(&mut ws, vec![0, 1]).await.unwrap();
+            let mut recovery = Recovery::with_loader(|_| panic!("无 lp 时不应请求头条面板"));
+            recovery.huya(None);
+            assert!(recovery.headlines.is_none());
             events.state.send_replace(State::Connected);
             let error = push_loop(
                 &mut ws,
@@ -83,6 +86,7 @@ async fn huya_waits_for_registration_then_pulses_and_receives() {
                 Duration::from_millis(100),
                 Message::binary(huya::HEARTBEAT),
                 &mut Activity::new(),
+                &mut recovery,
             )
             .await;
             panic!("连接提前关闭 {error}");
@@ -119,6 +123,77 @@ async fn huya_waits_for_registration_then_pulses_and_receives() {
             }
             tokio::task::yield_now().await;
         }
+        drop(chat);
+        task.await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn huya_headlines_share_the_registered_push_loop_and_expire_while_idle() {
+    use crate::huya::headline::tests::{push_frame, snapshot};
+    timeout(Duration::from_secs(2), async {
+        let (mut ws, mut peer) = pair().await;
+        let (chat, events, cancel) = Chat::channel();
+        let task = tokio::spawn(until_cancelled(cancel, async move {
+            let mut recovery = Recovery::with_loader(|query| {
+                Box::pin(async move {
+                    assert!(matches!(query, pinned::Query::Headline(_)));
+                    Ok(snapshot())
+                })
+            });
+            open_huya(&mut ws, huya::join([123, 111, 222]).unwrap())
+                .await
+                .unwrap();
+            recovery.huya(Some(42));
+            let error = listen_push(
+                &mut ws,
+                &events,
+                &Push::Huya,
+                &mut Activity::new(),
+                &mut recovery,
+            )
+            .await;
+            panic!("意外关闭 {error}");
+        }));
+        assert_eq!(
+            peer.next().await.unwrap().unwrap(),
+            Message::binary(huya::join([123, 111, 222]).unwrap())
+        );
+        peer.send(Message::binary(vec![0, 2, 0x1d, 0, 0, 1, 0x0c]))
+            .await
+            .unwrap();
+        let mut board = huya::headline::Headlines::new(42).unwrap();
+        assert_eq!(
+            peer.next().await.unwrap().unwrap(),
+            Message::binary(board.subscription())
+        );
+        for packet in [
+            push_frame(7, b"live:42", 0),
+            push_frame(7, b"live:123", 1),
+            push_frame(7, b"live:42", 1),
+            push_frame(22, b"live:42", 2),
+        ] {
+            peer.send(Message::binary(packet)).await.unwrap();
+        }
+        let mut cards = Vec::new();
+        loop {
+            match chat.try_recv() {
+                Some(crate::Message::Pinned(card)) => cards.push(card),
+                Some(crate::Message::Popularity(12)) => break,
+                Some(other) => panic!("{other:?}"),
+                None => tokio::task::yield_now().await,
+            }
+        }
+        assert_eq!(cards.len(), 3);
+        assert_eq!(cards[0].text, "面板");
+        assert_eq!(cards[0].amount.label(), "1.5虎牙币");
+        assert_ne!(cards[1].id, cards[2].id);
+        assert_eq!(cards[1].text, cards[2].text);
+        let deadline = cards[0].end_time.unwrap();
+        assert!(cards[0].active(deadline - 1));
+        assert!(!cards[0].active(deadline));
         drop(chat);
         task.await.unwrap();
     })
@@ -168,9 +243,16 @@ fn observe(site: &dyn LiveSite, target: fn(u64) -> Target, index: usize) {
     let rt = Builder::new_current_thread().enable_all().build().unwrap();
     rt.block_on(async {
         let http = public_client().unwrap();
+        let mut recovery = Recovery::new(Some(http.clone()));
         let (mut ws, mut feed) = timeout(
             OPEN,
-            connect(&http, &mut target, &events, &mut BiliHosts::default()),
+            connect(
+                &http,
+                &mut target,
+                &events,
+                &mut BiliHosts::default(),
+                &mut recovery,
+            ),
         )
         .await
         .expect("握手超时")
@@ -179,7 +261,9 @@ fn observe(site: &dyn LiveSite, target: fn(u64) -> Target, index: usize) {
             let mut activity = Activity::new();
             match &mut feed {
                 Feed::Bilibili(decoder) => listen(&mut ws, decoder, &events, &mut activity).await,
-                Feed::Push(site) => listen_push(&mut ws, &events, site, &mut activity).await,
+                Feed::Push(site) => {
+                    listen_push(&mut ws, &events, site, &mut activity, &mut recovery).await
+                }
             }
         };
         if let Ok(error) = timeout(Duration::from_secs(4), observation).await {
@@ -194,7 +278,7 @@ fn observe(site: &dyn LiveSite, target: fn(u64) -> Target, index: usize) {
         match message {
             crate::Message::Danmaku { .. } => normal += 1,
             crate::Message::Popularity(_) => popularity += 1,
-            crate::Message::SuperChat { .. } => paid += 1,
+            crate::Message::SuperChat { .. } | crate::Message::Pinned(_) => paid += 1,
         }
     }
     eprintln!(
@@ -216,11 +300,21 @@ fn public_huya_messages() {
             let (playback, interaction) = Huya
                 .start_with_interaction(&id.to_string(), &AtomicBool::new(false))
                 .unwrap();
-            let Some(simple_live_sites::Interaction::Huya(channel)) = interaction else {
-                panic!("本次播放缺少虎牙互动频道")
+            let (channel, presenter) = match interaction {
+                Some(simple_live_sites::Interaction::Huya(channel)) => (channel, None),
+                Some(simple_live_sites::Interaction::HuyaWithPresenter { channel, presenter }) => {
+                    (channel, Some(presenter))
+                }
+                _ => panic!("本次播放缺少虎牙互动频道"),
             };
             assert!(playback.room.id == id.to_string() && !playback.sources.is_empty());
-            Target::Huya(id, Some(huya::join(channel).unwrap()))
+            Target::Huya(
+                id,
+                Some(huya::Registration {
+                    packet: huya::join(channel).unwrap(),
+                    presenter,
+                }),
+            )
         },
         0,
     )
@@ -363,7 +457,7 @@ async fn observe_bili(
         match message {
             crate::Message::Danmaku { .. } => normal += 1,
             crate::Message::Popularity(_) => popularity += 1,
-            crate::Message::SuperChat { .. } => paid += 1,
+            crate::Message::SuperChat { .. } | crate::Message::Pinned(_) => paid += 1,
         }
     }
     eprintln!(

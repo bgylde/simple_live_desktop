@@ -159,6 +159,7 @@ internal class RoomSession(
         private set
     val displayAspect get() = videoAspect.takeIf { it > 0f } ?: (16f / 9)
     var serviceChanged: (() -> Unit)? = null
+    val supportsPinned get() = room == null || room?.site in setOf("bilibili", "douyu", "huya")
     val title get() = room?.let { it.title.ifBlank { it.name } } ?: "本地测试 · ${sample?.uppercase()}"
     val playing get() = phase == Phase.PLAYING
 
@@ -424,16 +425,6 @@ internal class RoomSession(
             return
         }
         val overlay = view.overlay
-        if (!boundChat) {
-            overlay.setPlaying(false)
-            val ticket = entry?.ticket
-            when {
-                sample != null -> overlay.showDemo(5)
-                ticket != null -> overlay.showChat(ticket)
-                else -> return
-            }
-            boundChat = true
-        }
         if (showChat && listener == null) {
             val receive: (List<ChatLine>) -> Unit = { batch ->
                 if (showChat && !pip && !background && !closed)
@@ -444,6 +435,16 @@ internal class RoomSession(
         } else if (!showChat && listener != null) {
             listener = null
             overlay.setChatListener(null)
+        }
+        if (!boundChat) {
+            overlay.setPlaying(false)
+            val ticket = entry?.ticket
+            when {
+                sample != null -> overlay.showDemo(5)
+                ticket != null -> overlay.showChat(ticket)
+                else -> return
+            }
+            boundChat = true
         }
         overlay.followPlayback(phase)
         updatePower()

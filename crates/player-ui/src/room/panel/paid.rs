@@ -93,10 +93,12 @@ struct Entry {
     #[cfg(feature = "client")]
     id: Option<u64>,
     #[cfg(feature = "client")]
+    pinned_id: Option<String>,
+    #[cfg(feature = "client")]
     start: u64,
     #[cfg(feature = "client")]
     avatar: Option<simple_live_chat::NoticeAvatar>,
-    end: u64,
+    end: Option<u64>,
     user: SharedString,
     price: SharedString,
     sent: SharedString,
@@ -163,7 +165,7 @@ impl Notices {
         self.now = stamp;
         let before = self.len();
         if self.expire {
-            self.entries.retain(|e| e.end > now);
+            self.entries.retain(|e| e.end.is_none_or(|end| end > now));
         }
         if before != self.len() {
             self.heading.take();
@@ -177,7 +179,9 @@ impl Notices {
         if refresh {
             self.countdown_at = stamp;
             for entry in &mut self.entries {
-                entry.remaining = stamp.map(|t| countdown(entry.end.saturating_sub(t)));
+                entry.remaining = stamp
+                    .zip(entry.end)
+                    .map(|(t, end)| countdown(end.saturating_sub(t)));
             }
         }
         before != self.len() || (refresh && shown)
@@ -334,9 +338,67 @@ impl Notices {
         }
     }
 
+    fn merge_pinned(&mut self, card: simple_live_chat::PinnedMessage, now: u64) {
+        if self.expire && card.end_time.is_some_and(|end| end <= now) {
+            return;
+        }
+        let remaining = self
+            .expire
+            .then_some(now)
+            .zip(card.end_time)
+            .map(|(now, end)| countdown(end - now));
+        let price = card.amount.price_label().unwrap_or_default().into();
+        if let Some(id) = &card.id
+            && let Some(entry) = self
+                .entries
+                .iter_mut()
+                .find(|entry| entry.pinned_id.as_ref() == Some(id))
+        {
+            if !card.placeholder {
+                entry.user = card.user.into();
+                entry.text = card.text.into();
+                entry.price = price;
+                entry.end = card.end_time;
+                entry.remaining = remaining;
+            }
+            return;
+        }
+        let index = self
+            .entries
+            .partition_point(|entry| entry.start > card.display_from);
+        if index >= 60 {
+            return;
+        }
+        self.serial += 1;
+        self.entries.insert(
+            index,
+            Entry {
+                key: self.serial,
+                id: None,
+                pinned_id: card.id,
+                avatar: None,
+                start: card.display_from,
+                end: card.end_time,
+                user: card.user.into(),
+                price,
+                sent: SharedString::default(),
+                remaining,
+                text: card.text.into(),
+                header: Band::new(card.color),
+                body: Band::new(card.bottom_color),
+            },
+        );
+        self.entries.truncate(60);
+        self.heading.take();
+    }
+
     fn merge(&mut self, events: Vec<Message>, now: u64) {
         self.tick(now);
         for message in events {
+            if let Message::Pinned(card) = message {
+                self.merge_pinned(card, now);
+                continue;
+            }
             let Message::SuperChat {
                 id,
                 avatar,
@@ -359,7 +421,7 @@ impl Notices {
                 (Some(a), Some(b)) => a == b,
                 _ => {
                     e.start == start_time
-                        && e.end == end_time
+                        && e.end == Some(end_time)
                         && e.user.as_str() == user
                         && e.price.as_str() == amount
                         && e.text.as_str() == text
@@ -389,7 +451,8 @@ impl Notices {
                         id,
                         avatar,
                         start: start_time,
-                        end: end_time,
+                        pinned_id: None,
+                        end: Some(end_time),
                         user: user.into(),
                         price: amount.into(),
                         sent: sent_at(start_time),
@@ -420,6 +483,44 @@ mod tests {
             color: 0xfff1bf,
             bottom_color: 0x185198,
         }
+    }
+
+    #[test]
+    fn pinned_cards_update_in_place_and_untimed_history_has_no_countdown() {
+        use simple_live_chat::{PinnedAmount, PinnedMessage};
+        let mut list = Notices {
+            expire: true,
+            ..Default::default()
+        };
+        let mut card = PinnedMessage {
+            id: Some("007".into()),
+            user: "访客".into(),
+            text: "语音".into(),
+            amount: PinnedAmount::DouyuCents(None),
+            placeholder: true,
+            display_from: 100,
+            end_time: None,
+            color: 0xaabbcc,
+            bottom_color: 0x123456,
+        };
+        list.merge(vec![Message::Pinned(card.clone())], 100);
+        let key = list.key(0).unwrap();
+        assert!(list.entries[0].price.is_empty() && list.entries[0].remaining.is_none());
+        card.placeholder = false;
+        card.text = "正文".into();
+        card.amount = PinnedAmount::DouyuCents(Some(125));
+        list.merge(vec![Message::Pinned(card.clone())], 101);
+        assert_eq!(list.content(key).unwrap().1.as_ref(), "正文");
+        assert_eq!(list.entries[0].price.as_ref(), "¥1.25");
+        card.id = Some("7".into());
+        card.amount = PinnedAmount::HuyaHundredths(Some(150));
+        card.end_time = Some(125);
+        list.merge(vec![Message::Pinned(card)], 105);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list.entries[0].price.as_ref(), "1.5虎牙币");
+        assert!(list.tick_at(125, false));
+        assert_eq!(list.key(0), Some(key));
+        assert!(list.entries[0].remaining.is_none());
     }
 
     #[test]

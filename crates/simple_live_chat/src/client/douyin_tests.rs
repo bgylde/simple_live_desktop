@@ -44,7 +44,14 @@ async fn upgrade_heartbeat_delivery_ack_and_cancel() {
         let (chat, events, cancel) = Chat::channel();
         let task = tokio::spawn(until_cancelled(cancel, async move {
             open_douyin(&mut ws, &events).await.unwrap();
-            let error = listen_push(&mut ws, &events, &Push::Douyin, &mut Activity::new()).await;
+            let error = listen_push(
+                &mut ws,
+                &events,
+                &Push::Douyin,
+                &mut Activity::new(),
+                &mut Recovery::default(),
+            )
+            .await;
             panic!("连接意外退出 {error}");
         }));
         let pulse = peer.next().await.unwrap().unwrap();
@@ -95,6 +102,7 @@ async fn silent_peer_gets_periodic_pulse_then_times_out() {
             Duration::from_millis(100),
             Message::Binary(douyin::HEARTBEAT.into()),
             &mut Activity::new(),
+            &mut Recovery::default(),
         )
         .await;
         assert_eq!(error, Error::Timeout);

@@ -6,10 +6,12 @@ import UIKit
 
 public struct SuperChatInfo: Equatable, Sendable {
     public let messageId: String?
-    public let price: Int32
-    public let startTime: Int64
-    public let endTime: Int64
+    public let price: Int32?
+    public let priceLabel: String?
+    public let displayFrom: Int64
+    public let endTime: Int64?
     public let bottomColor: Int32
+    public let placeholder: Bool
 }
 
 public struct ChatLine: Identifiable, Equatable, Sendable {
@@ -127,6 +129,7 @@ public enum OverlayLoadLevel: String, Sendable {
 @Observable
 public final class DanmakuOverlayController {
     public static let maxChatHistory = 300
+    private static let maxUntimedPinnedHistory = 20
 
     public private(set) var lines: [ChatLine] = []
     public private(set) var normalMessages: [ChatLine] = []
@@ -158,6 +161,7 @@ public final class DanmakuOverlayController {
     private var chatCancelFlag: CancelFlag?
     private var pendingChatRows: [ChatLine] = []
     private var chatFlushTask: Task<Void, Never>?
+    private var chatExpiryTask: Task<Void, Never>?
     private var lastChatFlushTime: Double = 0
     private var layout: OverlayLayout?
     private var batchId: Int64 = 0
@@ -290,6 +294,7 @@ public final class DanmakuOverlayController {
 
     public func start(ticket: PlaybackTicket) {
         stop()
+        refreshChatCollections()
         do {
             let chat = try ticket.chat()
             self.reader = chat
@@ -352,6 +357,8 @@ public final class DanmakuOverlayController {
         chatFlushTask?.cancel()
         chatFlushTask = nil
         pendingChatRows.removeAll()
+        chatExpiryTask?.cancel()
+        chatExpiryTask = nil
         chatCancelFlag?.cancel()
         chatCancelFlag = nil
         douyuTransport?.cancel()
@@ -368,6 +375,8 @@ public final class DanmakuOverlayController {
     public func resetHistory() {
         chatFlushTask?.cancel()
         chatFlushTask = nil
+        chatExpiryTask?.cancel()
+        chatExpiryTask = nil
         pendingChatRows.removeAll()
         lines.removeAll()
         normalMessages.removeAll()
@@ -473,11 +482,49 @@ public final class DanmakuOverlayController {
                         superChat: SuperChatInfo(
                             messageId: messageId,
                             price: price,
-                            startTime: startTime,
+                            priceLabel: "¥\(price)",
+                            displayFrom: startTime,
                             endTime: endTime,
-                            bottomColor: bottomColor
+                            bottomColor: bottomColor,
+                            placeholder: false
                         )
                     ))
+                case .pinned(let messageId, let user, let text, let priceLabel, let displayFrom, let endTime, let color, let bottomColor, let placeholder):
+                    let existing = messageId.flatMap { id in
+                        appended.last { $0.superChat?.messageId == id }
+                            ?? pendingChatRows.last { $0.superChat?.messageId == id }
+                            ?? lines.first { $0.superChat?.messageId == id }
+                    }
+                    let info = SuperChatInfo(
+                        messageId: messageId,
+                        price: nil,
+                        priceLabel: priceLabel,
+                        displayFrom: displayFrom,
+                        endTime: endTime,
+                        bottomColor: bottomColor,
+                        placeholder: placeholder
+                    )
+                    if let existing {
+                        guard existing.superChat?.placeholder == true, !placeholder else { continue }
+                        appended.append(ChatLine(
+                            sequence: existing.sequence,
+                            user: user,
+                            text: text,
+                            color: color,
+                            receivedAtUptimeMs: existing.receivedAtUptimeMs,
+                            superChat: info
+                        ))
+                    } else {
+                        sequence += 1
+                        appended.append(ChatLine(
+                            sequence: sequence,
+                            user: user,
+                            text: text,
+                            color: color,
+                            receivedAtUptimeMs: uptimeMs,
+                            superChat: info
+                        ))
+                    }
                 }
             }
             if !appended.isEmpty {
@@ -508,23 +555,65 @@ public final class DanmakuOverlayController {
         lastChatFlushTime = CACurrentMediaTime()
         guard !pendingChatRows.isEmpty else { return }
 
-        lines.append(contentsOf: pendingChatRows)
+        var combined = lines
+        for incoming in pendingChatRows {
+            guard let id = incoming.superChat?.messageId else {
+                combined.append(incoming)
+                continue
+            }
+            guard let index = combined.firstIndex(where: { $0.superChat?.messageId == id }) else {
+                combined.append(incoming)
+                continue
+            }
+            guard combined[index].superChat?.placeholder == true,
+                  incoming.superChat?.placeholder == false else {
+                continue
+            }
+            combined[index] = incoming
+        }
+        lines = combined
         pendingChatRows.removeAll(keepingCapacity: true)
+        refreshChatCollections()
+    }
 
+    private func refreshChatCollections() {
         let now = Int64(Date().timeIntervalSince1970)
         var currentActiveSC = lines.filter { ($0.superChat?.endTime ?? 0) > now }
+        let untimedPinned = lines.filter { line in
+            guard let info = line.superChat else { return false }
+            return info.price == nil && info.endTime == nil
+        }
         var normals = lines.filter { $0.superChat == nil }
 
         if lines.count > Self.maxChatHistory {
-            let keepNormalCount = max(0, Self.maxChatHistory - currentActiveSC.count)
+            let historyCapacity = max(0, Self.maxChatHistory - currentActiveSC.count)
+            let keepUntimedCount = min(Self.maxUntimedPinnedHistory, min(historyCapacity, untimedPinned.count))
+            let keptUntimed = Array(untimedPinned.suffix(keepUntimedCount))
+            let keepNormalCount = max(0, historyCapacity - keptUntimed.count)
             if normals.count > keepNormalCount {
                 normals = Array(normals.suffix(keepNormalCount))
             }
-            lines = (currentActiveSC + normals).sorted { $0.sequence < $1.sequence }
+            lines = (currentActiveSC + keptUntimed + normals).sorted { $0.sequence < $1.sequence }
             currentActiveSC = lines.filter { ($0.superChat?.endTime ?? 0) > now }
         }
-        normalMessages = normals
+        normalMessages = lines.filter { $0.superChat == nil }
         activeSuperChats = currentActiveSC.reversed()
+        scheduleChatExpiry(now: now)
+    }
+
+    private func scheduleChatExpiry(now: Int64) {
+        chatExpiryTask?.cancel()
+        chatExpiryTask = nil
+        guard let deadline = lines.compactMap({ $0.superChat?.endTime })
+            .filter({ $0 > now })
+            .min() else { return }
+
+        let delay = UInt64(min(deadline - now, 86_400)) * 1_000_000_000
+        chatExpiryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: delay)
+            guard let self, !Task.isCancelled else { return }
+            self.refreshChatCollections()
+        }
     }
 
     func ingestOverlayItems(_ items: [ChatItem]) {

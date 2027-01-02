@@ -141,8 +141,11 @@ export interface ChatDetailRow {
   messageId?: string | null;
   text?: string;
   price?: number;
+  priceLabel?: string | null;
+  placeholder?: boolean;
+  displayFrom?: number;
   startTime?: number;
-  endTime?: number;
+  endTime?: number | null;
   color?: number;
   bottomColor?: number;
 }

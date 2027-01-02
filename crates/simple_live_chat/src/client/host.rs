@@ -21,12 +21,13 @@ pub struct DouyuHost {
 }
 
 pub(crate) struct Channel {
+    pub(super) recover: bool,
     attempt: i64,
     actions: mpsc::SyncSender<Action>,
     incoming: inbox::Receiver<(i64, Frame)>,
 }
 
-pub(crate) fn pair() -> (DouyuHost, Channel) {
+pub(crate) fn pair(recover: bool) -> (DouyuHost, Channel) {
     // 允许连续写入打开、注册、加入分组、心跳、关闭。传输层故障时禁止无限堆积。
     let (actions, commands) = mpsc::sync_channel(8);
     // 读入最多四个完整二进制消息，每个不超过 1 MiB。阻塞宿主读取线程实施背压。
@@ -37,6 +38,7 @@ pub(crate) fn pair() -> (DouyuHost, Channel) {
             incoming: input,
         },
         Channel {
+            recover,
             attempt: 0,
             actions,
             incoming,
@@ -85,7 +87,12 @@ impl DouyuHost {
 }
 
 impl Channel {
-    pub(crate) async fn run(mut self, room: u64, events: &Events) -> Result<(), Error> {
+    pub(super) async fn run(
+        mut self,
+        room: u64,
+        events: &Events,
+        mut recovery: super::Recovery,
+    ) -> Result<(), Error> {
         let mut attempts = 0;
         loop {
             self.attempt = self.attempt.checked_add(1).ok_or(Error::Unavailable)?;
@@ -94,20 +101,26 @@ impl Channel {
                 if self.read().await?.is_some() {
                     return Err(Error::Protocol);
                 }
-                super::open_douyu(&mut self, room, events).await
+                super::open_douyu(&mut self, room, events, &mut recovery).await
             };
             let (error, stable) = match timeout(OPEN, opening).await {
                 Ok(Ok(())) => {
                     events.set_state(State::Connected);
                     let mut activity = Activity::new();
-                    let error =
-                        super::listen_push(&mut self, events, &Push::Douyu(room), &mut activity)
-                            .await;
+                    let error = super::listen_push(
+                        &mut self,
+                        events,
+                        &Push::Douyu(room),
+                        &mut activity,
+                        &mut recovery,
+                    )
+                    .await;
                     (error, activity.stable)
                 }
                 Ok(Err(error)) => (error, false),
                 Err(_) => (Error::Timeout, false),
             };
+            recovery.disconnect();
             self.command(Action::Close(self.attempt))?;
             super::retry_push(events, &mut attempts, error, stable).await?;
         }

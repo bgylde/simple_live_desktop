@@ -45,7 +45,7 @@ internal fun activePaid(lines: List<ChatLine>): List<ChatLine> {
     var expiredThrough by remember { mutableLongStateOf(0) }
     val now = maxOf(expiredThrough, System.currentTimeMillis() / 1000)
     val pinned = lines.filter { (it.superChat?.endTime ?: 0L) > now }.asReversed()
-    val deadline = pinned.minOfOrNull { checkNotNull(it.superChat).endTime }
+    val deadline = pinned.minOfOrNull { checkNotNull(it.superChat?.endTime) }
     // 普通聊天持续到达时也只按最近截止时间唤醒，不启动逐秒或逐帧的倒计时。
     LaunchedEffect(deadline) {
         if (deadline != null) {
@@ -190,14 +190,14 @@ private fun PaidCard(line: ChatLine, modifier: Modifier, onClick: () -> Unit) {
             .padding(horizontal = 14.dp, vertical = 10.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Default.Star, contentDescription = "付费留言", tint = chatAccent,
+            Icon(Icons.Default.Star, contentDescription = "置顶留言", tint = chatAccent,
                 modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
             Text(line.user.ifBlank { "访客" }, color = chatText, fontSize = 14.sp,
                 fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f))
             Spacer(Modifier.width(8.dp))
-            Text("¥${paid.price}", color = chatAccent, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            paid.priceLabel?.let { Text(it, color = chatAccent, fontSize = 15.sp, fontWeight = FontWeight.Bold) }
         }
         Spacer(Modifier.height(4.dp))
         Text(line.text, color = chatText, fontSize = 15.sp, lineHeight = 21.sp,
@@ -210,7 +210,7 @@ private fun PaidDialog(line: ChatLine, dismiss: () -> Unit) {
     val chatAccent = MaterialTheme.colorScheme.primary
     AlertDialog(
         onDismissRequest = dismiss,
-        title = { Text("${line.user}　¥${checkNotNull(line.superChat).price}", color = chatAccent, maxLines = 2,
+        title = { Text(listOfNotNull(line.user, line.superChat?.priceLabel).joinToString("　"), color = chatAccent, maxLines = 2,
             overflow = TextOverflow.Ellipsis) },
         text = { Text(line.text, color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.verticalScroll(rememberScrollState())) },

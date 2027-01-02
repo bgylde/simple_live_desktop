@@ -44,6 +44,20 @@ impl Huya {
     pub fn with_session(session: AccountSession) -> HuyaAuth {
         HuyaAuth(session)
     }
+
+    /// 同一次房间查询返回普通弹幕注册参数和可选的头条主播 UID。
+    /// 频道使用 YY 号，只有 lp 可用于 live 分组和头条面板请求。
+    pub fn chat_channel(room: &str, cancel: &AtomicBool) -> SiteResult<([u64; 3], Option<u64>)> {
+        let id = positive(room)?;
+        let doc = page(room, None, cancel)?;
+        http::check(cancel)?;
+        let profile = variable(&doc, "var TT_PROFILE_INFO")?;
+        if required(&profile["profileRoom"])? != id {
+            return Err(SiteError::NotFound);
+        }
+        let stream = streaming(&doc, &variable(&doc, "var TT_ROOM_DATA")?, id)?;
+        channel(&profile, &stream).ok_or(SiteError::Malformed)
+    }
 }
 
 impl HuyaAuth {
@@ -323,28 +337,25 @@ fn streaming(doc: &str, data: &Value, id: u64) -> SiteResult<Value> {
 
 /// 供弹幕连接独立调用，仅返回公开的 yyid、频道和子频道，避免暴露接口响应与播放地址。
 pub fn huya_channel(room: &str, cancel: &AtomicBool) -> SiteResult<[u64; 3]> {
-    let id = positive(room)?;
-    let doc = page(room, None, cancel)?;
-    let profile = variable(&doc, "var TT_PROFILE_INFO")?;
-    if required(&profile["profileRoom"])? != id {
-        return Err(SiteError::NotFound);
-    }
-    let stream = streaming(&doc, &variable(&doc, "var TT_ROOM_DATA")?, id)?;
-    channel(&profile, &stream).ok_or(SiteError::Malformed)
+    Huya::chat_channel(room, cancel).map(|(ids, _)| ids)
 }
 
-fn channel(profile: &Value, stream: &Value) -> Option<[u64; 3]> {
-    let presenter = required(&profile["yyid"]).ok()?;
+fn channel(profile: &Value, stream: &Value) -> Option<([u64; 3], Option<u64>)> {
+    let yyid = required(&profile["yyid"]).ok()?;
+    let presenter = required(&profile["lp"])
+        .ok()
+        .filter(|&id| id <= i64::MAX as u64);
     stream["data"][0]["gameStreamInfoList"]
         .as_array()?
         .iter()
         .take(16)
         .find_map(|line| {
-            Some([
-                presenter,
+            let ids = [
+                yyid,
                 required(&line["lChannelId"]).ok()?,
                 required(&line["lSubChannelId"]).ok()?,
-            ])
+            ];
+            Some((ids, presenter))
         })
 }
 
@@ -379,7 +390,13 @@ fn initial(doc: &str, requested: &str) -> SiteResult<(crate::Playback, Option<In
         sources,
     };
     // 频道和线路取自同一场次。缺少频道时仍能播放视频。
-    Ok((playback, channel(&profile, &data).map(Interaction::Huya)))
+    Ok((
+        playback,
+        channel(&profile, &data).map(|(channel, presenter)| match presenter {
+            Some(presenter) => Interaction::HuyaWithPresenter { channel, presenter },
+            None => Interaction::Huya(channel),
+        }),
+    ))
 }
 
 impl LiveSite for Huya {

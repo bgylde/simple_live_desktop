@@ -320,7 +320,7 @@ mod tests {
                 match chat.try_recv() {
                     Some(Message::Danmaku { .. }) => comments += 1,
                     Some(Message::Popularity(_)) => popularity += 1,
-                    Some(Message::SuperChat { .. }) => {}
+                    Some(Message::SuperChat { .. } | Message::Pinned(_)) => {}
                     None => break,
                 }
             }

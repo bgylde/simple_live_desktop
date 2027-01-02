@@ -22,15 +22,17 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /** 只访问目标应用当前活动窗口，不输出页面树、控件值和输入内容。 */
-internal class MobileUi {
+internal class MobileUi(private val existingHost: ComponentActivity? = null) {
     private val inst = InstrumentationRegistry.getInstrumentation()
     private val context = inst.targetContext
     private var host: ComponentActivity? = null
 
     fun show(content: @Composable () -> Unit): ComponentActivity {
         check(host == null)
-        val intent = Intent(context, ComponentActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        val activity = inst.startActivitySync(intent) as ComponentActivity
+        val activity = existingHost ?: run {
+            val intent = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            inst.startActivitySync(intent) as ComponentActivity
+        }
         host = activity
         inst.runOnMainSync {
             activity.setContent {
@@ -48,9 +50,12 @@ internal class MobileUi {
     fun close() {
         val activity = host ?: return
         host = null
+        if (activity === existingHost) return
         inst.runOnMainSync { activity.finish() }
         waitUntil("空白宿主未释放") { activity.isDestroyed }
     }
+
+    fun activeWindowPackage(): String? = inst.uiAutomation.rootInActiveWindow?.packageName?.toString()
 
     fun waitUntil(reason: String, condition: () -> Boolean) {
         val end = SystemClock.uptimeMillis() + 10_000L
@@ -79,7 +84,13 @@ internal class MobileUi {
         it.text?.toString() == label || it.contentDescription?.toString() == label
     }
 
+    private fun targetContaining(label: String) = find {
+        it.text?.toString()?.contains(label) == true || it.contentDescription?.toString()?.contains(label) == true
+    }
+
     fun has(label: String) = target(label) != null
+
+    fun hasContaining(label: String) = targetContaining(label) != null
 
     /** Compose 文字节点自身可能可用，但其父按钮已禁用。 */
     fun enabled(label: String): Boolean {
@@ -95,6 +106,15 @@ internal class MobileUi {
         var found: AccessibilityNodeInfo? = null
         waitUntil("未找到目标控件") {
             found = target(label)
+            found != null
+        }
+        return checkNotNull(found)
+    }
+
+    fun waitForContaining(label: String): AccessibilityNodeInfo {
+        var found: AccessibilityNodeInfo? = null
+        waitUntil("未找到包含目标文字的控件") {
+            found = targetContaining(label)
             found != null
         }
         return checkNotNull(found)
@@ -127,7 +147,10 @@ internal class MobileUi {
     }
 
     fun tap(label: String, waitForIdle: Boolean = true) = activate(label, ACTION_CLICK, waitForIdle)
+
     fun longPress(label: String) = activate(label, ACTION_LONG_CLICK)
+
+    fun waitGoneContaining(label: String) = waitUntil("包含目标文字的控件仍然可见") { targetContaining(label) == null }
 
     fun input(value: String) {
         val args = Bundle().apply {

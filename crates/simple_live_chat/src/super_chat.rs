@@ -1,4 +1,5 @@
 //! B 站进房时的一次性匿名快照。与弹幕连接没有共享队列、状态或重连计数。
+pub(crate) mod pinned;
 use crate::{Error, Message, client, protocol, room_number};
 use serde_json::Value;
 use std::{

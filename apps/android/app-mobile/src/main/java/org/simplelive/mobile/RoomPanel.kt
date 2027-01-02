@@ -178,7 +178,7 @@ private enum class PanelTab(val label: String) { CHAT("聊天"), SC("SC"), FAVOR
 @Composable
 internal fun RoomPanel(session: RoomSession, modifier: Modifier, menu: (RoomMenu) -> Unit) {
     val tabs = remember(session.room?.site) {
-        PanelTab.entries.filter { it != PanelTab.SC || session.room?.site == "bilibili" || session.room == null }
+        PanelTab.entries.filter { it != PanelTab.SC || session.supportsPinned }
     }
     val pager = rememberPagerState { tabs.size }
     val scope = rememberCoroutineScope()
@@ -186,6 +186,7 @@ internal fun RoomPanel(session: RoomSession, modifier: Modifier, menu: (RoomMenu
         HorizontalDivider()
         HostProfile(session) { menu(RoomMenu.PROFILE) }
         val paid = activePaid(session.lines)
+        val history = session.lines.asReversed().filter { it.superChat?.let { sc -> sc.endTime == null } == true }
         TabRow(selectedTabIndex = pager.currentPage) {
             tabs.forEachIndexed { index, tab ->
                 Tab(selected = index == pager.currentPage, onClick = { scope.launch { pager.animateScrollToPage(index) } },
@@ -204,9 +205,9 @@ internal fun RoomPanel(session: RoomSession, modifier: Modifier, menu: (RoomMenu
                     }
                     if (session.messageSettings.messages || session.messageSettings.superChats) {
                         ChatPane(session.lines, paid, session.options.chat)
-                    } else EmptyPanel("已关闭聊天与付费留言")
+                    } else EmptyPanel("已关闭聊天与置顶留言")
                 }
-                PanelTab.SC -> PaidList(paid)
+                PanelTab.SC -> PaidList(paid + history)
                 PanelTab.FAVORITES -> FavoriteSwitcher(session.app, session.room, session::switchRoom, Modifier.fillMaxSize())
                 PanelTab.SETTINGS -> InRoomSettings(session, menu)
             }

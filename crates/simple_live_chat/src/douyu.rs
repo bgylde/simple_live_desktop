@@ -1,6 +1,8 @@
 //! 斗鱼公开房间的 STT 访客订阅与 chatmsg，参照 UWP DouyuDanmaku.cs。
 use crate::{Error, Message, protocol};
 
+pub(crate) mod voice;
+
 pub(super) fn registration(room: u64) -> [Vec<u8>; 3] {
     [
         packet(&format!("type@=loginreq/roomid@={room}/")),
@@ -37,6 +39,7 @@ pub(super) fn receive(
     input: &[u8],
     room: u64,
     registered: bool,
+    mut voices: Option<&mut voice::Voices>,
     mut emit: impl FnMut(Message),
 ) -> Result<Batch, Error> {
     let mut batch = Batch {
@@ -44,7 +47,9 @@ pub(super) fn receive(
         activity: false,
     };
     packets(input, |body| {
-        if let Some(message) = notification(body, room, &mut batch)? {
+        if let Some(message) =
+            notification(body, room, &mut batch, voices.as_deref_mut(), &mut emit)?
+        {
             emit(message);
         }
         Ok(())
@@ -101,7 +106,13 @@ fn unescape(value: &str, limit: usize) -> Option<String> {
     protocol::clean_chars(decoded, limit)
 }
 
-fn notification(body: &str, room: u64, batch: &mut Batch) -> Result<Option<Message>, Error> {
+fn notification(
+    body: &str,
+    room: u64,
+    batch: &mut Batch,
+    voices: Option<&mut voice::Voices>,
+    emit: &mut impl FnMut(Message),
+) -> Result<Option<Message>, Error> {
     let mut kind = "";
     let mut nick = "";
     let mut text = "";
@@ -126,7 +137,7 @@ fn notification(body: &str, room: u64, batch: &mut Batch) -> Result<Option<Messa
     if kind == "error" {
         return Err(Error::Denied);
     }
-    if kind == "chatmsg" && !same_room {
+    if matches!(kind, "chatmsg" | "voice_trlt" | "comm_chatmsg") && !same_room {
         return Ok(None);
     }
     if kind == "loginres" {
@@ -134,6 +145,13 @@ fn notification(body: &str, room: u64, batch: &mut Batch) -> Result<Option<Messa
     } else if batch.registered && !kind.is_empty() {
         // 心跳或广播也说明推送仍在工作。空包、跳过的坏包和重复注册不续期。
         batch.activity = true;
+        if matches!(kind, "comm_chatmsg" | "voice_trlt")
+            && let Some(voices) = voices
+        {
+            voices.push(room, body, crate::client::unix_time(), |card| {
+                emit(Message::Pinned(card))
+            });
+        }
     }
     // 保持 UWP 对缺少 dms 字段的机器人消息的过滤行为。
     if !batch.registered || kind != "chatmsg" || !dms {
@@ -189,7 +207,7 @@ mod tests {
         ]
         .concat();
         let mut received = Vec::new();
-        let state = receive(&batch, 2, false, |message| received.push(message)).unwrap();
+        let state = receive(&batch, 2, false, None, |message| received.push(message)).unwrap();
         assert!(state.registered && state.activity);
         assert_eq!(
             received,
@@ -216,7 +234,7 @@ mod tests {
     #[test]
     fn wrong_room_broadcast_cannot_keep_a_dead_subscription_alive() {
         let other = fixture("type@=chatmsg/rid@=7/dms@=1/nn@=模拟/txt@=消息/");
-        let batch = receive(&other, 8, true, |_| unreachable!()).unwrap();
+        let batch = receive(&other, 8, true, None, |_| unreachable!()).unwrap();
         assert!(!batch.activity);
     }
 
@@ -225,16 +243,16 @@ mod tests {
         let mut invalid_utf8 = fixture("type@=mrkl/");
         invalid_utf8[12] = 0xff;
         let skipped = [invalid_utf8, fixture("type@=loginres/"), fixture("")].concat();
-        let batch = receive(&skipped, 2, true, |_| unreachable!()).unwrap();
+        let batch = receive(&skipped, 2, true, None, |_| unreachable!()).unwrap();
         assert!(batch.registered && !batch.activity);
         let pulse = fixture("type@=mrkl/");
         assert!(
-            receive(&pulse, 2, true, |_| unreachable!())
+            receive(&pulse, 2, true, None, |_| unreachable!())
                 .unwrap()
                 .activity
         );
         assert!(
-            !receive(&pulse, 2, false, |_| unreachable!())
+            !receive(&pulse, 2, false, None, |_| unreachable!())
                 .unwrap()
                 .activity
         );
@@ -243,7 +261,7 @@ mod tests {
     #[test]
     fn explicit_denial_truncation_and_inconsistent_sizes() {
         assert_eq!(
-            receive(&fixture("type@=error/"), 2, false, |_| unreachable!()),
+            receive(&fixture("type@=error/"), 2, false, None, |_| unreachable!()),
             Err(Error::Denied)
         );
         let mut mismatch = fixture("type@=loginres/");
@@ -258,7 +276,7 @@ mod tests {
             packet("type@=loginres/"),
         ] {
             assert_eq!(
-                receive(&malformed, 2, false, |_| unreachable!()),
+                receive(&malformed, 2, false, None, |_| unreachable!()),
                 Err(Error::Protocol)
             );
         }

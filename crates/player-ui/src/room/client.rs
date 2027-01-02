@@ -171,6 +171,9 @@ impl PlayerHost {
                         Some(Chat::bilibili_auth(&station.room.id, auth))
                     }
                     ("bilibili", _) => Some(Chat::connect(&station.room.id)),
+                    ("huya", Some(Params::HuyaWithPresenter { channel, presenter })) => Some(
+                        Chat::huya_with_presenter(&station.room.id, *channel, Some(*presenter)),
+                    ),
                     ("huya", Some(Params::Huya(channel))) => {
                         Some(Chat::huya_channel(&station.room.id, *channel))
                     }
@@ -188,6 +191,7 @@ impl PlayerHost {
                     {
                         p.attach_notice_avatars(loader, cx);
                     }
+                    p.paid.enabled = matches!(station.room.site.as_str(), "douyu" | "huya");
                     p.set_station(badge, &station.room.anchor, station.room.online);
                     p.status = if chat.is_none() {
                         "当前房间未提供可用的公开互动入口"
@@ -469,7 +473,7 @@ impl Room {
         let drawer = visible && self.ui.drawer.as_ref().is_some_and(|d| d.chat());
         let interaction = sidebar && self.panel.read(cx).chat_tab();
         let p = self.station.as_mut().unwrap();
-        if p.snapshot.is_some() {
+        if self.panel.read(cx).paid.enabled {
             self.panel
                 .update(cx, |panel, cx| panel.tick_paid(sidebar, drawer, cx));
         }
@@ -517,7 +521,7 @@ impl Room {
                     heat = Some(n);
                     continue;
                 }
-                message @ Message::SuperChat { .. } => {
+                message @ (Message::SuperChat { .. } | Message::Pinned(_)) => {
                     p.interaction.paid += 1;
                     paid.push(message);
                     continue;

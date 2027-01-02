@@ -851,7 +851,7 @@ class OverlayDeviceTest {
         await { received.any { it.superChat != null } && received.any { it.superChat == null } }
         ui {
             val paid = checkNotNull(received.first { it.superChat != null }.superChat)
-            assertEquals(10L, paid.endTime - paid.startTime)
+            assertEquals(10L, checkNotNull(paid.endTime) - paid.startTime)
             assertEquals(0, activeCount)
             assertFalse(frameScheduled)
             configure(DanmakuStyle())

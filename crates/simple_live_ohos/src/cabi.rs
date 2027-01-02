@@ -327,6 +327,102 @@ fn chat_item_json(item: &ChatItem) -> Value {
     })
 }
 
+fn chat_detail_json(row: ChatDetail) -> Value {
+    match row {
+        ChatDetail::Message { index, user } => json!({
+            "kind": "message", "index": index, "user": user,
+        }),
+        ChatDetail::Pinned {
+            message_id,
+            user,
+            text,
+            price_label,
+            display_from,
+            end_time,
+            color,
+            bottom_color,
+            placeholder,
+        } => json!({
+            "kind": "superChat", "messageId": message_id, "user": user,
+            "text": text, "priceLabel": price_label, "displayFrom": display_from,
+            "endTime": end_time, "color": color, "bottomColor": bottom_color,
+            "placeholder": placeholder,
+        }),
+        ChatDetail::SuperChat {
+            message_id,
+            user,
+            text,
+            price,
+            start_time,
+            end_time,
+            color,
+            bottom_color,
+        } => json!({
+            "kind": "superChat",
+            "messageId": message_id,
+            "user": user,
+            "text": text,
+            "price": price,
+            "startTime": start_time,
+            "endTime": end_time,
+            "color": color,
+            "bottomColor": bottom_color,
+        }),
+    }
+}
+
+#[cfg(test)]
+mod chat_detail_tests {
+    use super::*;
+
+    #[test]
+    fn pinned_json_keeps_raw_optional_fields_and_bilibili_shape() {
+        let voice = chat_detail_json(ChatDetail::Pinned {
+            message_id: Some("007".into()),
+            user: "访客".into(),
+            text: "语音待转写".into(),
+            price_label: None,
+            display_from: 1_800_000_000,
+            end_time: None,
+            color: -1,
+            bottom_color: -2,
+            placeholder: true,
+        });
+        assert_eq!(voice["messageId"], "007");
+        assert_eq!(voice["priceLabel"], Value::Null);
+        assert_eq!(voice["displayFrom"], 1_800_000_000);
+        assert_eq!(voice["endTime"], Value::Null);
+        assert_eq!(voice["placeholder"], true);
+
+        let headline = chat_detail_json(ChatDetail::Pinned {
+            message_id: None,
+            user: "观众".into(),
+            text: "虎牙头条".into(),
+            price_label: Some("1.5虎牙币".into()),
+            display_from: 1_800_000_001,
+            end_time: Some(1_800_000_120),
+            color: -3,
+            bottom_color: -4,
+            placeholder: false,
+        });
+        assert_eq!(headline["priceLabel"], "1.5虎牙币");
+        assert_eq!(headline["endTime"], 1_800_000_120);
+
+        let bilibili = chat_detail_json(ChatDetail::SuperChat {
+            message_id: Some("bili-1".into()),
+            user: "充电用户".into(),
+            text: "B 站留言".into(),
+            price: 30,
+            start_time: 1_800_000_000,
+            end_time: 1_800_000_300,
+            color: -5,
+            bottom_color: -6,
+        });
+        assert_eq!(bilibili["price"], 30);
+        assert_eq!(bilibili["startTime"], 1_800_000_000);
+    }
+}
+
 fn parse_chat_items(v: &Value) -> RpcResult<Vec<ChatItem>> {
     let arr = v.as_array().ok_or_else(|| RpcErr::bad_arg("items"))?;
     let mut out = Vec::with_capacity(arr.len());
@@ -671,37 +767,7 @@ fn dispatch(method: &str, p: &Value) -> RpcResult {
         "chat_next_update" => {
             let c = handles::chat(req_u64(p, "chat")?).ok_or_else(|| RpcErr::bad_arg("chat"))?;
             let update = c.next_update().map_err(RpcErr::live)?;
-            let rows: Vec<Value> = update
-                .rows
-                .into_iter()
-                .map(|r| match r {
-                    ChatDetail::Message { index, user } => json!({
-                        "kind": "message",
-                        "index": index,
-                        "user": user,
-                    }),
-                    ChatDetail::SuperChat {
-                        message_id,
-                        user,
-                        text,
-                        price,
-                        start_time,
-                        end_time,
-                        color,
-                        bottom_color,
-                    } => json!({
-                        "kind": "superChat",
-                        "messageId": message_id,
-                        "user": user,
-                        "text": text,
-                        "price": price,
-                        "startTime": start_time,
-                        "endTime": end_time,
-                        "color": color,
-                        "bottomColor": bottom_color,
-                    }),
-                })
-                .collect();
+            let rows: Vec<Value> = update.rows.into_iter().map(chat_detail_json).collect();
             Ok(json!({
                 "items": update.batch.items.iter().map(chat_item_json).collect::<Vec<_>>(),
                 "dropped": update.batch.dropped,

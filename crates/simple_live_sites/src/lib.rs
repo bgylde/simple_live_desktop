@@ -124,6 +124,11 @@ pub enum Interaction {
     Douyin(DouyinChat),
     DouyinFetch(DouyinGuest),
     Huya([u64; 3]),
+    /// 弹幕频道仍由 YY 号注册，头条单独使用同场主播 UID。
+    HuyaWithPresenter {
+        channel: [u64; 3],
+        presenter: u64,
+    },
 }
 
 /// 仅在站点已公开房间资料而播放线路另需验证时，允许单独浏览。

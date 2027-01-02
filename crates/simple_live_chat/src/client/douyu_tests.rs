@@ -51,7 +51,9 @@ async fn login_before_delivery_batched_messages_pulse_and_cancel() {
         let (mut ws, mut peer) = pair().await;
         let (chat, events, cancel) = Chat::channel();
         let task = tokio::spawn(until_cancelled(cancel, async move {
-            open_douyu(&mut ws, 7, &events).await.unwrap();
+            open_douyu(&mut ws, 7, &events, &mut Recovery::default())
+                .await
+                .unwrap();
             events.state.send_replace(State::Connected);
             let err = push_loop(
                 &mut ws,
@@ -60,6 +62,7 @@ async fn login_before_delivery_batched_messages_pulse_and_cancel() {
                 Duration::from_millis(100),
                 Message::binary(douyu::heartbeat()),
                 &mut Activity::new(),
+                &mut Recovery::default(),
             )
             .await;
             panic!("提前结束 {err}");
@@ -189,11 +192,20 @@ async fn registration_and_live_feed_isolate_room_messages() {
         ))
         .await
         .unwrap();
-        open_douyu(&mut ws, 7, &events).await.unwrap();
+        open_douyu(&mut ws, 7, &events, &mut Recovery::default())
+            .await
+            .unwrap();
         peer.send(Message::binary(mixed)).await.unwrap();
         peer.send(Message::Close(None)).await.unwrap();
         assert_eq!(
-            listen_push(&mut ws, &events, &Push::Douyu(7), &mut Activity::new()).await,
+            listen_push(
+                &mut ws,
+                &events,
+                &Push::Douyu(7),
+                &mut Activity::new(),
+                &mut Recovery::default()
+            )
+            .await,
             Error::Network
         );
         let mut values = Vec::new();
@@ -214,7 +226,9 @@ async fn transient_disconnect_requires_a_fresh_guest_registration_before_deliver
         peer.send(Message::binary(server("type@=loginres/")))
             .await
             .unwrap();
-        open_douyu(&mut ws, 7, &events).await.unwrap();
+        open_douyu(&mut ws, 7, &events, &mut Recovery::default())
+            .await
+            .unwrap();
         peer.send(Message::binary(server("type@=mrkl/")))
             .await
             .unwrap();
@@ -223,7 +237,14 @@ async fn transient_disconnect_requires_a_fresh_guest_registration_before_deliver
             stable_after: Instant::now(),
             stable: false,
         };
-        let error = listen_push(&mut ws, &events, &Push::Douyu(7), &mut activity).await;
+        let error = listen_push(
+            &mut ws,
+            &events,
+            &Push::Douyu(7),
+            &mut activity,
+            &mut Recovery::default(),
+        )
+        .await;
         assert_eq!(error, Error::Network);
         assert!(activity.stable);
         assert_eq!(backoff(error, 0, 0), Some(Duration::from_millis(500)));
@@ -239,7 +260,9 @@ async fn transient_disconnect_requires_a_fresh_guest_registration_before_deliver
         ))
         .await
         .unwrap();
-        open_douyu(&mut ws, 7, &events).await.unwrap();
+        open_douyu(&mut ws, 7, &events, &mut Recovery::default())
+            .await
+            .unwrap();
         for request in douyu::registration(7) {
             assert_eq!(
                 peer.next().await.unwrap().unwrap(),
@@ -261,9 +284,12 @@ async fn denial_and_silence_do_not_complete_login() {
     let (_chat, events, _cancel) = Chat::channel();
     let (mut ws, peer) = pair().await;
     assert!(
-        timeout(Duration::from_millis(60), open_douyu(&mut ws, 7, &events))
-            .await
-            .is_err()
+        timeout(
+            Duration::from_millis(60),
+            open_douyu(&mut ws, 7, &events, &mut Recovery::default())
+        )
+        .await
+        .is_err()
     );
     drop((ws, peer));
     let (mut ws, mut peer) = pair().await;
@@ -271,9 +297,12 @@ async fn denial_and_silence_do_not_complete_login() {
         .await
         .unwrap();
     assert_eq!(
-        timeout(Duration::from_secs(1), open_douyu(&mut ws, 7, &events))
-            .await
-            .unwrap(),
+        timeout(
+            Duration::from_secs(1),
+            open_douyu(&mut ws, 7, &events, &mut Recovery::default())
+        )
+        .await
+        .unwrap(),
         Err(Error::Denied)
     );
 }
@@ -292,6 +321,7 @@ async fn transport_pings_cannot_mask_a_silent_stt_feed() {
         stable_after: Instant::now(),
         stable: false,
     };
+    let mut recovery = Recovery::default();
     let listen = push_loop(
         &mut ws,
         &events,
@@ -299,6 +329,7 @@ async fn transport_pings_cannot_mask_a_silent_stt_feed() {
         Duration::from_millis(100),
         Message::binary(douyu::heartbeat()),
         &mut activity,
+        &mut recovery,
     );
     tokio::select! {
         outcome = timeout(Duration::from_secs(1), listen) => assert_eq!(outcome.unwrap(), Error::Timeout),
@@ -334,7 +365,7 @@ async fn count_packets(id: u64, counts: &mut Counts) -> Result<(), Error> {
             continue;
         };
         counts.batches += 1;
-        confirmed = douyu::receive(&bytes, id, confirmed, |message| {
+        confirmed = douyu::receive(&bytes, id, confirmed, None, |message| {
             counts.accepted += 1;
             events.publish(message);
         })?

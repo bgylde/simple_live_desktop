@@ -43,6 +43,11 @@ public final class RoomSession {
     private var showChatPanel = true
     private var superChatOnly = false
 
+    var supportsPinned: Bool {
+        guard let room else { return true }
+        return ["bilibili", "douyu", "huya"].contains(room.site)
+    }
+
     public var title: String {
         if let room {
             return room.displayTitle
@@ -474,6 +479,10 @@ public final class RoomSession {
             sourceCount: result.sources.count,
             sameRoom: sameRoom,
             bufferProfile: app.settings.bufferProfile
+        )
+        danmaku.setChatListening(
+            showChat: showChatPanel,
+            superChatOnly: superChatOnly
         )
         danmaku.start(ticket: ticket)
     }

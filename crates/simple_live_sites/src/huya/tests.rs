@@ -292,6 +292,54 @@ fn huya_public_catalog_and_header() {
 fn cancellable_before_io() {
     let stop = AtomicBool::new(true);
     assert_eq!(huya_channel("42", &stop), Err(SiteError::Cancelled));
+    assert_eq!(Huya::chat_channel("42", &stop), Err(SiteError::Cancelled));
+}
+
+#[test]
+fn headline_uid_is_optional_and_independent_of_channel_registration() {
+    let stream = fixture_stream(DOC, 1234).unwrap();
+    let mut profile = variable(DOC, "var TT_PROFILE_INFO").unwrap();
+    let ids = [123, 111, 222];
+    assert_eq!(channel(&profile, &stream), Some((ids, None)));
+    for lp in [
+        json!(null),
+        json!(0),
+        json!(-1),
+        json!("bad"),
+        json!(u64::MAX),
+    ] {
+        profile["lp"] = lp;
+        assert_eq!(channel(&profile, &stream), Some((ids, None)));
+    }
+    for lp in [json!(7_654_321_090_u64), json!("7654321090")] {
+        profile["lp"] = lp;
+        assert_eq!(channel(&profile, &stream), Some((ids, Some(7_654_321_090))));
+    }
+    profile["yyid"] = Value::Null;
+    assert!(channel(&profile, &stream).is_none());
+}
+
+#[test]
+fn headline_uid_comes_from_the_matching_room_profile() {
+    let doc = DOC.replace(r#""yyid":123"#, r#""yyid":123,"lp":"7654321090""#);
+    let profile = variable(&doc, "var TT_PROFILE_INFO").unwrap();
+    let stream = fixture_stream(&doc, 1234).unwrap();
+    assert_eq!(
+        channel(&profile, &stream),
+        Some(([123, 111, 222], Some(7_654_321_090)))
+    );
+
+    let (playback, interaction) = initial(&doc, "1234").unwrap();
+    assert!(!playback.sources.is_empty());
+    assert!(matches!(
+        interaction,
+        Some(Interaction::HuyaWithPresenter {
+            channel: [123, 111, 222],
+            presenter: 7_654_321_090
+        })
+    ));
+    let stale = doc.replacen(r#""profileRoom":1234"#, r#""profileRoom":5678"#, 1);
+    assert_eq!(initial(&stale, "1234").err(), Some(SiteError::NotFound));
 }
 
 #[test]

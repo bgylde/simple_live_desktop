@@ -14,6 +14,7 @@ mod tests;
 pub use avatar::NoticeAvatar;
 pub use client::host::{Action as DouyuAction, DouyuHost};
 pub use super_chat::bilibili_super_chats;
+pub use super_chat::pinned::{Amount as PinnedAmount, Card as PinnedMessage};
 
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -29,7 +30,7 @@ pub enum Placement {
     Bottom,
 }
 
-/// 服务端时间为 Unix 秒，金额单位为元，颜色为 0xRRGGBB。
+/// 时间为 Unix 秒，颜色为 0xRRGGBB。B 站 SuperChat 的金额单位为元。
 #[derive(Clone, PartialEq, Eq)]
 pub enum Message {
     Danmaku {
@@ -50,6 +51,8 @@ pub enum Message {
         color: u32,
         bottom_color: u32,
     },
+    /// 斗鱼高能留言、虎牙头条。当前房间相同 ID 的正文更新原占位，缺 ID 则独立展示。
+    Pinned(PinnedMessage),
     /// 平台推送的热度值，不代表实际在线人数。
     Popularity(u32),
 }
@@ -59,6 +62,7 @@ impl fmt::Debug for Message {
         f.write_str(match self {
             Self::Danmaku { .. } => "Danmaku(..)",
             Self::SuperChat { .. } => "SuperChat(..)",
+            Self::Pinned(_) => "Pinned(..)",
             Self::Popularity(_) => "Popularity(..)",
         })
     }
@@ -188,9 +192,21 @@ impl Chat {
 
     /// 首次订阅复用同次进房获得的主播、频道和子频道，断线后按房间号刷新。
     pub fn huya_channel(room_id: &str, channel: [u64; 3]) -> Result<Self, Error> {
+        Self::huya_with_presenter(room_id, channel, None)
+    }
+
+    /// 只使用本次房间响应的主播 UID；缺失时仍可正常订阅原频道。
+    pub fn huya_with_presenter(
+        room_id: &str,
+        channel: [u64; 3],
+        presenter: Option<u64>,
+    ) -> Result<Self, Error> {
         Self::start(client::Target::Huya(
             room_number(room_id)?,
-            Some(huya::join(channel)?),
+            Some(huya::Registration {
+                packet: huya::join(channel)?,
+                presenter,
+            }),
         ))
     }
 
@@ -206,8 +222,17 @@ impl Chat {
 
     /// 由宿主提供官方斗鱼 WSS 的二进制传输。握手、准入、心跳、重试和取消共用原有逻辑。
     pub fn douyu_host(room_id: &str) -> Result<(Self, DouyuHost), Error> {
+        Self::host_subscription(room_id, true)
+    }
+
+    /// 离线回放仅解码宿主提供的帧，不启动站点 HTTP 补录。
+    pub fn douyu_host_frames(room_id: &str) -> Result<(Self, DouyuHost), Error> {
+        Self::host_subscription(room_id, false)
+    }
+
+    fn host_subscription(room_id: &str, recover: bool) -> Result<(Self, DouyuHost), Error> {
         let id = room_number(room_id)?;
-        let (host, channel) = client::host::pair();
+        let (host, channel) = client::host::pair(recover);
         Ok((
             Self::subscribe(client::Transport::DouyuHost(id, channel))?,
             host,

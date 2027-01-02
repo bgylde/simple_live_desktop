@@ -24,6 +24,24 @@ class ChatListTest {
         assertEquals(180, next.appendChat(emptyList(), 600).size)
     }
 
+    @Test fun pinnedTranscriptReplacesThePlaceholderWithoutRestartingItsOverlay() {
+        var sequence = 0L
+        fun pinned(id: String?, text: String, placeholder: Boolean = false, end: Long? = null) =
+            ChatDetail.Pinned(id, "访客", text, if (placeholder) null else "¥1.25", 500, end, -1, -2, placeholder)
+        fun batch(time: Long, vararg rows: ChatDetail) =
+            ChatUpdate(ChatBatch(emptyList(), 0), false, 1, rows.toList()).lines(time, 510) { ++sequence }
+        val first = batch(100, pinned("007", "语音", true), pinned("7", "正文", end = 550))
+        assertNull(first[0].superChat?.priceLabel)
+        val result = first.appendChat(batch(125, pinned("007", "正文"), pinned(null, "正文"),
+            pinned(null, "正文"), pinned("008", "已过期", end = 510)), 510)
+        assertEquals(listOf(1L, 2L, 4L, 5L), result.map { it.sequence })
+        assertEquals(100L, result[0].receivedAtMs)
+        assertEquals("¥1.25", result[0].superChat?.priceLabel)
+        assertEquals("正文", result[0].text)
+        assertNull(result[0].superChat?.endTime)
+        assertEquals(3, result.appendChat(emptyList(), 550).size)
+    }
+
     private val paid = ChatDetail.SuperChat("42", "访客", "付费留言", 30, 500, 560, -7, -8)
 
     @Test fun sharesTextAndPreservesSequenceMetadataAndPrivacy() {

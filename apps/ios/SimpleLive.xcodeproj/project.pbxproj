@@ -72,6 +72,7 @@
 		A20DF9C9BF12A50920B462EE /* AVFoundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = E55894E500D73DC83C2089E8 /* AVFoundation.framework */; };
 		A214D179EBFD93DA9F022772 /* PictureInPictureManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40C1F8E000833FF61608C790 /* PictureInPictureManager.swift */; };
 		A35F33A1F05C18EE7F2FFBB0 /* DanmakuAndRenderingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9FCAB35EE3A0E37A429FC2A3 /* DanmakuAndRenderingTests.swift */; };
+		D31F919F410B4A0EAA003044 /* PinnedMessageTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F31F919F410B4A0EAA003044 /* PinnedMessageTests.swift */; };
 		A51DBB31AC42E51E55566071 /* CFNetwork.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = E65068740A2D0F6BFE00C92B /* CFNetwork.framework */; };
 		A81221C603E27D457B7F0472 /* HistoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB7CEE1A9EC91F932081D4A3 /* HistoryView.swift */; };
 		A8CFEFC4921C0AF3CCECE770 /* FragmentedMp4Demuxer.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE40D27817293B4EA76C6764 /* FragmentedMp4Demuxer.swift */; };
@@ -187,6 +188,7 @@
 		9D3C2E3365871067D47E7776 /* QRScannerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QRScannerView.swift; sourceTree = "<group>"; };
 		9EFDD74EB720235B40C054CD /* SampleBufferEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SampleBufferEngine.swift; sourceTree = "<group>"; };
 		9FCAB35EE3A0E37A429FC2A3 /* DanmakuAndRenderingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DanmakuAndRenderingTests.swift; sourceTree = "<group>"; };
+		F31F919F410B4A0EAA003044 /* PinnedMessageTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PinnedMessageTests.swift; sourceTree = "<group>"; };
 		A7A06BF310016D11B3C2BABF /* FFIContractTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FFIContractTests.swift; sourceTree = "<group>"; };
 		A99A61ADF6E3AAE0A1B65E3E /* libiconv.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; name = libiconv.tbd; path = usr/lib/libiconv.tbd; sourceTree = SDKROOT; };
 		AB7CEE1A9EC91F932081D4A3 /* HistoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryView.swift; sourceTree = "<group>"; };
@@ -297,6 +299,7 @@
 			children = (
 				0208F8B94469D2CB6F11E418 /* AdaptiveLayoutTests.swift */,
 				9FCAB35EE3A0E37A429FC2A3 /* DanmakuAndRenderingTests.swift */,
+				F31F919F410B4A0EAA003044 /* PinnedMessageTests.swift */,
 				9844D783C27D397B54F396A9 /* DemuxerTests.swift */,
 				3C9D5E70F4BE460F123C7C05 /* EndToEndPlaybackTests.swift */,
 				A7A06BF310016D11B3C2BABF /* FFIContractTests.swift */,
@@ -681,6 +684,7 @@
 			files = (
 				792970926849823171A240F5 /* AdaptiveLayoutTests.swift in Sources */,
 				A35F33A1F05C18EE7F2FFBB0 /* DanmakuAndRenderingTests.swift in Sources */,
+				D31F919F410B4A0EAA003044 /* PinnedMessageTests.swift in Sources */,
 				C92A2891971CD5B99F05EA6A /* DemuxerTests.swift in Sources */,
 				320FEDC67AC5190CA352E690 /* EndToEndPlaybackTests.swift in Sources */,
 				1BF6CE18398634E1C2D17FC4 /* FFIContractTests.swift in Sources */,

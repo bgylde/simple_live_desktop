@@ -27,9 +27,10 @@ public struct RoomPanelView: View {
 
     public var body: some View {
         let tabs = RoomPanelTab.allCases.filter {
-            $0 != .superChat || session.room == nil || session.room?.site == "bilibili"
+            $0 != .superChat || session.supportsPinned
         }
         let activeSC = session.danmaku.activeSuperChats
+        let history = session.danmaku.lines.reversed().filter { $0.superChat != nil && $0.superChat?.endTime == nil }
 
         VStack(spacing: 0) {
             HostProfileHeader(room: session.room) {
@@ -61,12 +62,12 @@ public struct RoomPanelView: View {
                         enabled: session.app.settings.danmaku.messages || session.app.settings.danmaku.superChats
                     )
                 case .superChat:
-                    if activeSC.isEmpty {
+                    if activeSC.isEmpty && history.isEmpty {
                         EmptyStateView(systemImage: "star", message: "暂无置顶留言")
                     } else {
                         ScrollView {
                             LazyVStack(spacing: AppMetrics.compactSpacing) {
-                                ForEach(activeSC) { line in
+                                ForEach(activeSC + history) { line in
                                     SuperChatCardView(line: line)
                                 }
                             }
@@ -252,9 +253,11 @@ public struct SuperChatCardView: View {
                             .font(.caption.weight(.medium))
                             .lineLimit(1)
                         Spacer()
-                        Text("¥\(sc.price)")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(Color.accentColor)
+                        if let label = sc.priceLabel {
+                            Text(label)
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(Color.accentColor)
+                        }
                     }
                     Text(line.text)
                         .font(.subheadline)
@@ -278,7 +281,7 @@ public struct SuperChatCardView: View {
                 )
             }
             .buttonStyle(.plain)
-            .alert("\(line.user)  ¥\(sc.price)", isPresented: $expanded) {
+            .alert([line.user, sc.priceLabel].compactMap { $0 }.joined(separator: "  "), isPresented: $expanded) {
                 Button("关闭", role: .cancel) {}
             } message: {
                 Text(line.text)

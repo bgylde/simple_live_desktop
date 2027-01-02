@@ -445,7 +445,7 @@ fn guest_push(
         match chat.try_recv() {
             Some(Message::Danmaku { .. }) => normal += 1,
             Some(Message::Popularity(_)) => popularity += 1,
-            Some(Message::SuperChat { .. }) => super_chat += 1,
+            Some(Message::SuperChat { .. } | Message::Pinned(_)) => super_chat += 1,
             None => std::thread::sleep(Duration::from_millis(5)),
         }
     }

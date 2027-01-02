@@ -2,6 +2,7 @@
 //! Tars 字段号参见 AllLive.Core/Models/Tars/HYDanmaku.cs。
 use crate::{Error, Message, protocol};
 use simple_live_sites::SiteError;
+pub(crate) mod headline;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -10,7 +11,7 @@ use std::sync::{
 pub(super) const HEARTBEAT: &[u8] = &[0, 20, 29, 0, 12, 44, 54, 0, 76];
 
 /// 复用站点层的公开房间查询。异步操作超时或会话销毁时也取消阻塞适配器。
-pub(super) async fn registration(room: u64) -> Result<Vec<u8>, Error> {
+pub(super) async fn registration(room: u64) -> Result<Registration, Error> {
     struct Stop(Arc<AtomicBool>);
     impl Drop for Stop {
         fn drop(&mut self) {
@@ -19,8 +20,8 @@ pub(super) async fn registration(room: u64) -> Result<Vec<u8>, Error> {
     }
     let stop = Stop(Arc::new(AtomicBool::new(false)));
     let cancel = stop.0.clone();
-    let ids = tokio::task::spawn_blocking(move || {
-        simple_live_sites::huya_channel(&room.to_string(), &cancel)
+    let (ids, presenter) = tokio::task::spawn_blocking(move || {
+        simple_live_sites::Huya::chat_channel(&room.to_string(), &cancel)
     })
     .await
     .map_err(|_| Error::Unavailable)?
@@ -31,7 +32,15 @@ pub(super) async fn registration(room: u64) -> Result<Vec<u8>, Error> {
         SiteError::NotFound | SiteError::Offline | SiteError::InvalidInput => Error::InvalidRoom,
         _ => Error::Protocol,
     })?;
-    join(ids)
+    Ok(Registration {
+        packet: join(ids)?,
+        presenter,
+    })
+}
+
+pub(super) struct Registration {
+    pub packet: Vec<u8>,
+    pub presenter: Option<u64>,
 }
 
 // 与 TarsOutputStream 一样选择能容纳正整数的最小有符号宽度。
@@ -243,18 +252,31 @@ pub(super) fn registered(input: &[u8]) -> Result<bool, Error> {
     Ok(command(input)? == 2)
 }
 
-pub(super) fn receive(input: &[u8], mut emit: impl FnMut(Message)) -> Result<(), Error> {
+pub(super) fn receive(
+    input: &[u8],
+    mut headlines: Option<&mut headline::Headlines>,
+    mut emit: impl FnMut(Message),
+) -> Result<(), Error> {
     let kind = command(input)?;
     if !matches!(kind, 7 | 22) {
         return Ok(());
     }
     let push = Reader(input).bytes(1).ok_or(Error::Protocol)?;
+    let mut dispatch = |uri, data: &[u8]| {
+        if let Some(item) = message(uri, data) {
+            emit(item);
+        } else if uri == headline::URI
+            && let Some(board) = headlines.as_deref_mut()
+        {
+            board.push(kind, push, uri, data, crate::client::unix_time(), |card| {
+                emit(Message::Pinned(card))
+            });
+        }
+    };
     if kind == 7 {
         let uri = Reader(push).int(1).ok_or(Error::Protocol)?;
         let data = Reader(push).bytes(2).ok_or(Error::Protocol)?;
-        if let Some(item) = message(uri, data) {
-            emit(item);
-        }
+        dispatch(uri, data);
     } else {
         let Some(Field::List(items)) = Reader(push).find(1) else {
             return Err(Error::Protocol);
@@ -264,10 +286,8 @@ pub(super) fn receive(input: &[u8], mut emit: impl FnMut(Message)) -> Result<(),
             let Some((_, Field::Record(item))) = reader.field(0) else {
                 return Err(Error::Protocol);
             };
-            if let (Some(uri), Some(data)) = (Reader(item).int(0), Reader(item).bytes(1))
-                && let Some(value) = message(uri, data)
-            {
-                emit(value);
+            if let (Some(uri), Some(data)) = (Reader(item).int(0), Reader(item).bytes(1)) {
+                dispatch(uri, data);
             }
         }
     }
@@ -321,7 +341,7 @@ mod tests {
         assert_eq!(registered(&push(2, &[0x1c])), Err(Error::Protocol));
         assert_eq!(registered(&[0, 2]), Err(Error::Protocol));
         assert_eq!(
-            receive(&push(2, &[0, 1]), |_| unreachable!()),
+            receive(&push(2, &[0, 1]), None, |_| unreachable!()),
             Err(Error::Denied)
         );
     }
@@ -341,8 +361,8 @@ mod tests {
         blob(&mut batch, 1, &[0, 12]);
         batch.push(0x0b);
         let mut events = Vec::new();
-        receive(&push(7, &packet), |m| events.push(m)).unwrap();
-        receive(&push(22, &batch), |m| events.push(m)).unwrap();
+        receive(&push(7, &packet), None, |m| events.push(m)).unwrap();
+        receive(&push(22, &batch), None, |m| events.push(m)).unwrap();
         let msg = Message::Danmaku {
             placement: crate::Placement::Scroll,
             user: "n".into(),
@@ -361,7 +381,10 @@ mod tests {
             push(22, &[0x19, 0, 1, 0x0a]),
             push(22, &[0x0a; 128]),
         ] {
-            assert_eq!(receive(&packet, |_| unreachable!()), Err(Error::Protocol));
+            assert_eq!(
+                receive(&packet, None, |_| unreachable!()),
+                Err(Error::Protocol)
+            );
         }
     }
 }
