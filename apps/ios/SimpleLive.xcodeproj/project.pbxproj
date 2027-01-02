@@ -31,6 +31,7 @@
 		30CFE42C76A80FC167A5A308 /* libiconv.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = A99A61ADF6E3AAE0A1B65E3E /* libiconv.tbd */; };
 		320FEDC67AC5190CA352E690 /* EndToEndPlaybackTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C9D5E70F4BE460F123C7C05 /* EndToEndPlaybackTests.swift */; };
 		338B71EF07CC3E3CE2C4B237 /* DanmakuSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D093D5D97E151C388EEC667 /* DanmakuSettingsView.swift */; };
+		C47E07E50000000000000001 /* ChatEmotes.swift in Sources */ = {isa = PBXBuildFile; fileRef = C47E07E50000000000000002 /* ChatEmotes.swift */; };
 		33ECB56CE530409F35DBDC04 /* DouyuWebSocketTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80093F61CA7D83E1A7ABB7CE /* DouyuWebSocketTransport.swift */; };
 		382C7B42672E71A429EE0E2E /* RoomSheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80E4518983D3E279B51608A8 /* RoomSheets.swift */; };
 		3860F9288A2C788BD144E0D7 /* SyncHomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15D93A2DB3B6A8AEE25B767F /* SyncHomeView.swift */; };
@@ -154,6 +155,7 @@
 		3C9D5E70F4BE460F123C7C05 /* EndToEndPlaybackTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EndToEndPlaybackTests.swift; sourceTree = "<group>"; };
 		3F1107232675697FDB686B4F /* OrientationController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrientationController.swift; sourceTree = "<group>"; };
 		40C1F8E000833FF61608C790 /* PictureInPictureManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PictureInPictureManager.swift; sourceTree = "<group>"; };
+		C47E07E50000000000000002 /* ChatEmotes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatEmotes.swift; sourceTree = "<group>"; };
 		4359759A975382DC44AE3E22 /* DanmakuOverlayController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DanmakuOverlayController.swift; sourceTree = "<group>"; };
 		4EBBFFC9A6F5726FE8EFF1FA /* PerformanceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerformanceTests.swift; sourceTree = "<group>"; };
 		4F08F9AE018A8FF79EFD786C /* SystemConfiguration.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = SystemConfiguration.framework; path = System/Library/Frameworks/SystemConfiguration.framework; sourceTree = SDKROOT; };
@@ -354,6 +356,7 @@
 		53272B7D127DA6C5B4A32AD3 /* Danmaku */ = {
 			isa = PBXGroup;
 			children = (
+				C47E07E50000000000000002 /* ChatEmotes.swift */,
 				548DC18F09030351DA01F4D1 /* DanmakuCanvasView.swift */,
 				4359759A975382DC44AE3E22 /* DanmakuOverlayController.swift */,
 				80093F61CA7D83E1A7ABB7CE /* DouyuWebSocketTransport.swift */,
@@ -712,6 +715,7 @@
 				2F30C40362DE3616C85A5952 /* CategoryGridView.swift in Sources */,
 				3DCFD8FAA9524AE81B5986F2 /* CommonViews.swift in Sources */,
 				38AC6BDB0E7DC8BEA255298C /* CoreBridge.swift in Sources */,
+				C47E07E50000000000000001 /* ChatEmotes.swift in Sources */,
 				83F7C27B2FFCB05B2200C3D4 /* DanmakuCanvasView.swift in Sources */,
 				B4B8E7B32CB9463A08BB882C /* DanmakuOverlayController.swift in Sources */,
 				338B71EF07CC3E3CE2C4B237 /* DanmakuSettingsView.swift in Sources */,

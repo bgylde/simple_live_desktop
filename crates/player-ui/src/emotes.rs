@@ -11,8 +11,18 @@ use std::{cell::RefCell, collections::HashMap, sync::Arc};
 const SPACE: char = '　';
 thread_local! {
     // 进程内唯一资源编号，最多保留 128 张 64×64 的首帧，共 2 MiB。
-    static IMAGES: RefCell<HashMap<u64,Arc<RenderImage>>> = RefCell::default();
+    static IMAGES: RefCell<HashMap<u64, Arc<RenderImage>>> = RefCell::default();
+    // 淘汰后的 RenderImage 延迟到持有 Window 的绘制回调中释放 GPU 图集槽位。
+    static DROPPED: RefCell<Vec<Arc<RenderImage>>> = RefCell::default();
 }
+
+fn drain_dropped(window: &mut Window) {
+    let stale = DROPPED.with_borrow_mut(std::mem::take);
+    for image in stale {
+        let _ = window.drop_image(image);
+    }
+}
+
 fn render(image: &InlineImage) -> Option<Arc<RenderImage>> {
     if !(1..=64).contains(&image.width) || !(1..=64).contains(&image.height) {
         return None;
@@ -32,8 +42,9 @@ fn render(image: &InlineImage) -> Option<Arc<RenderImage>> {
         let rendered = Arc::new(RenderImage::new([image::Frame::new(data)]));
         if cache.len() >= 128
             && let Some(id) = cache.keys().min().copied()
+            && let Some(old) = cache.remove(&id)
         {
-            cache.remove(&id);
+            DROPPED.with_borrow_mut(|queue| queue.push(old));
         }
         cache.insert(image.id, rendered.clone());
         Some(rendered)
@@ -154,6 +165,7 @@ impl Icons {
             canvas(
                 |_, _, _| (),
                 move |_, (), window, _| {
+                    drain_dropped(window);
                     for icon in icons.iter() {
                         if let Some(start) = layout.position_for_index(icon.offset)
                             && let Some(end) =
@@ -175,6 +187,7 @@ impl Icons {
         )
     }
     pub fn paint(&self, layout: &LineLayout, baseline: Point<Pixels>, window: &mut Window) {
+        drain_dropped(window);
         for icon in self.icons() {
             let x = layout.x_for_index(icon.offset);
             let width = layout.x_for_index(icon.offset + SPACE.len_utf8()) - x;
@@ -296,5 +309,25 @@ mod tests {
             &icons.icons()[0].image,
             &icons.icons()[1].image
         ));
+    }
+
+    #[test]
+    fn evicted_images_are_queued_for_window_drop() {
+        IMAGES.with_borrow_mut(HashMap::clear);
+        DROPPED.with_borrow_mut(Vec::clear);
+        for id in 10_000..10_130_u64 {
+            let image = InlineImage {
+                range: 0..1,
+                id,
+                width: 1,
+                height: 1,
+                rgba: [1, 2, 3, 255].into(),
+            };
+            assert!(render(&image).is_some());
+        }
+        assert_eq!(IMAGES.with_borrow(HashMap::len), 128);
+        assert_eq!(DROPPED.with_borrow(Vec::len), 2);
+        IMAGES.with_borrow_mut(HashMap::clear);
+        DROPPED.with_borrow_mut(Vec::clear);
     }
 }

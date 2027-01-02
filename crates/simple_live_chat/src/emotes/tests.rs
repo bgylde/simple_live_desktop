@@ -279,7 +279,7 @@ async fn mixed_douyu_waits_for_the_room_catalog() {
             ))
         })
         .concat();
-    crate::douyu::receive(&frames, 42, true, |msg| events.publish(msg)).unwrap();
+    crate::douyu::receive(&frames, 42, true, None, |msg| events.publish(msg)).unwrap();
     let catalog = Catalog::new(Site::Douyu, 42);
     let render = loader::run(
         Site::Douyu,
