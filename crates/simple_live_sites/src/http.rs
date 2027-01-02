@@ -61,6 +61,52 @@ pub(super) fn status(code: u16) -> SiteResult<()> {
     })
 }
 
+pub(super) const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) \
+    AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+pub(super) fn browser_client() -> SiteResult<Client> {
+    Client::builder()
+        .no_proxy()
+        .redirect(redirect::Policy::none())
+        .referer(false)
+        .retry(retry::never())
+        .http1_only()
+        .timeout(DEADLINE)
+        .user_agent(BROWSER_USER_AGENT)
+        .build()
+        .map_err(network)
+}
+
+pub(super) fn bytes_browser_with_cookie(
+    endpoint: &str,
+    params: &[(&str, &str)],
+    referer: &'static str,
+    cookie: Option<header::HeaderValue>,
+    cancel: &AtomicBool,
+) -> SiteResult<Vec<u8>> {
+    let url = if params.is_empty() {
+        Url::parse(endpoint)
+    } else {
+        Url::parse_with_params(endpoint, params)
+    }
+    .map_err(|_| SiteError::InvalidInput)?;
+    if url.scheme() != "https" {
+        return Err(SiteError::InvalidInput);
+    }
+    wait(cancel, async {
+        let mut req = browser_client()?
+            .get(url)
+            .header(header::REFERER, referer)
+            .header(header::ACCEPT_LANGUAGE, "zh-CN,zh;q=0.9");
+        if let Some(mut cookie) = cookie {
+            cookie.set_sensitive(true);
+            req = req.header(header::COOKIE, cookie);
+        }
+        let response = req.send().await.map_err(network)?;
+        read_body(response, cancel).await
+    })
+}
+
 pub(super) fn client() -> SiteResult<Client> {
     Client::builder()
         .no_proxy()

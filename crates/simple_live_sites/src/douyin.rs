@@ -286,14 +286,23 @@ fn areas(doc: &str) -> SiteResult<Vec<Category>> {
     Ok(out)
 }
 
+pub(super) const IMAGE_HOST_SUFFIXES: &[&str] = &[
+    ".douyinpic.com",
+    ".byteimg.com",
+    ".douyinstatic.com",
+    ".pstatp.com",
+    ".bytednsdoc.com",
+];
+
 fn picture(value: &Value) -> String {
     value["url_list"]
         .as_array()
         .and_then(|items| {
-            items
-                .iter()
-                .take(8)
-                .find_map(|x| image(x, ".douyinpic.com"))
+            items.iter().take(8).find_map(|x| {
+                IMAGE_HOST_SUFFIXES
+                    .iter()
+                    .find_map(|suffix| image(x, suffix))
+            })
         })
         .unwrap_or_default()
 }
@@ -522,6 +531,60 @@ fn first_page(doc: &str) -> SiteResult<Page> {
     page.has_more &= number(&block["offset"]) == Some(u64::from(LIST_SIZE))
         && number(&block["count"]) == Some(u64::from(LIST_SIZE));
     Ok(page)
+}
+
+fn has_ttwid(cookie: &HeaderValue) -> bool {
+    cookie.to_str().is_ok_and(|raw| {
+        raw.split(';')
+            .any(|part| part.trim().starts_with("ttwid="))
+    })
+}
+
+fn merge_ttwid(existing: Option<HeaderValue>, ttwid: &str) -> Option<HeaderValue> {
+    if ttwid.is_empty()
+        || ttwid.len() > 1024
+        || !ttwid
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && !b"\";,\\ ".contains(&b))
+    {
+        return existing;
+    }
+    let combined = match existing.as_ref().and_then(|v| v.to_str().ok()) {
+        Some(raw) if !raw.is_empty() => format!("{raw}; ttwid={ttwid}"),
+        _ => format!("ttwid={ttwid}"),
+    };
+    let raw = zeroize::Zeroizing::new(combined);
+    let mut header = HeaderValue::from_str(&raw).ok()?;
+    header.set_sensitive(true);
+    Some(header)
+}
+
+fn fetch_live_ttwid(cancel: &AtomicBool) -> Option<String> {
+    http::wait(cancel, async {
+        let response = http::browser_client()?
+            .get(WEB)
+            .header(reqwest::header::REFERER, WEB)
+            .header(reqwest::header::ACCEPT_LANGUAGE, "zh-CN,zh;q=0.9")
+            .send()
+            .await
+            .map_err(http::network)?;
+        let value = response
+            .headers()
+            .get_all(reqwest::header::SET_COOKIE)
+            .iter()
+            .find_map(|v| {
+                v.to_str()
+                    .ok()?
+                    .split(';')
+                    .next()?
+                    .trim()
+                    .strip_prefix("ttwid=")
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            });
+        value.ok_or(SiteError::Forbidden)
+    })
+    .ok()
 }
 
 fn partition_ids(id: &str) -> SiteResult<(u64, u64)> {
@@ -1031,7 +1094,7 @@ impl LiveSite for Douyin {
     }
 
     fn categories(&self, cancel: &AtomicBool) -> SiteResult<Vec<Category>> {
-        let body = http::bytes(WEB, &[], WEB, cancel)?;
+        let body = http::bytes_browser_with_cookie(WEB, &[], WEB, self.login_cookie(), cancel)?;
         areas(std::str::from_utf8(&body).map_err(|_| SiteError::Malformed)?)
     }
 
@@ -1042,7 +1105,15 @@ impl LiveSite for Douyin {
         cancel: &AtomicBool,
     ) -> SiteResult<Page> {
         directory_page(self, &category.id, page, cancel, |url, params, cookie| {
-            http::bytes_with_cookie(url, params, WEB, cookie, cancel)
+            let cookie = if page > 1 && !cookie.as_ref().is_some_and(has_ttwid) {
+                match fetch_live_ttwid(cancel) {
+                    Some(ttwid) => merge_ttwid(cookie, &ttwid),
+                    None => cookie,
+                }
+            } else {
+                cookie
+            };
+            http::bytes_browser_with_cookie(url, params, WEB, cookie, cancel)
         })
     }
 

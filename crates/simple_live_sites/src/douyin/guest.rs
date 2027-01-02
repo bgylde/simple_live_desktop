@@ -62,9 +62,10 @@ pub(super) fn page(
 ) -> SiteResult<(String, Option<HeaderValue>)> {
     positive(id)?;
     http::wait(cancel, async {
-        let mut request = http::client()?
+        let mut request = http::browser_client()?
             .get(format!("{WEB}{id}"))
-            .header(header::REFERER, WEB);
+            .header(header::REFERER, WEB)
+            .header(header::ACCEPT_LANGUAGE, "zh-CN,zh;q=0.9");
         if let Some(cookie) = visitor {
             request = request.header(header::COOKIE, cookie.clone());
         }

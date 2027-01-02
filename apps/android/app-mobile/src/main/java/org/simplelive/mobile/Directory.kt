@@ -253,9 +253,25 @@ private fun LazyGridScope.categoryGroups(feed: DirectoryFeed, open: (String, Cat
             Surface(onClick = { open(feed.site, item) }, shape = RoundedCornerShape(10.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerLow) {
                 Column(Modifier.padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    val fallback = painterResource(platforms.getValue(feed.site).second)
-                    AsyncImage(remember(item.icon) { coverUrl(item.icon) }, null, Modifier.size(44.dp)
-                        .clip(RoundedCornerShape(8.dp)), contentScale = ContentScale.Crop, fallback = fallback, error = fallback)
+                    val iconUrl = remember(item.icon) { coverUrl(item.icon) }
+                    if (iconUrl != null) {
+                        val fallback = painterResource(platforms.getValue(feed.site).second)
+                        AsyncImage(iconUrl, null, Modifier.size(44.dp)
+                            .clip(RoundedCornerShape(8.dp)), contentScale = ContentScale.Crop, fallback = fallback, error = fallback)
+                    } else {
+                        val glyph = item.name.trim().firstOrNull()?.toString() ?: "播"
+                        Box(
+                            Modifier.size(44.dp).clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.primaryContainer),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                glyph,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                        }
+                    }
                     Spacer(Modifier.height(5.dp))
                     Text(item.name, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }

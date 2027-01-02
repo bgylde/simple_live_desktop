@@ -31,7 +31,9 @@ impl DirectoryCover {
         let host = url.domain()?;
         if raw != url.as_str()
             || authority != host
-            || !host.ends_with(".douyinpic.com")
+            || !super::IMAGE_HOST_SUFFIXES
+                .iter()
+                .any(|suffix| host.ends_with(suffix))
             || host.split('.').any(|label| {
                 label.is_empty()
                     || label.starts_with('-')
@@ -41,7 +43,7 @@ impl DirectoryCover {
                         .all(|b| b.is_ascii_alphanumeric() || b == b'-')
             })
             || url.query()?.is_empty()
-            || ![".webp", ".jpg", ".jpeg", ".png"]
+            || ![".webp", ".jpg", ".jpeg", ".png", ".avif", ".image"]
                 .iter()
                 .any(|&ext| url.path().ends_with(ext))
         {
@@ -186,5 +188,22 @@ mod tests {
         }
         assert!(DirectoryCover::parse(&format!("{SAMPLE}{}", "x".repeat(2048))).is_none());
         assert!(DirectoryCover::parse(&format!("{SAMPLE}{}", "&x=1".repeat(24))).is_none());
+    }
+
+    #[test]
+    fn accepts_byteimg_avif_and_tplv_image_signed_covers() {
+        assert!(
+            DirectoryCover::parse(
+                "https://p11-sign.douyinpic.com/demo~tplv-obj.image?x-expires=1&x-signature=2"
+            )
+            .is_some()
+        );
+        assert!(
+            DirectoryCover::parse(
+                "https://p3.byteimg.com/img/live-cover.avif?x-expires=1&x-signature=2"
+            )
+            .is_some()
+        );
+        assert!(DirectoryCover::parse("https://evil.example/a.avif?x=1").is_none());
     }
 }

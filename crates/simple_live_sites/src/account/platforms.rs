@@ -407,6 +407,11 @@ fn normalize_douyin(raw: &str) -> Result<NormalizedCredential> {
         "s_v_web_id",
         "msToken",
         "csrf_session_id",
+        "__ac_nonce",
+        "__ac_signature",
+        "UIFID",
+        "webid",
+        "bd_ticket_guard_client_data",
     ];
     let mut kept = BTreeMap::new();
     for &key in ALLOW {
