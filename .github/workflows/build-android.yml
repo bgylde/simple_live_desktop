@@ -119,31 +119,31 @@ jobs:
             cp "$src" "target/android-dist/$apk_name"
             (cd target/android-dist && sha256sum "$apk_name" > "${apk_name}.sha256")
             ABI="$abi" APK_NAME="$apk_name" REPORT="$report" VARIANTS="$variants_json" PLATFORM="$platform" META_OUT="target/android-dist/${platform}-meta.json" python3 - <<'PY'
-import json, os
-r = json.load(open(os.environ["REPORT"], encoding="utf-8"))
-abi = os.environ["ABI"]
-apk_name = os.environ["APK_NAME"]
-variants_path = os.environ["VARIANTS"]
-data = json.load(open(variants_path, encoding="utf-8"))
-data[abi] = {"apk": apk_name, "sha256": r["sha256"]}
-open(variants_path, "w", encoding="utf-8").write(json.dumps(data, ensure_ascii=False))
-if abi == "universal":
-    m = r["manifest"]
-    meta = {
-        "platform": os.environ["PLATFORM"],
-        "package": m["package"],
-        "version_name": m["version_name"],
-        "version_code": m["version_code"],
-        "debuggable": m["debuggable"],
-        "signed": bool(r["signature_verified"]),
-        "apk": apk_name,
-        "sha256": r["sha256"],
-        "variants": data,
-    }
-    open(os.environ["META_OUT"], "w", encoding="utf-8").write(
-        json.dumps(meta, indent=2, ensure_ascii=False) + "\n"
-    )
-PY
+          import json, os
+          r = json.load(open(os.environ["REPORT"], encoding="utf-8"))
+          abi = os.environ["ABI"]
+          apk_name = os.environ["APK_NAME"]
+          variants_path = os.environ["VARIANTS"]
+          data = json.load(open(variants_path, encoding="utf-8"))
+          data[abi] = {"apk": apk_name, "sha256": r["sha256"]}
+          open(variants_path, "w", encoding="utf-8").write(json.dumps(data, ensure_ascii=False))
+          if abi == "universal":
+              m = r["manifest"]
+              meta = {
+                  "platform": os.environ["PLATFORM"],
+                  "package": m["package"],
+                  "version_name": m["version_name"],
+                  "version_code": m["version_code"],
+                  "debuggable": m["debuggable"],
+                  "signed": bool(r["signature_verified"]),
+                  "apk": apk_name,
+                  "sha256": r["sha256"],
+                  "variants": data,
+              }
+              open(os.environ["META_OUT"], "w", encoding="utf-8").write(
+                  json.dumps(meta, indent=2, ensure_ascii=False) + "\n"
+              )
+          PY
             rm -f "$report"
           done
           rm -f "$variants_json"
