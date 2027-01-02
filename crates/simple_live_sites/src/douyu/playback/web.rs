@@ -20,6 +20,8 @@ use std::{
 const PARAMETERS: &str = "https://www.douyu.com/wgapi/livenc/liveweb/websec/getEncryption";
 const PLAY: &str = "https://www.douyu.com/lapi/live/getH5PlayV1/";
 const MAX_LINES: usize = 4;
+// 访客通常为 1 轮，登录后常见 1000 轮。上限只用于拦截异常响应。
+const MAX_ROUNDS: u64 = 10_000;
 
 fn field<'a>(obj: &'a Value, key: &str, limit: usize) -> SiteResult<&'a str> {
     obj[key]
@@ -52,7 +54,7 @@ fn form(
     cdn: &str,
 ) -> SiteResult<[(&'static str, String); 12]> {
     let rounds = number(&params["enc_time"])
-        .filter(|&n| n <= 32)
+        .filter(|&n| n <= MAX_ROUNDS)
         .ok_or(SiteError::Malformed)?;
     let suffix = match number(&params["is_special"]) {
         Some(0) => format!("{id}{time}"),
@@ -411,7 +413,11 @@ mod tests {
         assert_eq!(fields[5].1, "Douyu_new");
         assert_eq!(fields[8].1, "0");
         assert_eq!(fields[10].1, "0");
-        params["enc_time"] = json!(33);
+        // 登录账号会收到 is_special=1、enc_time=1000。
+        params["enc_time"] = json!(1000);
+        let fields = form(&params, "321", "visitor", ts, "0", "").unwrap();
+        assert_eq!(fields[1].1, "993e6323bf65f605b6f17315a4a3814b");
+        params["enc_time"] = json!(MAX_ROUNDS + 1);
         assert!(form(&params, "321", "visitor", ts, "0", "").is_err());
         params["enc_time"] = json!(1);
         params["is_special"] = json!(2);
