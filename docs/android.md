@@ -60,7 +60,7 @@ Debug 包可通过 `--es demo flv`、`--es demo hls`（TV 另支持 `danmaku` �
 
 密钥库路径相对于 `apps/android/signing/`。两者均未配置时，`assembleRelease` 输出未签名 APK。请限制本地文件权限并在仓库外安全备份，正式构建建议使用 `--no-daemon --no-configuration-cache`。
 
-CI 通过 [.github/workflows/build-android.yml](../.github/workflows/build-android.yml) 将 Secret 中的密钥库解码到工作区外的 `$RUNNER_TEMP/simple-live-signing/release.keystore`，经 `SIMPLE_LIVE_ANDROID_*` 环境变量直接传给 Gradle（不向仓库写入任何 `signing/release.properties`），任务结束时强制清理临时目录。构建产物为通用签名 APK（`simple_live-{version}-android-universal.apk`、`simple_live-{version}-android-tv-universal.apk`），并使用 `verify.py --require-signed --require-build-info` 拒绝未签名或调试包。运行前需在仓库 Actions Secrets 配置：
+CI 通过 [.github/workflows/build-android.yml](../.github/workflows/build-android.yml) 将 Secret 中的密钥库解码到工作区外的 `$RUNNER_TEMP/simple-live-signing/release.keystore`，经 `SIMPLE_LIVE_ANDROID_*` 环境变量直接传给 Gradle（不向仓库写入任何 `signing/release.properties`），任务结束时强制清理临时目录。构建产物启用 R8 压缩与重定位压缩，产出分架构与通用签名 APK（`simple_live-{version}-android[-tv]-{arm64-v8a,armeabi-v7a,x86_64,universal}.apk`），并使用 `verify.py --require-signed --require-build-info` 拒绝未签名或调试包。运行前需在仓库 Actions Secrets 配置：
 
 - 手机和平板：`ANDROID_MOBILE_KEYSTORE_BASE64`、`ANDROID_MOBILE_KEYSTORE_PASSWORD`、`ANDROID_MOBILE_KEY_ALIAS`、`ANDROID_MOBILE_KEY_PASSWORD`
 - TV：`ANDROID_TV_KEYSTORE_BASE64`、`ANDROID_TV_KEYSTORE_PASSWORD`、`ANDROID_TV_KEY_ALIAS`、`ANDROID_TV_KEY_PASSWORD`

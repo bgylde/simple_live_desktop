@@ -33,12 +33,12 @@ on:
         default: false
         type: boolean
       android:
-        description: '构建 Android 手机和平板（universal APK）'
+        description: '构建 Android 手机和平板（分架构 + universal APK）'
         required: false
         default: false
         type: boolean
       android_tv:
-        description: '构建 Android TV（universal APK）'
+        description: '构建 Android TV（分架构 + universal APK）'
         required: false
         default: false
         type: boolean

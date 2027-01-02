@@ -41,12 +41,25 @@ ANDROID_PACKAGES = {
     "android-tv": "com.simple_live.tv",
 }
 IOS_BUNDLE_ID = "com.simple-live.app"
+ANDROID_RELEASE_ABIS = ("arm64-v8a", "armeabi-v7a", "x86_64", "universal")
 ASSET_LABELS = {
     "windows": [("setup.exe", "安装版"), (".zip", "便携版")],
     "macos": [(".dmg", "DMG")],
     "linux": [(".deb", "DEB"), (".tar.gz", "TAR.GZ")],
-    "android": [(".apk", "APK")],
-    "android-tv": [(".apk", "APK")],
+    "android": [
+        ("-arm64-v8a.apk", "APK (arm64-v8a)"),
+        ("-armeabi-v7a.apk", "APK (armeabi-v7a)"),
+        ("-x86_64.apk", "APK (x86_64)"),
+        ("-universal.apk", "APK (通用)"),
+        (".apk", "APK"),
+    ],
+    "android-tv": [
+        ("-arm64-v8a.apk", "APK (arm64-v8a)"),
+        ("-armeabi-v7a.apk", "APK (armeabi-v7a)"),
+        ("-x86_64.apk", "APK (x86_64)"),
+        ("-universal.apk", "APK (通用)"),
+        (".apk", "APK"),
+    ],
     "ios": [("-nosign.ipa", "IPA（未签名）"), (".ipa", "IPA")],
     "harmonyos": [("-nosign.hap", "HAP（未签名）")],
 }
@@ -165,10 +178,10 @@ def expected_files(version, platform):
         }
         extras = ["ffmpeg-linux-source.tar.gz"]
     elif platform == "android":
-        assets = {"universal": [f"simple_live-{version}-android-universal.apk"]}
+        assets = {abi: [f"simple_live-{version}-android-{abi}.apk"] for abi in ANDROID_RELEASE_ABIS}
         extras = []
     elif platform == "android-tv":
-        assets = {"universal": [f"simple_live-{version}-android-tv-universal.apk"]}
+        assets = {abi: [f"simple_live-{version}-android-tv-{abi}.apk"] for abi in ANDROID_RELEASE_ABIS}
         extras = []
     elif platform == "ios":
         assets = {"arm64": [f"simple_live-{version}-ios-nosign.ipa"]}
@@ -646,7 +659,8 @@ class ReleaseToolTests(unittest.TestCase):
     def test_verify_artifacts_rejects_missing_and_unsigned(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
-            self._write_artifact(base, "simple_live-1.1.0-android-universal.apk", b"apk")
+            for abi in ANDROID_RELEASE_ABIS:
+                self._write_artifact(base, f"simple_live-1.1.0-android-{abi}.apk", b"apk")
             meta = base / "android-meta.json"
             meta.write_text(
                 json.dumps({
@@ -671,7 +685,7 @@ class ReleaseToolTests(unittest.TestCase):
                 encoding="utf-8",
             )
             report = verify_artifacts_dir(base, "1.1.0", ["android"])
-            self.assertEqual(len(report["files"]), 2)
+            self.assertEqual(len(report["files"]), len(ANDROID_RELEASE_ABIS) * 2)
             with self.assertRaises(ValueError):
                 verify_artifacts_dir(base, "1.1.0", ["windows"])
 

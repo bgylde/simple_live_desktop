@@ -27,7 +27,7 @@ permissions:
 
 jobs:
   build:
-    name: ${{ inputs.app }} (universal)
+    name: ${{ inputs.app }} (per-ABI + universal)
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -78,7 +78,7 @@ jobs:
         run: |
           python3 -B -X utf8 tools/android/test_verify.py
           cargo test --locked --release -p simple_live_sync -p simple_live_ffi
-      - name: 构建、测试并校验签名通用 APK
+      - name: 构建、测试并校验分架构与通用签名 APK
         env:
           APP: ${{ inputs.app }}
           TARGET_VERSION: ${{ inputs.version }}
@@ -87,45 +87,66 @@ jobs:
           SIMPLE_LIVE_ANDROID_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           SIMPLE_LIVE_ANDROID_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          sh apps/android/gradlew -p apps/android --no-daemon --no-configuration-cache \
-            -PoptimizedRust=true -PsimpleLiveVersionName="$TARGET_VERSION" \
-            ":${APP}:assembleRelease" ":core-bridge:assembleDebugAndroidTest" \
-            ":${APP}:testDebugUnitTest" ":${APP}:lintDebug"
-          bridge=target/android/build/core-bridge/outputs/apk/androidTest/debug/core-bridge-debug-androidTest.apk
-          mkdir -p target/android-dist
-          report="target/android-dist/verify.json"
-          python3 -X utf8 tools/android/verify.py \
-            --app "$APP" --variant release --require-signed --require-build-info \
-            --bridge-apk "$bridge" > "$report"
           if [ "$APP" = "app-tv" ]; then
             platform="android-tv"
-            apk_name="simple_live-${TARGET_VERSION}-android-tv-universal.apk"
           else
             platform="android"
-            apk_name="simple_live-${TARGET_VERSION}-android-universal.apk"
           fi
-          src="$(python3 -c "import json; print(json.load(open('$report', encoding='utf-8'))['apk'])")"
-          cp "$src" "target/android-dist/$apk_name"
-          (cd target/android-dist && sha256sum "$apk_name" > "${apk_name}.sha256")
-          python3 -c "
-          import json
-          r = json.load(open('$report', encoding='utf-8'))
-          m = r['manifest']
-          meta = {
-              'platform': '$platform',
-              'package': m['package'],
-              'version_name': m['version_name'],
-              'version_code': m['version_code'],
-              'debuggable': m['debuggable'],
-              'signed': bool(r['signature_verified']),
-              'apk': '$apk_name',
-              'sha256': r['sha256'],
-          }
-          open('target/android-dist/${platform}-meta.json', 'w', encoding='utf-8').write(
-              json.dumps(meta, indent=2, ensure_ascii=False) + '\n'
-          )
-          "
-          rm -f "$report"
+          mkdir -p target/android-dist
+          sh apps/android/gradlew -p apps/android --no-daemon --no-configuration-cache \
+            -PoptimizedRust=true -PpackRustRelocations=true -PsimpleLiveVersionName="$TARGET_VERSION" \
+            ":core-bridge:assembleDebugAndroidTest" ":${APP}:testDebugUnitTest" ":${APP}:lintDebug"
+          bridge=target/android/build/core-bridge/outputs/apk/androidTest/debug/core-bridge-debug-androidTest.apk
+          variants_json="target/android-dist/variants.json"
+          echo "{}" > "$variants_json"
+          for abi in arm64-v8a armeabi-v7a x86_64 universal; do
+            if [ "$abi" = "universal" ]; then
+              abi_args=()
+              verify_abi_args=()
+            else
+              abi_args=(-Pabis="$abi")
+              verify_abi_args=(--abis "$abi")
+            fi
+            sh apps/android/gradlew -p apps/android --no-daemon --no-configuration-cache \
+              -PoptimizedRust=true -PpackRustRelocations=true -PsimpleLiveVersionName="$TARGET_VERSION" \
+              "${abi_args[@]}" ":${APP}:assembleRelease"
+            report="target/android-dist/verify-${abi}.json"
+            python3 -X utf8 tools/android/verify.py \
+              --app "$APP" --variant release --require-signed --require-build-info \
+              "${verify_abi_args[@]}" --bridge-apk "$bridge" > "$report"
+            apk_name="simple_live-${TARGET_VERSION}-${platform}-${abi}.apk"
+            src="$(REPORT="$report" python3 -c "import json, os; print(json.load(open(os.environ['REPORT'], encoding='utf-8'))['apk'])")"
+            cp "$src" "target/android-dist/$apk_name"
+            (cd target/android-dist && sha256sum "$apk_name" > "${apk_name}.sha256")
+            ABI="$abi" APK_NAME="$apk_name" REPORT="$report" VARIANTS="$variants_json" PLATFORM="$platform" META_OUT="target/android-dist/${platform}-meta.json" python3 - <<'PY'
+import json, os
+r = json.load(open(os.environ["REPORT"], encoding="utf-8"))
+abi = os.environ["ABI"]
+apk_name = os.environ["APK_NAME"]
+variants_path = os.environ["VARIANTS"]
+data = json.load(open(variants_path, encoding="utf-8"))
+data[abi] = {"apk": apk_name, "sha256": r["sha256"]}
+open(variants_path, "w", encoding="utf-8").write(json.dumps(data, ensure_ascii=False))
+if abi == "universal":
+    m = r["manifest"]
+    meta = {
+        "platform": os.environ["PLATFORM"],
+        "package": m["package"],
+        "version_name": m["version_name"],
+        "version_code": m["version_code"],
+        "debuggable": m["debuggable"],
+        "signed": bool(r["signature_verified"]),
+        "apk": apk_name,
+        "sha256": r["sha256"],
+        "variants": data,
+    }
+    open(os.environ["META_OUT"], "w", encoding="utf-8").write(
+        json.dumps(meta, indent=2, ensure_ascii=False) + "\n"
+    )
+PY
+            rm -f "$report"
+          done
+          rm -f "$variants_json"
       - name: 清理临时签名文件
         if: always()
         run: rm -rf "${RUNNER_TEMP}/simple-live-signing"
