@@ -64,7 +64,7 @@ export struct LanSyncPage {
     }
     try {
       const name = deviceInfo.marketName.length > 0 ? deviceInfo.marketName : 'HarmonyOS';
-      const receiver = await NativeBridge.lanStartV2(lib, name, 'harmonyos', '1.2.2', this.askBeforeWrite);
+      const receiver = await NativeBridge.lanStartV2(lib, name, 'harmonyos', '1.3.0', this.askBeforeWrite);
       if (version !== this.receiverVersion) {
         NativeBridge.releaseHandle(receiver);
         return;
@@ -371,7 +371,7 @@ export struct LanSyncPage {
         'bidirectional',
         name,
         'harmonyos',
-        '1.2.2'
+        '1.3.0'
       );
       this.notice = `与 ${peer.info.name} 同步完成：${report.summary}`;
       SyncCoordinator.shared().recordSyncedReport(report);

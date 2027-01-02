@@ -190,7 +190,7 @@ export struct MinePage {
                 .fontWeight(FontWeight.Bold)
                 .fontColor($r('app.color.sl_text_primary'))
               Row({ space: 6 }) {
-                Text('HarmonyOS 1.2.2')
+                Text('HarmonyOS 1.3.0')
                   .fontSize(11)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.accentColor)
