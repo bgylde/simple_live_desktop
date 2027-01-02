@@ -254,8 +254,7 @@ public struct SyncDeviceView: View {
                 let pending = try await requestSlot.run { req in
                     try req.verifyLanAccount(account: account)
                 }
-                try pending.confirm()
-                await app.accounts.refreshAll()
+                _ = try await app.accounts.acceptLanAccount(pending)
                 app.notice("已拉取并登录\(target.name)账号")
             } catch let error as LiveError {
                 switch error {

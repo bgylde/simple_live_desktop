@@ -300,7 +300,16 @@ public final class DouyuWebSocketTransport: NSObject, URLSessionWebSocketDelegat
                 self.connections.removeValue(forKey: id)
                 self.openedIds.remove(id)
                 self.lock.unlock()
-                self.host.closed(id: id, code: Int32(meta.closeCode.rawValue))
+                let closeCode: Int32
+                switch meta.closeCode {
+                case .protocolCode(let defined):
+                    closeCode = Int32(defined.rawValue)
+                case .applicationCode(let code), .privateCode(let code):
+                    closeCode = Int32(code)
+                @unknown default:
+                    closeCode = 1000
+                }
+                self.host.closed(id: id, code: closeCode)
                 connection.cancel()
                 return
             }

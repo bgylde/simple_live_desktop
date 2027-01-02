@@ -147,6 +147,10 @@ subprojects {
             }
             variant.sources.assets!!.addStaticSourceDirectory(dest.path)
             tasks.matching { it.name == "pre${suffix}Build" }.configureEach { dependsOn(notices) }
+            tasks.matching { it.name == "merge${suffix}Assets" }.configureEach {
+                dependsOn(notices)
+                inputs.dir(dest)
+            }
         }
 
         androidComponents.onVariants(androidComponents.selector().withBuildType("debug")) { variant ->

@@ -72,7 +72,7 @@ fun List<ChatLine>.appendChat(batch: List<ChatLine>, unixSeconds: Long): List<Ch
 }
 
 /** 批次投递时再检查付费留言截止时间，过期项不挤占 UI 历史。 */
-internal fun ChatUpdate.lines(arrivedMs: Long, unixSeconds: Long, emotes: Map<Int, List<ChatEmote>> = emptyMap(), sequence: () -> Long): List<ChatLine> =
+fun ChatUpdate.lines(arrivedMs: Long, unixSeconds: Long, emotes: Map<Int, List<ChatEmote>> = emptyMap(), sequence: () -> Long): List<ChatLine> =
     rows.mapNotNull { row ->
         when (row) {
             is ChatDetail.Message -> batch.items.getOrNull(row.index)?.let { item ->

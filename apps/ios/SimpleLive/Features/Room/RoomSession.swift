@@ -567,9 +567,9 @@ public final class RoomSession {
         guard autoSwitchCheckedKey != current.roomKey else { return }
         autoSwitchCheckedKey = current.roomKey
         Task { [weak self] in
-            let stillLive = await FFIWork.run { () -> Bool? in
+            let stillLive = try? await FFIWork.run {
                 let req = SiteRequest()
-                return try? req.liveStatus(site: current.site, id: current.id)
+                return try req.liveStatus(site: current.site, id: current.id)
             }
             guard let self, !self.closed, self.room?.roomKey == current.roomKey, stillLive == false else { return }
             await self.autoSwitchToNext(prefix: "当前主播已下播，已自动切换")
@@ -579,14 +579,19 @@ public final class RoomSession {
     private func autoSwitchToNext(prefix: String) async {
         guard let current = room, !closed else { return }
         let favorites = (try? await app.library.favorites()) ?? []
-        let next = await FFIWork.run { () -> RoomInfo? in
-            let req = SiteRequest()
-            for candidate in favorites where candidate.roomKey != current.roomKey {
-                if (try? req.liveStatus(site: candidate.site, id: candidate.id)) == true {
-                    return candidate
+        let next: RoomInfo?
+        do {
+            next = try await FFIWork.run { () -> RoomInfo? in
+                let req = SiteRequest()
+                for candidate in favorites where candidate.roomKey != current.roomKey {
+                    if (try? req.liveStatus(site: candidate.site, id: candidate.id)) == true {
+                        return candidate
+                    }
                 }
+                return nil
             }
-            return nil
+        } catch {
+            next = nil
         }
         guard !closed, room?.roomKey == current.roomKey else { return }
         if let next {
