@@ -15,6 +15,8 @@ mod tests;
 
 const CACHE_SIZE: usize = (WINDOW_BATCHES + 1) * LIBRARY_PAGE_SIZE;
 const CACHE_TTL: Duration = Duration::from_secs(90);
+// 超过 CACHE_TTL 后会重新查询，期间及查询失败时继续显示上次确认的状态，直至此时限。
+const KNOWN_TTL: Duration = Duration::from_secs(30 * 60);
 // 60 条按 250ms 间隔发起通常需要至少 15 秒。单个站点慢响应不能无限拖住排序。
 const BATCH_TIMEOUT: Duration = Duration::from_secs(30);
 type Rows = Vec<(Room, Option<String>)>;
@@ -189,17 +191,46 @@ impl Matches {
     }
 }
 
+/// 查询时间与确认时间分开记录。失败只推迟重试，不抹掉上次确认的开播状态。
+struct Seen {
+    tried: Option<Instant>,
+    known: Option<(Instant, Status)>,
+}
+
+impl Seen {
+    fn fresh(&self, now: Instant) -> bool {
+        self.tried
+            .is_some_and(|time| now.saturating_duration_since(time) < CACHE_TTL)
+    }
+
+    fn known(&self, now: Instant) -> Option<Status> {
+        self.known
+            .filter(|(time, _)| now.saturating_duration_since(*time) < KNOWN_TTL)
+            .map(|(_, status)| status)
+    }
+}
+
+fn room_key(room: &Room) -> Option<Key> {
+    Some(Key {
+        site: platform(&room.site)?,
+        id: room.id.clone(),
+    })
+}
+
 #[derive(Default)]
 pub(crate) struct Favorites {
     pub(super) menu: Option<super::menu::Flyout>,
     pending: Pending,
     pool: Option<Pool>,
     douyin_session: Option<AccountSession>,
-    cache: HashMap<Key, (Instant, Status)>,
+    cache: HashMap<Key, Seen>,
     labels: Vec<Status>,
     scan: Option<Scan>,
     stopped: bool,
     focus: usize,
+    // 本轮检查的起点。补查只处理起点时已过期的房间，每间每轮至多查询一次。
+    cycle: Option<Instant>,
+    backfill: bool,
     refresh_page: bool,
     last_refresh: Option<Instant>,
     // 仅显式窗口验收时在内存保留排序前的键，输出只使用位置序号。
@@ -228,6 +259,7 @@ impl Favorites {
         self.scan = None;
         self.stopped = false;
         self.focus = 0;
+        self.backfill = false;
         self.refresh_page = false;
     }
 
@@ -313,6 +345,47 @@ impl Favorites {
         }
     }
 
+    /// 卡片显示的状态。重新查询期间沿用上次结果，从未查过的排队房间显示为查询中。
+    pub(super) fn shown(&self, index: usize, room: &Room) -> Status {
+        let status = self.status(index);
+        if matches!(status, Status::Live | Status::Offline) {
+            return status;
+        }
+        let seen = room_key(room).and_then(|key| self.cache.get(&key));
+        match seen.and_then(|seen| seen.known(Instant::now())) {
+            Some(known) => known,
+            None if seen.is_none() && self.pending.busy() => Status::Pending,
+            None => status,
+        }
+    }
+
+    /// 检查开始前先按上次确认的状态标注，使重新进入页面时顺序保持稳定。
+    fn recall(&mut self, rows: &Rows, now: Instant) {
+        self.labels = rows
+            .iter()
+            .map(|(room, _)| {
+                room_key(room)
+                    .and_then(|key| self.cache.get(&key)?.known(now))
+                    .unwrap_or(Status::Unknown)
+            })
+            .collect();
+    }
+
+    /// 换批会取消前一批的在途查询，当前批完成后需继续补查已加载的其余房间。
+    fn unfinished(&self, rows: &Rows) -> bool {
+        let Some(cycle) = self.cycle else {
+            return false;
+        };
+        !self.stopped
+            && !self.scanning()
+            && rows
+                .iter()
+                .filter_map(|(room, _)| room_key(room))
+                .any(|key| {
+                    valid_room(&key.id) && !self.cache.get(&key).is_some_and(|s| s.fresh(cycle))
+                })
+    }
+
     pub(super) fn report_visible_order(&mut self, list: &LibraryPage) {
         if self.pending.busy() {
             return;
@@ -353,31 +426,40 @@ impl Favorites {
 
     fn plan(&mut self, rows: &Rows, now: Instant) -> Vec<(usize, Key)> {
         self.cache
-            .retain(|_, (time, _)| now.saturating_duration_since(*time) < CACHE_TTL);
+            .retain(|_, seen| seen.fresh(now) || seen.known(now).is_some());
         self.labels.clear();
         let refresh = std::mem::take(&mut self.refresh_page);
+        let backfill = std::mem::take(&mut self.backfill);
         let mut requests = vec![];
         for (index, (room, _)) in rows.iter().enumerate() {
-            let Some(site) = platform(&room.site) else {
+            let Some(key) = room_key(room) else {
                 self.labels.push(Status::Unknown);
                 continue;
             };
-            let key = Key {
-                site,
-                id: room.id.clone(),
-            };
-            let active =
-                self.scanning() || (self.focus..self.focus + LIBRARY_PAGE_SIZE).contains(&index);
-            if refresh && active {
-                self.cache.remove(&key);
-            }
-            if let Some((_, status)) = self.cache.get(&key) {
-                self.labels.push(*status);
-            } else if !active || self.stopped || !valid_room(&key.id) {
-                self.labels.push(Status::Unknown);
+            let active = if backfill {
+                requests.len() < LIBRARY_PAGE_SIZE
             } else {
+                self.scanning() || (self.focus..self.focus + LIBRARY_PAGE_SIZE).contains(&index)
+            };
+            if refresh
+                && active
+                && let Some(seen) = self.cache.get_mut(&key)
+            {
+                seen.tried = None;
+            }
+            let seen = self.cache.get(&key);
+            if !seen.is_some_and(|seen| seen.fresh(now))
+                && active
+                && !self.stopped
+                && valid_room(&key.id)
+            {
                 self.labels.push(Status::Pending);
                 requests.push((index, key));
+            } else {
+                self.labels.push(
+                    seen.and_then(|seen| seen.known(now))
+                        .unwrap_or(Status::Unknown),
+                );
             }
         }
         requests
@@ -399,39 +481,44 @@ impl Favorites {
         if self.trace_order.is_some() {
             println!("favorites_check reply={}", reply.index);
         }
-        self.labels[reply.index] = reply.status;
-        self.remember(reply.key, reply.status);
+        self.labels[reply.index] = self.remember(reply.key, reply.status);
         true
     }
 
-    fn remember(&mut self, key: Key, status: Status) {
+    /// 返回应显示的状态。查询失败时沿用仍在时限内的上次结果。
+    fn remember(&mut self, key: Key, status: Status) -> Status {
+        let now = Instant::now();
+        let known = match status {
+            Status::Live | Status::Offline => Some((now, status)),
+            Status::Unknown | Status::Pending => self.cache.get(&key).and_then(|seen| seen.known),
+        };
         if self.cache.len() >= CACHE_SIZE
+            && !self.cache.contains_key(&key)
             && let Some(oldest) = self
                 .cache
                 .iter()
-                .min_by_key(|(_, (time, _))| *time)
+                .min_by_key(|(_, seen)| seen.tried)
                 .map(|(key, _)| key.clone())
         {
             self.cache.remove(&oldest);
         }
-        self.cache.insert(key, (Instant::now(), status));
+        let seen = Seen {
+            tried: Some(now),
+            known,
+        };
+        let shown = seen.known(now).unwrap_or(Status::Unknown);
+        self.cache.insert(key, seen);
+        shown
     }
 
     fn complete(&mut self, rows: &Rows) {
         self.pending.cancel();
-        // 超时余项也短期缓存为未知，窗口反复激活不会再自动提交同批慢请求。
+        // 超时余项也记为已查询，窗口反复激活不会再自动提交同批慢请求。
         for (index, (room, _)) in rows.iter().enumerate() {
             if self.labels.get(index) == Some(&Status::Pending)
-                && let Some(site) = platform(&room.site)
+                && let Some(key) = room_key(room)
             {
-                self.labels[index] = Status::Unknown;
-                self.remember(
-                    Key {
-                        site,
-                        id: room.id.clone(),
-                    },
-                    Status::Unknown,
-                );
+                self.labels[index] = self.remember(key, Status::Unknown);
             }
         }
     }
@@ -516,7 +603,7 @@ impl Home {
                 if !self.favorites.scanning() {
                     self.favorites.stopped = true;
                     let view = self.library_view();
-                    self.prioritize_page();
+                    self.recall_page();
                     self.restore_library_view(view, 0, false, cx);
                 } else {
                     self.favorites.labels.clear();
@@ -601,7 +688,13 @@ impl Home {
         let rows = batch.as_ref().unwrap_or(&list.rows);
         let token = self.favorites.pending.begin();
         self.favorites.sync_douyin_session(&self.account.hub);
-        let jobs = self.favorites.plan(rows, Instant::now());
+        // 补查沿用本轮起点判断是否过期，长列表不会在检查途中再次过期而循环查询。
+        let now = match self.favorites.cycle {
+            Some(cycle) if self.favorites.backfill => cycle,
+            _ => Instant::now(),
+        };
+        self.favorites.cycle = Some(now);
+        let jobs = self.favorites.plan(rows, now);
         self.favorites.trace_order = None;
         if jobs.is_empty() {
             self.finish_checks(batch, cx);
@@ -679,6 +772,13 @@ impl Home {
                 self.favorites.complete(&list.rows);
             }
             self.prioritize_page();
+            if !self.fixture_favorites()
+                && let Some(list) = &self.entries.library
+                && self.favorites.unfinished(&list.rows)
+            {
+                self.favorites.backfill = true;
+                self.check_favorites(None, cx);
+            }
             return;
         };
         self.favorites.complete(&rows);
@@ -707,6 +807,13 @@ impl Home {
             });
         })
         .detach();
+    }
+
+    pub(super) fn recall_page(&mut self) {
+        if let Some(list) = &self.entries.library {
+            self.favorites.recall(&list.rows, Instant::now());
+        }
+        self.prioritize_page();
     }
 
     fn prioritize_page(&mut self) {
@@ -769,6 +876,16 @@ impl Home {
                                 .text_size(px(12.))
                                 .text_color(p.dim)
                                 .child(scan.progress()),
+                        )
+                    })
+                    .when(status.scan.is_none() && status.checking(), |title| {
+                        title.child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(12.))
+                                .text_color(p.dim)
+                                .child("正在更新开播状态…"),
                         )
                     }),
             );

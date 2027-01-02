@@ -132,13 +132,19 @@ impl Home {
                 .iter()
                 .position(|(r, _)| (r.site.as_str(), r.id.as_str()) == key)
         };
-        let anchor = locate(view.first);
         self.selected = self.selected.and_then(locate);
         let shift = (self.number as isize - list.number as isize) * LIBRARY_PAGE_SIZE as isize;
         self.number = list.number;
         self.catalog.received();
         self.entries = entries;
         if self.page == Page::Favorites && !self.favorites.scanning() {
+            // 数据库顺序不含开播状态。先恢复上次的在播优先顺序，再定位要检查的批次。
+            self.recall_page();
+            let anchor = self
+                .entries
+                .library
+                .as_ref()
+                .and_then(|list| view.anchor.as_ref()?.index(&self.page, list));
             self.favorites.focus_batch(
                 load,
                 anchor.unwrap_or_else(|| view.first.saturating_add_signed(shift)),
@@ -258,7 +264,7 @@ impl Home {
                             let open_target = target.clone();
                             let menu_target = target.clone();
                             let watched = time.as_deref().map(watch_label).map(SharedString::from);
-                            let status = time.is_none().then(|| h.favorites.status(i));
+                            let status = time.is_none().then(|| h.favorites.shown(i, room));
                             let tag = h.entries.favorite_tag(room);
                             let subtitle = watched.clone().unwrap_or_else(|| match tag {
                                 Some(tag) => SharedString::from(format!("{platform} · {tag}")),
@@ -356,12 +362,9 @@ impl Home {
                                         h.open_library_menu(menu_target.clone(), e.position, w, cx);
                                     }),
                                 )
-                                .child(
-                                    open.child(label)
-                                        .when(status == Some(probe::Status::Live), |el| {
-                                            el.child(live_badge(p))
-                                        }),
-                                )
+                                .child(open.child(label).when_some(status, |el, status| {
+                                    el.child(status_badge(p, status))
+                                }))
                                 .child(
                                     simple_live_fluent::button("more", "更多", p.hover, p.selected)
                                         .aria_label(format!("更多，{platform} {name}"))
@@ -412,7 +415,16 @@ impl Home {
     }
 }
 
-fn live_badge(palette: Palette) -> Div {
+fn status_badge(palette: Palette, status: probe::Status) -> Div {
+    let badge = div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(4.))
+        .text_size(px(12.));
+    if status != probe::Status::Live {
+        return badge.text_color(palette.dim).child(status.label());
+    }
     let green = if palette.high_contrast {
         palette.text
     } else if palette.dark {
@@ -420,15 +432,10 @@ fn live_badge(palette: Palette) -> Div {
     } else {
         rgb(0x008000)
     };
-    div()
-        .flex_none()
-        .flex()
-        .items_center()
-        .gap(px(4.))
-        .text_size(px(12.))
+    badge
         .text_color(green)
         .child(div().rounded_full().size(px(8.)).bg(green))
-        .child(probe::Status::Live.label())
+        .child(status.label())
 }
 
 fn watch_label(value: &str) -> String {

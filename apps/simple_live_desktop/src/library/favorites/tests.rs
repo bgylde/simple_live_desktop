@@ -337,3 +337,60 @@ fn reordered_anchor_survives_eviction_and_preserves_top_unless_prepending() {
     list.rows.remove(61);
     assert_eq!(view.shift(&Page::Favorites, &list, 60, true), 60);
 }
+
+#[test]
+fn recheck_keeps_showing_the_last_confirmed_status_and_failure_does_not_erase_it() {
+    let mut state = Favorites::default();
+    let rows = fixture(1, 2);
+    let now = Instant::now();
+    let jobs = state.plan(&rows, now);
+    state.remember(jobs[0].1.clone(), Status::Offline);
+    state.remember(jobs[1].1.clone(), Status::Live);
+    // 离开页面再返回，缓存过期后仍需重查，但界面不退回查询中。
+    state.reset();
+    assert_eq!(state.shown(1, &rows[1].0), Status::Live);
+    let later = Instant::now() + CACHE_TTL;
+    let token = state.pending.begin();
+    assert_eq!(state.plan(&rows, later).len(), 2);
+    assert_eq!(state.status(1), Status::Pending);
+    assert_eq!(state.shown(0, &rows[0].0), Status::Offline);
+    assert_eq!(state.shown(1, &rows[1].0), Status::Live);
+    state.record(
+        &token,
+        Reply {
+            index: 1,
+            key: jobs[1].1.clone(),
+            status: Status::Unknown,
+        },
+    );
+    state.complete(&rows);
+    assert_eq!(state.labels, [Status::Offline, Status::Live]);
+    // 长时间无法确认时不再沿用旧结果。
+    state.recall(&rows, Instant::now() + KNOWN_TTL);
+    assert_eq!(state.labels, [Status::Unknown, Status::Unknown]);
+}
+
+#[test]
+fn batch_interrupted_by_scrolling_is_backfilled_once_per_cycle() {
+    let mut state = Favorites::default();
+    let rows = fixture(1, 61);
+    state.pending.begin();
+    let first = state.plan(&rows[..60].to_vec(), Instant::now());
+    state.remember(first[0].1.clone(), Status::Live);
+    // 第 61 间加载后只查新批，前一批余下的 59 间被取消。
+    let cycle = Instant::now();
+    state.cycle = Some(cycle);
+    state.pending.begin();
+    state.focus_batch(Load::Later, 0, rows.len());
+    assert_eq!(state.plan(&rows, cycle).len(), 1);
+    assert_eq!(state.shown(1, &rows[1].0), Status::Pending);
+    state.complete(&rows);
+    assert!(state.unfinished(&rows));
+    state.backfill = true;
+    assert_eq!(state.plan(&rows, cycle).len(), 59);
+    state.complete(&rows);
+    assert!(!state.unfinished(&rows));
+    state.stopped = true;
+    state.cache.clear();
+    assert!(!state.unfinished(&rows));
+}
